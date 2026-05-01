@@ -1,0 +1,5 @@
+//addi rd rs1 sximm16-to-32
+//承接00-ifetch-b3
+//b0 itype=immtype alup1=rd1 alup2=sximm16 aluop=add rf_wd=alu_result
+// sximm16_reuse_rs2 rf_we=1 pc_plus4 转入公操作
+`alup2_sel_sximm16` & `alu_op_add` & `rf_wd_sel_alu` & rf_we & pc_fw_en & `mc_wait_none` & `imm_use_rs2`

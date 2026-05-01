@@ -1,0 +1,33 @@
+.PHONY: build
+srcs = alu.v handshake_bus_cache_ram.v instruction_decoder.v \
+pcptr.v cpu_main.v instr_reg.v regf.v mcode_ctrl.v \
+$(wildcard devices/**/*.v) intr_ctrl.v
+
+asm_src ?= data/test-instr/example.asm
+
+cputb = "/tmp/a.out"
+flags = -s cputb -D test -o $(cputb)
+
+build:
+	iverilog $(srcs) tbs/cputb.v $(flags)
+run:
+	$(cputb)
+test_intr:
+	iverilog $(srcs) tbs/cputb-exti.v \
+	-s cputb -D test -D usart1_tty_rx -o "/tmp/a.out"
+
+commit:
+	git add .
+	git commit -m "$(shell date)"
+test_hscb_ram:
+	iverilog handshake_bus_cache_ram.v tbs/hsbc_ram_tb.v -o /tmp/tb
+	/tmp/tb
+
+build_asm:
+	./tools/assembler/bin/parser_test -i $(asm_src) \
+	-o data/ram_init.hex -f hex
+
+# 清理
+clean:
+	rm -f /tmp/a.out /tmp/tb /tmp/addi_tb *.vcd
+

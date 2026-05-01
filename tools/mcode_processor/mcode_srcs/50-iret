@@ -1,0 +1,1 @@
+pc_fw_en & `pc_din_sel_iret` & `pc_branch_j` & pc_abs_addr & pc_branch_en;

@@ -1,0 +1,80 @@
+#include "instruct_def.h"
+
+// ========== 指令语义信息表 ==========
+// 索引 = InsnSemantics 枚举值
+// 每个语义类型指定：名称、编码格式、操作数数量
+// 多个语义类型可复用同一编码格式
+const InsnSemInfo g_insn_sem[INSN_SEM_COUNT] = {
+    [INSN_SEM_NONE]   = { "none",   FMT_NONE, 0 },  // 无效类型
+    
+    // ALU 指令
+    [INSN_SEM_ALU_R]  = { "alu_r",  FMT_R,    3 },  // R-type ALU: add, cmp, and, or, shl, shr
+    [INSN_SEM_ALU_I]  = { "alu_i",  FMT_I,    3 },  // I-type ALU: addi, shli, shri
+    
+    // 访存指令
+    [INSN_SEM_LOAD]   = { "load",   FMT_I,    3 },  // 加载：lw (复用 I-type 格式)
+    [INSN_SEM_STORE]  = { "store",  FMT_SW,   3 },  // 存储：sw (复用 SW-type 格式)
+    
+    // 控制流指令
+    [INSN_SEM_BRANCH] = { "branch", FMT_SW,   3 },  // 条件分支：beq, bneq, bgt, blt (复用 SW-type 格式)
+    [INSN_SEM_JUMP]   = { "jump",   FMT_I,    3 },  // 跳转：jalr (复用 I-type 格式)
+    
+    // 特殊指令
+    [INSN_SEM_SPECIAL]= { "special",FMT_R,    2 },  // 特殊：not (R-type 变体，单操作数)
+    [INSN_SEM_ZERO]   = { "zero",   FMT_NONE, 0 },  // 无操作数：nop, iret
+};
+
+// ========== 指令记录表 ==========
+// 索引 = Opcode 枚举值
+// 语义类型决定指令的功能分类，编码格式决定二进制布局
+// 多个 opcode 可共享同一语义类型（复用解码逻辑）
+const InsnRecord g_insn_records[256] = {
+    // 0x00-0x0F: 特殊指令 + NOP
+    [OPCODE_NOP]  = { "nop",  INSN_SEM_ZERO },
+    
+    // 0xFE: 未知指令（用于 lexer 表示未找到）
+    [OPCODE_UNKNOWN] = { "unknown", INSN_SEM_NONE },
+    
+    // 0xFF: 保留
+    
+    // 0x01-0x03: ALU I-type 立即数指令
+    [OPCODE_ADDI] = { "addi", INSN_SEM_ALU_I },
+    [OPCODE_SHLI] = { "shli", INSN_SEM_ALU_I },
+    [OPCODE_SHRI] = { "shri", INSN_SEM_ALU_I },
+    [OPCODE_SUBI] = { "subi", INSN_SEM_ALU_I },
+    
+    // 0x11-0x16: ALU R-type 算术逻辑指令
+    [OPCODE_ADD]  = { "add",  INSN_SEM_ALU_R },
+    [OPCODE_CMP]  = { "cmp",  INSN_SEM_ALU_R },
+    [OPCODE_AND]  = { "and",  INSN_SEM_ALU_R },
+    [OPCODE_OR]   = { "or",   INSN_SEM_ALU_R },
+    [OPCODE_SHL]  = { "shl",  INSN_SEM_ALU_R },
+    [OPCODE_SHR]  = { "shr",  INSN_SEM_ALU_R },
+    [OPCODE_SUB]  = { "sub",  INSN_SEM_ALU_R },
+    
+    // 0x1F: 特殊指令（R-type 变体）
+    [OPCODE_NOT]  = { "not",  INSN_SEM_SPECIAL },
+    
+    // 新增指令测试
+    [OPCODE_ORR]  = { "orr",  INSN_SEM_ALU_R },
+    
+    // 0x20: 跳转指令（复用 I-type 格式）
+    [OPCODE_JALR] = { "jalr", INSN_SEM_JUMP },
+    
+    // 0x21-0x24: 条件分支指令（复用 SW-type 格式）
+    [OPCODE_BEQ]  = { "beq",  INSN_SEM_BRANCH },
+    [OPCODE_BNEQ] = { "bneq", INSN_SEM_BRANCH },
+    [OPCODE_BGT]  = { "bgt",  INSN_SEM_BRANCH },
+    [OPCODE_BLT]  = { "blt",  INSN_SEM_BRANCH },
+    
+    // 0x31: 加载指令（复用 I-type 格式）
+    [OPCODE_LW]   = { "lw",   INSN_SEM_LOAD },
+    
+    // 0x41: 存储指令（复用 SW-type 格式）
+    [OPCODE_SW]   = { "sw",   INSN_SEM_STORE },
+    
+    // 0x50: 特殊指令
+    [OPCODE_IRET] = { "iret", INSN_SEM_ZERO },
+    
+    // 其余 opcode 默认为 {NULL, INSN_SEM_NONE}，表示未定义
+};

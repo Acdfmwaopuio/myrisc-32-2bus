@@ -1,0 +1,6 @@
+//lw rdr rs1 sextt-imm16
+//承接00-ifetch-b3
+//内存可用，发出请求并等待回应
+mctl_nrst & `mem_ustat_load` & `mem_load` & req_valid & `imm_use_rs2` & `mc_wait_req_done`
+//回写到目标寄存器,结束指令
+pc_fw_en & `mem_ustat_load` & rf_we & `rf_wd_sel_rdmem` & req_valid

@@ -1,0 +1,41 @@
+// 测试所有已注册指令
+.org 0x0000
+
+start:
+    // ========== 零操作数指令 (FMT_NONE) ==========
+    nop
+    iret
+    
+    // ========== ALU I-type 立即数指令 (FMT_I) ==========
+    addi r1, r0, 10
+    shli r2, r1, 4
+    shri r3, r2, 2
+    
+    // ========== ALU R-type 算术逻辑指令 (FMT_R) ==========
+    add r4, r1, r2
+    cmp r5, r3, r4
+    and r6, r4, r5
+    or  r7, r5, r6
+    shl r8, r6, r7
+    shr r9, r7, r8
+    
+    // ========== 特殊指令 (FMT_R 变体) ==========
+    not r10, r9, r0
+    
+    // ========== 跳转指令 (FMT_I) ==========
+    jalr r0, r0, @end
+    
+    // ========== 条件分支指令 (FMT_SW) ==========
+    beq r0, r0, @end
+    bneq r0, r1, @end
+    bgt r1, r0, @end
+    blt r0, r1, @end
+    
+    // ========== 加载指令 (FMT_I) ==========
+    lw r11, r0, 100
+    
+    // ========== 存储指令 (FMT_SW) ==========
+    sw r0, r11, 200
+    
+end:
+    nop

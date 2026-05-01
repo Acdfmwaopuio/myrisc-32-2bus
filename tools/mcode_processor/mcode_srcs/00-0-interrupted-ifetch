@@ -1,0 +1,2 @@
+//中断陷入 公操作信号
+`pc_din_sel_isr` & pc_abs_addr & pc_branch_en & `pc_branch_j` & pc_fw_en;

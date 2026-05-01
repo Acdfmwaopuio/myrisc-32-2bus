@@ -1,0 +1,7 @@
+//sw rs1 rs2 sextt-imm16 : mem[rs1 + sximm16] = rs2
+//承接00-ifetch-b3
+//因为约定取指令结束时内存状态必须是ready
+//所以可预设：内存可用，发出请求并等待回应
+mctl_nrst & `mem_ustat_store` & `mem_store` & req_valid & `imm_use_rdr` & `mc_wait_req_done` & `req_byen_dword`
+//结束指令
+pc_fw_en & `mem_ustat_load`

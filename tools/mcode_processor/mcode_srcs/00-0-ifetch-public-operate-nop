@@ -1,0 +1,10 @@
+//IF阶段取指令 公操作
+//b0 等待内存就绪
+mctl_nrst & `mem_ustat_if` & `mc_wait_req_ready`
+//b1 读取mem[pc_pointing]
+mctl_nrst & `mem_ustat_if` & req_valid & `req_rd` & `mc_wait_req_done`
+//b2 把读取的数据写入IR
+mctl_nrst & `mem_ustat_if` & req_valid & ir_we
+//b3 重置操作码为读取的指令的操作码，重置控制器的step寄存器为0
+//约定取指令结束时内存状态必须是ready
+`mem_ustat_if` & `mc_op_sel_id` & `mc_wait_req_ready`

@@ -1,0 +1,166 @@
+#ifndef INSTRUCT_DEF_H
+#define INSTRUCT_DEF_H
+
+#include <stdint.h>
+#include <stddef.h>
+#include <stdbool.h>
+
+// ========== 指令编码格式 ==========
+// 决定二进制布局（用于编码/解码）
+typedef enum {
+    FMT_NONE = 0,
+    FMT_R,      // rd rs1 rs2
+    FMT_I,      // rd rs1 imm
+    FMT_SW,     // rs1 rs2 imm
+} InsnFormat;
+
+// ========== 指令语义类型 ==========
+// 决定指令的功能分类（用于解码逻辑复用）
+typedef enum {
+    INSN_SEM_NONE = 0,
+    INSN_SEM_ALU_R,   // ALU R-type: add, cmp, and, or, shl, shr
+    INSN_SEM_ALU_I,   // ALU I-type: addi, shli, shri
+    INSN_SEM_LOAD,    // 加载：lw
+    INSN_SEM_STORE,   // 存储：sw
+    INSN_SEM_BRANCH,  // 条件分支：beq, bneq, bgt, blt
+    INSN_SEM_JUMP,    // 跳转：jalr
+    INSN_SEM_SPECIAL, // 特殊：not
+    INSN_SEM_ZERO,    // 无操作数：nop, iret
+    INSN_SEM_COUNT,
+} InsnSemantics;
+
+// ========== 指令语义信息 ==========
+// 连接语义类型和编码格式
+typedef struct {
+    const char *name;       // 语义类型名称（调试用）
+    InsnFormat format;      // 使用的编码格式
+    uint8_t num_operands;   // 操作数数量
+} InsnSemInfo;
+
+// ========== Opcode 枚举 ==========
+typedef enum {
+    OPCODE_NOP  = 0x00,     // 0x00-0x0F: 特殊指令 + NOP
+    OPCODE_UNKNOWN = 0xFE,  // 未知指令（用于 lexer 表示未找到）
+    OPCODE_ADDI = 0x01,
+    OPCODE_SHLI = 0x02,
+    OPCODE_SHRI = 0x03,
+    OPCODE_SUBI = 0x04,
+    
+    OPCODE_ADD  = 0x11,
+    OPCODE_CMP  = 0x12,
+    OPCODE_AND  = 0x13,
+    OPCODE_OR   = 0x14,
+    OPCODE_SHL  = 0x15,
+    OPCODE_SHR  = 0x16,
+    OPCODE_SUB  = 0x17,
+    
+    // 新增指令测试
+    OPCODE_ORR  = 0x19,
+    
+    OPCODE_NOT  = 0x1F,
+    
+    OPCODE_JALR = 0x20,
+    
+    OPCODE_BEQ  = 0x21,
+    OPCODE_BNEQ = 0x22,
+    OPCODE_BGT  = 0x23,
+    OPCODE_BLT  = 0x24,
+    
+    OPCODE_LW   = 0x31,
+    
+    OPCODE_SW   = 0x41,
+    
+    OPCODE_IRET = 0x50,
+    
+    OPCODE_COUNT,
+} Opcode;
+
+// ========== 指令记录 ==========
+typedef struct {
+    const char *name;
+    InsnSemantics sem;
+} InsnRecord;
+
+// ========== 全局表 ==========
+extern const InsnSemInfo g_insn_sem[INSN_SEM_COUNT];
+extern const InsnRecord g_insn_records[256];
+
+// ========== 指令格式联合体 ==========
+typedef union {
+    struct {
+        uint8_t opcode;
+        uint8_t rdr : 4;
+        uint8_t rs1 : 4;
+        uint8_t rs2 : 4;
+        uint16_t rsv : 12;
+    } fields;
+    uint32_t u32;
+} instr_r_t;
+
+typedef union {
+    struct {
+        uint8_t opcode;
+        uint8_t rdr : 4;
+        uint8_t rs1 : 4;
+        uint16_t simm;
+    } fields;
+    uint32_t u32;
+} instr_i_t;
+
+typedef union {
+    struct {
+        uint8_t opcode;
+        uint8_t simm_hi4b : 4;
+        uint8_t rs1 : 4;
+        uint8_t rs2 : 4;
+        uint16_t simm_lo12b : 12;
+    } fields;
+    uint32_t u32;
+} instr_sw_t;
+
+// ========== 便捷宏 ==========
+#define INSN_NAME(op)       (g_insn_records[op].name)
+#define INSN_SEM(op)        (g_insn_records[op].sem)
+#define INSN_FORMAT(op)     (g_insn_sem[INSN_SEM(op)].format)
+#define INSN_NUM_OPS(op)    (g_insn_sem[INSN_SEM(op)].num_operands)
+#define INSN_VALID(op)      (g_insn_records[op].name != NULL)
+
+// ========== 语义类型判断宏 ==========
+#define INSN_IS_ALU(op)     (INSN_SEM(op) == INSN_SEM_ALU_R || INSN_SEM(op) == INSN_SEM_ALU_I)
+#define INSN_IS_BRANCH(op)  (INSN_SEM(op) == INSN_SEM_BRANCH)
+#define INSN_IS_JUMP(op)    (INSN_SEM(op) == INSN_SEM_JUMP)
+#define INSN_IS_LOAD(op)    (INSN_SEM(op) == INSN_SEM_LOAD)
+#define INSN_IS_STORE(op)   (INSN_SEM(op) == INSN_SEM_STORE)
+
+
+
+// ========== 查找 API ==========
+
+static inline uint8_t mnemonic_to_opcode(const char *name) {
+    for (int i = 0; i < 256; i++) {
+        if (g_insn_records[i].name && 
+            __builtin_strcmp(g_insn_records[i].name, name) == 0) {
+            return (uint8_t)i;
+        }
+    }
+    return 0;
+}
+
+static inline bool opcode_is_valid(uint8_t opcode) {
+    return g_insn_records[opcode].name != NULL;
+}
+
+static inline const char* opcode_to_mnemonic(uint8_t opcode) {
+    const char *m = g_insn_records[opcode].name;
+    return m ? m : "unknown";
+}
+
+static inline InsnFormat opcode_to_format(uint8_t opcode) {
+    return g_insn_sem[g_insn_records[opcode].sem].format;
+}
+
+static inline uint8_t opcode_to_num_operands(uint8_t opcode) {
+    return g_insn_sem[g_insn_records[opcode].sem].num_operands;
+}
+
+#endif // INSTRUCT_DEF_H

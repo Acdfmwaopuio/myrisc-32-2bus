@@ -1,0 +1,29 @@
+# MyRISC-32 Assembler .gitignore
+
+# ========== 编译产物 ==========
+bin/
+build/
+*.o
+
+# ========== 测试输出 ==========
+test/*.hex
+test/*.bin
+test/*.tok.txt
+
+# ========== 编辑器/IDE ==========
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+*.sublime-project
+*.sublime-workspace
+
+# ========== 系统文件 ==========
+.DS_Store
+Thumbs.db
+
+# ========== 通用临时文件 ==========
+*.log
+*.tmp
+*.bak

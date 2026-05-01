@@ -1,0 +1,50 @@
+"pc_din_sel[0]" 0
+"pc_din_sel[1]" 1
+
+"pc_abs_addr" 2
+
+"imm_use_field" 3
+
+"pc_branch_en" 4
+
+"pc_branch_type[0]" 5
+"pc_branch_type[1]" 6
+"pc_branch_type[2]" 7
+
+"rf_wd_src_sw[0]" 8
+"rf_wd_src_sw[1]" 9
+
+"mctl_nrst" 10
+
+"alup2_sel" 11
+
+"mem_using_stat[0]" 12
+"mem_using_stat[1]" 13
+
+"req_valid" 14
+
+"req_byte_en[0]" 15
+"req_byte_en[1]" 16
+"req_byte_en[2]" 17
+"req_byte_en[3]" 18
+
+"rf_we" 19
+
+"alu_op[0]" 20
+"alu_op[1]" 21
+"alu_op[2]" 22
+"alu_op[3]" 23
+
+"mc_wait_signum[0]" 24
+"mc_wait_signum[1]" 25
+"mc_wait_signum[2]" 26
+
+"mc_op_nrst" 27
+
+"req_we" 28
+
+"pc_fw_en" 29
+
+"ir_rst" 30
+
+"ir_we" 31

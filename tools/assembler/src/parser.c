@@ -1,0 +1,822 @@
+#include "parser.h"
+#include "lexer.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdbool.h>
+
+// ========== 符号表 ==========
+#define MAX_SYMBOLS 1024
+#define MAX_LABEL_LEN 64
+
+typedef struct {
+    char name[MAX_LABEL_LEN];
+    uint32_t address;
+} Symbol;
+
+typedef struct {
+    Symbol entries[MAX_SYMBOLS];
+    size_t count;
+} SymbolTable;
+
+static void symtab_init(SymbolTable *st) {
+    st->count = 0;
+}
+
+static bool symtab_add(SymbolTable *st, const char *name, uint32_t addr) {
+    for (size_t i = 0; i < st->count; i++) {
+        if (strcmp(st->entries[i].name, name) == 0) {
+            fprintf(stderr, "错误：标签 '%s' 重复定义\n", name);
+            return false;
+        }
+    }
+    
+    if (st->count >= MAX_SYMBOLS) {
+        fprintf(stderr, "错误：符号表已满\n");
+        return false;
+    }
+    
+    strncpy(st->entries[st->count].name, name, MAX_LABEL_LEN - 1);
+    st->entries[st->count].address = addr;
+    st->count++;
+    return true;
+}
+
+static bool symtab_find(SymbolTable *st, const char *name, uint32_t *addr) {
+    for (size_t i = 0; i < st->count; i++) {
+        if (strcmp(st->entries[i].name, name) == 0) {
+            *addr = st->entries[i].address;
+            return true;
+        }
+    }
+    return false;
+}
+
+// ========== Parser 状态 ==========
+#define MAX_CODE_WORDS 4096
+
+typedef struct {
+    Token *tokens;
+    size_t pos;
+    size_t count;
+    SymbolTable *symtab;
+    uint32_t pc;
+    uint32_t org_addr;
+    uint32_t *code;
+    uint32_t *addrs;
+    size_t code_count;
+} Parser;
+
+// ========== Token 流操作 ==========
+static Token *current_token(Parser *p) {
+    if (p->pos >= p->count) return NULL;
+    return &p->tokens[p->pos];
+}
+
+static Token *peek_token(Parser *p, size_t offset) {
+    if (p->pos + offset >= p->count) return NULL;
+    return &p->tokens[p->pos + offset];
+}
+
+static void advance(Parser *p) {
+    p->pos++;
+}
+
+static bool expect(Parser *p, TokenType type) {
+    Token *tok = current_token(p);
+    if (!tok || tok->type != type) return false;
+    advance(p);
+    return true;
+}
+
+// ========== 解析寄存器 ==========
+static bool parse_reg(Parser *p, uint8_t *reg) {
+    Token *tok = current_token(p);
+    if (!tok || tok->type != TOK_IDENT) return false;
+    
+    if (tok->lexeme[0] != 'r') return false;
+    
+    char *endptr;
+    long val = strtol(tok->lexeme + 1, &endptr, 10);
+    if (*endptr != '\0' || val < 0 || val > 15) {
+        fprintf(stderr, "错误：无效寄存器 '%s' (行 %zu)\n", tok->lexeme, tok->line);
+        return false;
+    }
+    
+    *reg = (uint8_t)val;
+    advance(p);
+    return true;
+}
+
+// ========== 解析操作数类型 ==========
+typedef enum {
+    OP_IMM,
+    OP_LABEL,
+} OpType;
+
+typedef struct {
+    OpType type;
+    int64_t imm_val;
+    char label[MAX_LABEL_LEN];
+} Operand;
+
+static bool parse_operand(Parser *p, Operand *op) {
+    Token *tok = current_token(p);
+    if (!tok) return false;
+    
+    switch (tok->type) {
+        case TOK_AT:
+            advance(p);
+            tok = current_token(p);
+            if (!tok || tok->type != TOK_IDENT) {
+                fprintf(stderr, "错误：@ 后需要标签名 (行 %zu)\n", tok ? tok->line : 0);
+                return false;
+            }
+            op->type = OP_LABEL;
+            strncpy(op->label, tok->lexeme, MAX_LABEL_LEN - 1);
+            advance(p);
+            return true;
+            
+        case TOK_IMM:
+            op->type = OP_IMM;
+            op->imm_val = tok->value.imm_val;
+            advance(p);
+            return true;
+            
+        default:
+            return false;
+    }
+}
+
+// ========== 编码指令 - 使用结构体位域 ==========
+
+// ----- I-type 编码 -----
+static uint32_t encode_i_type(uint8_t opcode, uint8_t rd, uint8_t rs1, int16_t imm) {
+    instr_i_t instr = {0};
+    instr.fields.opcode = opcode;
+    instr.fields.rdr = rd;
+    instr.fields.rs1 = rs1;
+    instr.fields.simm = (uint16_t)imm;
+    return instr.u32;
+}
+
+// ----- R-type 编码 -----
+static uint32_t encode_r_type(uint8_t opcode, uint8_t rd, uint8_t rs1, uint8_t rs2) {
+    instr_r_t instr = {0};
+    instr.fields.opcode = opcode;
+    instr.fields.rdr = rd;
+    instr.fields.rs1 = rs1;
+    instr.fields.rs2 = rs2;
+    return instr.u32;
+}
+
+// ----- SW-type 编码 - 使用结构体位域 -----
+static uint32_t encode_sw_type(uint8_t opcode, uint8_t rs1, uint8_t rs2, int16_t imm) {
+    instr_sw_t instr = {0};
+    instr.fields.opcode = opcode;
+    instr.fields.simm_hi4b = (uint8_t)((uint16_t)imm >> 12);
+    instr.fields.rs1 = rs1;
+    instr.fields.rs2 = rs2;
+    instr.fields.simm_lo12b = (uint16_t)(imm & 0xFFF);
+    return instr.u32;
+}
+
+// ===== hex 输出注释函数 =====
+
+static void decode_and_print(FILE *out, uint32_t addr, uint32_t instr, uint8_t opcode) {
+    const char *mnemonic = opcode_to_mnemonic(opcode);
+    
+    if (mnemonic == NULL || strcmp(mnemonic, "unknown") == 0) {
+        fprintf(out, "//%08X unknown 0x%08X\n", (unsigned)addr, (unsigned)instr);
+        return;
+    }
+    
+    InsnFormat fmt = opcode_to_format(opcode);
+    
+    switch (fmt) {
+        case FMT_NONE:
+            fprintf(out, "//%08X %s\n", (unsigned)addr, mnemonic);
+            break;
+            
+        case FMT_R: {
+            instr_r_t dec;
+            dec.u32 = instr;
+            
+            InsnSemantics sem = INSN_SEM(opcode);
+            if (sem == INSN_SEM_SPECIAL) {
+                fprintf(out, "//%08X %s r%d, r%d\n", 
+                       (unsigned)addr, mnemonic, dec.fields.rdr, dec.fields.rs1);
+            } else {
+                fprintf(out, "//%08X %s r%d, r%d, r%d\n", 
+                       (unsigned)addr, mnemonic, dec.fields.rdr, dec.fields.rs1, dec.fields.rs2);
+            }
+            break;
+        }
+        
+        case FMT_I: {
+            instr_i_t dec;
+            dec.u32 = instr;
+            fprintf(out, "//%08X %s r%d, r%d, %d\n", 
+                   (unsigned)addr, mnemonic, dec.fields.rdr, dec.fields.rs1, (int16_t)dec.fields.simm);
+            break;
+        }
+        
+        case FMT_SW: {
+            instr_sw_t dec;
+            dec.u32 = instr;
+            int32_t imm = ((int32_t)dec.fields.simm_hi4b << 12) | dec.fields.simm_lo12b;
+            fprintf(out, "//%08X %s r%d, r%d, %d\n", 
+                   (unsigned)addr, mnemonic, dec.fields.rs1, dec.fields.rs2, imm);
+            break;
+        }
+    }
+}
+
+// ========== 语义处理器函数类型 ==========
+typedef bool (*SemHandler)(Parser *p, uint8_t opcode, uint32_t *instr, size_t line);
+
+// ========== 语义处理器实现 ==========
+// 零操作数指令：nop, iret
+static bool handle_sem_zero(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
+    (void)line; (void)p;
+    instr_r_t i = {0};
+    i.fields.opcode = opcode;
+    *instr = i.u32;
+    return true;
+}
+
+// R-type ALU 指令：add, cmp, and, or, shl, shr, orr
+static bool handle_sem_alu_r(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
+    uint8_t rd, rs1, rs2;
+    if (!parse_reg(p, &rd)) {
+        fprintf(stderr, "错误：期望寄存器 (行 %zu)\n", line);
+        return false;
+    }
+    if (!expect(p, TOK_COMMA)) {
+        fprintf(stderr, "错误：期望 ',' (行 %zu)\n", line);
+        return false;
+    }
+    if (!parse_reg(p, &rs1)) {
+        fprintf(stderr, "错误：期望寄存器 (行 %zu)\n", line);
+        return false;
+    }
+    if (!expect(p, TOK_COMMA)) {
+        fprintf(stderr, "错误：期望 ',' (行 %zu)\n", line);
+        return false;
+    }
+    if (!parse_reg(p, &rs2)) {
+        fprintf(stderr, "错误：期望寄存器 (行 %zu)\n", line);
+        return false;
+    }
+    *instr = encode_r_type(opcode, rd, rs1, rs2);
+    return true;
+}
+
+// I-type ALU 指令：addi, shli, shri, subi
+static bool handle_sem_alu_i(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
+    uint8_t rd, rs1;
+    int16_t imm;
+    Token *tok;
+    
+    if (!parse_reg(p, &rd)) {
+        fprintf(stderr, "错误：期望寄存器 (行 %zu)\n", line);
+        return false;
+    }
+    if (!expect(p, TOK_COMMA)) {
+        fprintf(stderr, "错误：期望 ',' (行 %zu)\n", line);
+        return false;
+    }
+    if (!parse_reg(p, &rs1)) {
+        fprintf(stderr, "错误：期望寄存器 (行 %zu)\n", line);
+        return false;
+    }
+    if (!expect(p, TOK_COMMA)) {
+        fprintf(stderr, "错误：期望 ',' (行 %zu)\n", line);
+        return false;
+    }
+    
+    tok = current_token(p);
+    switch (tok ? tok->type : TOK_EOF) {
+        case TOK_AT: {
+            advance(p);
+            tok = current_token(p);
+            if (!tok || tok->type != TOK_IDENT) {
+                fprintf(stderr, "错误：期望标签或立即数 (行 %zu)\n", line);
+                return false;
+            }
+            uint32_t label_addr;
+            if (!symtab_find(p->symtab, tok->lexeme, &label_addr)) {
+                fprintf(stderr, "错误：未定义标签 '%s' (行 %zu)\n", tok->lexeme, line);
+                return false;
+            }
+            imm = (int16_t)(label_addr - (p->pc + 4));
+            advance(p);
+            break;
+        }
+        case TOK_IDENT: {
+            uint32_t label_addr;
+            if (!symtab_find(p->symtab, tok->lexeme, &label_addr)) {
+                fprintf(stderr, "错误：未定义标签 '%s' (行 %zu)\n", tok->lexeme, line);
+                return false;
+            }
+            imm = (int16_t)label_addr;
+            advance(p);
+            break;
+        }
+        case TOK_IMM: {
+            imm = (int16_t)tok->value.imm_val;
+            advance(p);
+            break;
+        }
+        default:
+            fprintf(stderr, "错误：期望标签或立即数 (行 %zu)\n", line);
+            return false;
+    }
+    
+    *instr = encode_i_type(opcode, rd, rs1, imm);
+    return true;
+}
+
+// 加载指令：lw
+static bool handle_sem_load(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
+    return handle_sem_alu_i(p, opcode, instr, line);
+}
+
+// SW-type 指令：sw
+static bool handle_sem_store(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
+    uint8_t rs1, rs2;
+    int16_t imm;
+    Token *tok;
+    
+    if (!parse_reg(p, &rs1)) {
+        fprintf(stderr, "错误：期望寄存器 (行 %zu)\n", line);
+        return false;
+    }
+    if (!expect(p, TOK_COMMA)) {
+        fprintf(stderr, "错误：期望 ',' (行 %zu)\n", line);
+        return false;
+    }
+    if (!parse_reg(p, &rs2)) {
+        fprintf(stderr, "错误：期望寄存器 (行 %zu)\n", line);
+        return false;
+    }
+    if (!expect(p, TOK_COMMA)) {
+        fprintf(stderr, "错误：期望 ',' (行 %zu)\n", line);
+        return false;
+    }
+    
+    tok = current_token(p);
+    switch (tok ? tok->type : TOK_EOF) {
+        case TOK_AT: {
+            advance(p);
+            tok = current_token(p);
+            if (!tok || tok->type != TOK_IDENT) {
+                fprintf(stderr, "错误：期望标签或立即数 (行 %zu)\n", line);
+                return false;
+            }
+            uint32_t label_addr;
+            if (!symtab_find(p->symtab, tok->lexeme, &label_addr)) {
+                fprintf(stderr, "错误：未定义标签 '%s' (行 %zu)\n", tok->lexeme, line);
+                return false;
+            }
+            imm = (int16_t)(label_addr - (p->pc + 4));
+            advance(p);
+            break;
+        }
+        case TOK_IDENT: {
+            uint32_t label_addr;
+            if (!symtab_find(p->symtab, tok->lexeme, &label_addr)) {
+                fprintf(stderr, "错误：未定义标签 '%s' (行 %zu)\n", tok->lexeme, line);
+                return false;
+            }
+            imm = (int16_t)label_addr;
+            advance(p);
+            break;
+        }
+        case TOK_IMM: {
+            imm = (int16_t)tok->value.imm_val;
+            advance(p);
+            break;
+        }
+        default:
+            fprintf(stderr, "错误：期望标签或立即数 (行 %zu)\n", line);
+            return false;
+    }
+    
+    *instr = encode_sw_type(opcode, rs1, rs2, imm);
+    return true;
+}
+
+// 条件分支指令：beq, bneq, bgt, blt
+static bool handle_sem_branch(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
+    uint8_t rs1, rs2;
+    int16_t imm;
+    Operand operand;
+    
+    if (!parse_reg(p, &rs1)) {
+        fprintf(stderr, "错误：期望寄存器 (行 %zu)\n", line);
+        return false;
+    }
+    if (!expect(p, TOK_COMMA)) {
+        fprintf(stderr, "错误：期望 ',' (行 %zu)\n", line);
+        return false;
+    }
+    if (!parse_reg(p, &rs2)) {
+        fprintf(stderr, "错误：期望寄存器 (行 %zu)\n", line);
+        return false;
+    }
+    if (!expect(p, TOK_COMMA)) {
+        fprintf(stderr, "错误：期望 ',' (行 %zu)\n", line);
+        return false;
+    }
+    
+    if (!parse_operand(p, &operand)) {
+        fprintf(stderr, "错误：期望操作数 (行 %zu)\n", line);
+        return false;
+    }
+    
+    switch (operand.type) {
+        case OP_LABEL: {
+            uint32_t label_addr;
+            if (!symtab_find(p->symtab, operand.label, &label_addr)) {
+                fprintf(stderr, "错误：未定义标签 '%s' (行 %zu)\n", operand.label, line);
+                return false;
+            }
+            imm = (int16_t)(label_addr - (p->pc + 4));
+            break;
+        }
+        case OP_IMM:
+            imm = (int16_t)operand.imm_val;
+            break;
+    }
+    
+    *instr = encode_sw_type(opcode, rs1, rs2, imm);
+    return true;
+}
+
+// 跳转指令：jalr
+static bool handle_sem_jump(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
+    return handle_sem_alu_i(p, opcode, instr, line);
+}
+
+// 特殊指令：not (rd, rs1)
+static bool handle_sem_special(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
+    uint8_t rd, rs1;
+    if (!parse_reg(p, &rd)) {
+        fprintf(stderr, "错误：期望寄存器 (行 %zu)\n", line);
+        return false;
+    }
+    if (!expect(p, TOK_COMMA)) {
+        fprintf(stderr, "错误：期望 ',' (行 %zu)\n", line);
+        return false;
+    }
+    if (!parse_reg(p, &rs1)) {
+        fprintf(stderr, "错误：期望寄存器 (行 %zu)\n", line);
+        return false;
+    }
+    *instr = encode_r_type(opcode, rd, rs1, 0);
+    return true;
+}
+
+// ========== 分发表：根据语义类型路由到对应处理器 =========
+static const SemHandler g_sem_handlers[INSN_SEM_COUNT] = {
+    [INSN_SEM_NONE]   = NULL,        // 未定义
+    [INSN_SEM_ALU_R]  = handle_sem_alu_r,
+    [INSN_SEM_ALU_I]  = handle_sem_alu_i,
+    [INSN_SEM_LOAD]   = handle_sem_load,
+    [INSN_SEM_STORE]  = handle_sem_store,
+    [INSN_SEM_BRANCH] = handle_sem_branch,
+    [INSN_SEM_JUMP]   = handle_sem_jump,
+    [INSN_SEM_SPECIAL]= handle_sem_special,
+    [INSN_SEM_ZERO]   = handle_sem_zero,
+};
+
+// ========== 解析指令 ==========
+static bool parse_instruction(Parser *p, uint32_t *instr) {
+    Token *tok = current_token(p);
+    if (!tok || tok->type != TOK_INSN) return false;
+    
+    uint8_t opcode = tok->value.opcode;
+    size_t line = tok->line;
+    advance(p);
+    
+    InsnSemantics sem = INSN_SEM(opcode);
+    
+    // 检查语义类型是否有效
+    if (sem >= INSN_SEM_COUNT || g_sem_handlers[sem] == NULL) {
+        fprintf(stderr, "错误：未实现的指令语义类型 %d (行 %zu)\n", sem, line);
+        return false;
+    }
+    
+    // 调用语义处理器
+    int ret = g_sem_handlers[sem](p, opcode, instr, line);
+    if (!ret) {
+        fprintf(stderr, "调试：opcode=%d(%s), sem=%d\n", opcode, opcode_to_mnemonic(opcode), sem);
+    }
+    return ret;
+}
+
+// ========== 第一趟扫描：收集符号 ==========
+static bool pass1_collect_symbols(Parser *p) {
+    p->pos = 0;
+    p->pc = p->org_addr;
+    
+    while (true) {
+        Token *tok = current_token(p);
+        if (!tok || tok->type == TOK_EOF) break;
+        
+        switch (tok->type) {
+            case TOK_ORG:
+                advance(p);
+                tok = current_token(p);
+                if (!tok || tok->type != TOK_IMM) {
+                    fprintf(stderr, "错误：.org 后需要立即数 (行 %zu)\n", tok ? tok->line : 0);
+                    return false;
+                }
+                p->org_addr = (uint32_t)tok->value.imm_val;
+                p->pc = p->org_addr;
+                advance(p);
+                break;
+            
+            case TOK_IDENT: {
+                Token *next = peek_token(p, 1);
+                if (next && next->type == TOK_COLON) {
+                    symtab_add(p->symtab, tok->lexeme, p->pc);
+                    advance(p);
+                    advance(p);
+                } else {
+                    advance(p);
+                }
+                break;
+            }
+            
+            case TOK_INSN:
+                p->pc += 4;
+                advance(p);
+                while (true) {
+                    tok = current_token(p);
+                    if (!tok || tok->type == TOK_EOF) break;
+                    if (tok->type == TOK_INSN || tok->type == TOK_ORG) break;
+                    if (tok->type == TOK_IDENT) {
+                        Token *next = peek_token(p, 1);
+                        if (next && next->type == TOK_COLON) break;
+                    }
+                    advance(p);
+                }
+                break;
+            
+            default:
+                advance(p);
+                break;
+        }
+    }
+    
+    return true;
+}
+
+// ========== 第二趟扫描：生成代码 ==========
+static bool pass2_generate_code(Parser *p) {
+    p->pos = 0;
+    p->pc = p->org_addr;
+    p->code_count = 0;
+    
+    while (true) {
+        Token *tok = current_token(p);
+        if (!tok || tok->type == TOK_EOF) break;
+        
+        switch (tok->type) {
+            case TOK_ORG:
+                advance(p);
+                tok = current_token(p);
+                if (!tok || tok->type != TOK_IMM) {
+                    fprintf(stderr, "错误：.org 后需要立即数 (行 %zu)\n", tok ? tok->line : 0);
+                    return false;
+                }
+                p->org_addr = (uint32_t)tok->value.imm_val;
+                p->pc = p->org_addr;
+                advance(p);
+                break;
+            
+            case TOK_LABEL:
+                advance(p);
+                tok = current_token(p);
+                if (!tok || tok->type != TOK_IDENT) {
+                    fprintf(stderr, "错误：.label 后需要名称 (行 %zu)\n", tok ? tok->line : 0);
+                    return false;
+                }
+                symtab_add(p->symtab, tok->lexeme, p->pc);
+                advance(p);
+                break;
+            
+            case TOK_INSN:
+                if (!parse_instruction(p, &p->code[p->code_count])) {
+                    return false;
+                }
+                p->addrs[p->code_count] = p->pc;
+                p->pc += 4;
+                p->code_count++;
+                break;
+            
+            default:
+                advance(p);
+                break;
+        }
+    }
+    
+    return true;
+}
+
+// ========== 输出函数 ==========
+static int output_hex(const char *path, uint32_t *code, uint32_t *addrs, size_t count) {
+    FILE *out = fopen(path, "w");
+    if (!out) {
+        fprintf(stderr, "错误：无法打开输出文件 '%s'\n", path);
+        return -1;
+    }
+    
+    fprintf(out, "// MyRISC-32 Hex Output\n");
+    fprintf(out, "// Generated for $readmemh()\n");
+    fprintf(out, "\n");
+    
+    for (size_t i = 0; i < count; i++) {
+        uint32_t addr = addrs[i];
+        uint32_t instr = code[i];
+        uint8_t opcode = (uint8_t)(instr & 0xFF);
+        
+        fprintf(out, "@%08X\n", (unsigned)addr);
+        decode_and_print(out, addr, instr, opcode);
+        // 按小端序输出字节
+        fprintf(out, "%02X\n", instr & 0xFF);
+        fprintf(out, "%02X\n", (instr >> 8) & 0xFF);
+        fprintf(out, "%02X\n", (instr >> 16) & 0xFF);
+        fprintf(out, "%02X\n", (instr >> 24) & 0xFF);
+    }
+    
+    fclose(out);
+    return 0;
+}
+
+// ========== 主入口 ==========
+int parser_file(const char *input_path, const char *output_path, OutputFormat format) {
+    FILE *in = fopen(input_path, "r");
+    if (!in) {
+        fprintf(stderr, "错误：无法打开输入文件 '%s'\n", input_path);
+        return -1;
+    }
+    
+    fseek(in, 0, SEEK_END);
+    long size = ftell(in);
+    fseek(in, 0, SEEK_SET);
+    
+    char *src = malloc(size + 1);
+    if (!src) {
+        fprintf(stderr, "错误：内存分配失败\n");
+        fclose(in);
+        return -1;
+    }
+    
+    size_t read_size = fread(src, 1, size, in);
+    src[read_size] = '\0';
+    fclose(in);
+    
+    Lexer lex;
+    lexer_init(&lex, src);
+    
+    Token *tokens = malloc(sizeof(Token) * 8192);
+    if (!tokens) {
+        fprintf(stderr, "错误：内存分配失败\n");
+        free(src);
+        return -1;
+    }
+    
+    size_t token_count = 0;
+    Token tok;
+    do {
+        tok = lexer_next_token(&lex);
+        tokens[token_count++] = tok;
+    } while (tok.type != TOK_EOF && token_count < 8192);
+    
+    Parser parser = {0};
+    parser.tokens = tokens;
+    parser.count = token_count;
+    parser.org_addr = 0;
+    parser.pc = 0;
+    
+    SymbolTable symtab;
+    symtab_init(&symtab);
+    parser.symtab = &symtab;
+    
+    uint32_t code[MAX_CODE_WORDS];
+    uint32_t addrs[MAX_CODE_WORDS];
+    parser.code = code;
+    parser.addrs = addrs;
+    
+    uint32_t initial_org = parser.org_addr;
+    
+    if (!pass1_collect_symbols(&parser)) {
+        fprintf(stderr, "第一趟扫描失败\n");
+        free(tokens);
+        free(src);
+        return -1;
+    }
+    
+    parser.org_addr = initial_org;
+    
+    if (!pass2_generate_code(&parser)) {
+        fprintf(stderr, "第二趟扫描失败\n");
+        free(tokens);
+        free(src);
+        return -1;
+    }
+    
+    int result;
+    if (format == FORMAT_HEX) {
+        result = output_hex(output_path, code, parser.addrs, parser.code_count);
+    } else {
+        FILE *out = fopen(output_path, "wb");
+        if (!out) {
+            fprintf(stderr, "错误：无法打开输出文件 '%s'\n", output_path);
+            free(tokens);
+            free(src);
+            return -1;
+        }
+        fwrite(code, sizeof(uint32_t), parser.code_count, out);
+        fclose(out);
+        result = 0;
+    }
+    
+    printf("汇编成功：生成 %zu 条指令 (%zu 字节)\n", 
+           parser.code_count, parser.code_count * 4);
+    
+    printf("\n符号表:\n");
+    for (size_t i = 0; i < symtab.count; i++) {
+        printf("  %s -> 0x%04X\n", symtab.entries[i].name, symtab.entries[i].address);
+    }
+    
+    free(tokens);
+    free(src);
+    return result;
+}
+
+// ========== 测试主函数 ==========
+#ifdef test_parser
+#include <getopt.h>
+
+static void print_usage(const char *prog) {
+    fprintf(stderr, "用法：%s -i <输入文件> -o <输出文件> [-f 格式]\n", prog);
+    fprintf(stderr, "选项:\n");
+    fprintf(stderr, "  -i, --input   输入汇编源文件\n");
+    fprintf(stderr, "  -o, --output  输出文件\n");
+    fprintf(stderr, "  -f, --format  输出格式：bin(二进制) 或 hex(Verilog $readmemh)\n");
+    fprintf(stderr, "              默认：bin\n");
+}
+
+int main(int argc, char *argv[]) {
+    const char *input_path = NULL;
+    const char *output_path = NULL;
+    OutputFormat format = FORMAT_BIN;
+    
+    static struct option long_options[] = {
+        {"input",  required_argument, 0, 'i'},
+        {"output", required_argument, 0, 'o'},
+        {"format", required_argument, 0, 'f'},
+        {"help",   no_argument,       0, 'h'},
+        {0, 0, 0, 0}
+    };
+    
+    int opt;
+    while ((opt = getopt_long(argc, argv, "i:o:f:h", long_options, NULL)) != -1) {
+        switch (opt) {
+            case 'i':
+                input_path = optarg;
+                break;
+            case 'o':
+                output_path = optarg;
+                break;
+            case 'f':
+                if (strcmp(optarg, "hex") == 0) {
+                    format = FORMAT_HEX;
+                } else if (strcmp(optarg, "bin") == 0) {
+                    format = FORMAT_BIN;
+                } else {
+                    fprintf(stderr, "错误：未知格式 '%s' (支持：bin, hex)\n", optarg);
+                    return 1;
+                }
+                break;
+            case 'h':
+            default:
+                print_usage(argv[0]);
+                return (opt == 'h') ? 0 : 1;
+        }
+    }
+    
+    if (!input_path || !output_path) {
+        fprintf(stderr, "错误：必须指定输入和输出文件\n\n");
+        print_usage(argv[0]);
+        return 1;
+    }
+    
+    int result = parser_file(input_path, output_path, format);
+    return (result == 0) ? 0 : 1;
+}
+#endif

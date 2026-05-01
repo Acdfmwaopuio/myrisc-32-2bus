@@ -1,0 +1,4 @@
+// instruct_def.c 添加新指令测试
+// 只需添加这一行即可：
+// [OPCODE_ORR] = { "orr", INSN_SEM_ALU_R },
+// 然后重新编译测试
