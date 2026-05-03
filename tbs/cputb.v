@@ -7,14 +7,10 @@ module cputb();
       count++;
       $display("count=%d", count);
    end
-      
-   cpu_main cpu(.clk(clk),
-		.rst(rst),
-		.exreq_done(1'b0),
-		.exreq_rdata(32'b0),
-		.exreq_ready(1'b0),
-		.exti(5'b0)
-		);
+   
+   myrisc32_soc soc(.clk(clk),
+		    .rst(rst)
+		    );
    
    always #5 clk = ~clk;
       

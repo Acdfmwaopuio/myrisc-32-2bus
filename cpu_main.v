@@ -1,4 +1,4 @@
-module cpu_main #
+module cpu #
   (
     parameter 
    data_digits = 32,
@@ -6,14 +6,16 @@ module cpu_main #
    )
    (
      input			     clk,rst,
-    
-     input [4:0]		     exti, //外界中断接口
+
+     input			     intr,
+     input [7:0]		     irq_lines,	  //中断接口
+     input [data_digits - 1:0]	     isr_entry,	  // 中断入口
 
     //handshake总线(自制),其中clk rst共用cpu本体的
     //对外接口
-     input wire			     exreq_done,  //外部请求传输完成脉冲
-				     exreq_ready, //外部总线设备就绪
-     input wire [data_digits - 1:0]  exreq_rdata, //读数据
+     input wire			     req_done,  //外部请求传输完成脉冲
+				     req_ready, //外部总线设备就绪
+     input wire [data_digits - 1:0]  req_rdata, //读数据
     //输出信号内外复用
      output wire		     req_we,	  // 写使能，低电平为读取
      output reg [data_digits - 1:0]  req_addr,	  // 请求地址
@@ -23,55 +25,9 @@ module cpu_main #
     );
    // 注意：为了防止发生时钟竞争，在设计带有寄存器的组件时候应该注意：
    // 状态更新和数据更新应该分别发生于时钟的上升和下降沿
-   
-   //片内设备片选信号生成：
-   //片内内存选中：地址：低64KB 0x0000_xxxx
-   wire			    mem_sel   = req_addr[31:16] == 16'b0;
-   
-   //选中64K to 128K-1 共64K 地址
-   wire			    sel_64K_add_64K = req_addr[31:16] == 16'h1;
-   //中断控制器选中：地址：64K to 65K-1
-   wire			    ic_sel = sel_64K_add_64K && 
-                            req_addr[15:10] == 6'b0; //0 to 1K-1
-   //usart1选中：65K to 66K-1
-   wire			    uc1_sel = sel_64K_add_64K && 
-			    req_addr[15:10] == 6'b1; //1K to 2K-1;
-   
-   //片选信号分配
-   wire [data_digits - 1:0] req_rdata = //读取
-                            mem_sel ? mem.req_rdata :
-			    ic_sel ? ic.req_rdata :
-			    uc1_sel ? {24'b0, uc1.req_rdata} :
-			    exreq_rdata;
-   
-   wire			    req_done  = //传输完成
-			    mem_sel ? mem.req_done :
-			    ic_sel ? ic.req_done :
-			    uc1_sel ? uc1.req_done :
-			    exreq_done;
-   
-   wire			    req_ready = //传输就绪
-			    mem_sel ? mem.req_ready :
-			    ic_sel ? ic.req_ready : 
-			    uc1_sel ? uc1.req_ready :
-			    exreq_ready;
-
-   //中断顺序：exti usart1的 发送可用 有新接收
-   wire [7:0]		    irq_lines = {1'b0, uc1.rx_req, 
-					 uc1.tx_ready, exti};
-   wire			    intr; //有中断发生
+      
    reg [31:0] iret_addr;
    reg	      isr_running;
-   intr_ctrl ic(.clk(clk), //中断控制器
-		.rst(rst),
-		.intr(intr),
-		.req_write(req_we && ic_sel),
-		.req_addr({22'h0,req_addr[9:0]}),
-		.req_wdata(req_wdata),
-		.req_valid(req_valid && ic_sel),
-		//TODO: 实现中断机制,实现定时器中断
-		.irq_lines(irq_lines)
-		);
       
    /*
     正常运行：isr_running = 0;intr = 0;
@@ -147,7 +103,7 @@ wire interrupt_pending = //取指令时进行中断检测
 	pds_simm32: pc_branch_offset = id.simm32; //立即数
 	pds_rd1: pc_branch_offset = rf.rd1; //寄存器值
 	pds_iret: pc_branch_offset = iret_addr; //中断返回
-	pds_isr: pc_branch_offset = ic.isr_entry; //ISR入口
+	pds_isr: pc_branch_offset = isr_entry; //ISR入口
       endcase // case (pc_din_sel)
 
    //需要注意的是，pc指向会被强制对齐
@@ -161,7 +117,7 @@ wire interrupt_pending = //取指令时进行中断检测
    instr_reg ir(.clk(clk),
 		.rst(rst),
 		.we(ir_we),
-		.din(mem.req_rdata)
+		.din(req_rdata)
 		);
 
    //DE stage
@@ -204,7 +160,6 @@ wire interrupt_pending = //取指令时进行中断检测
 
    //MA stage
    
-   //mem
    //枚举内存占用状态
    localparam mstat_nop = 0, mstat_ifetch = 1, 
 	      mstat_load = 2, mstat_store = 3;  
@@ -219,25 +174,7 @@ wire interrupt_pending = //取指令时进行中断检测
        mstat_load, mstat_store: req_addr = rf.rd1 + id.simm32;
      endcase
    
-   //alloc: 0 to 64K-1 : 0x0000_0000 to 0x0000_1111
    // 内置ram片选信号
    assign req_wdata = mem_using_stat == mstat_store ? rf.rd2 : 0;
-   hsbc_ram mem(.clk(clk),
-		.rst(rst),
-		.req_wdata(req_wdata),
-		.req_addr(req_addr),
-		.req_valid(bus_req && mem_sel),
-		.req_byte_en(req_byte_en),
-		.req_write(req_we)
-		);
-
-   //片上usart控制器
-   usart_ctrl uc1(.clk(clk),
-		.rst(rst),
-		.req_wdata(req_wdata[7:0]),
-		.req_addr(req_addr[7:0]),
-		.req_valid(bus_req && uc1_sel),
-		.req_we(req_we)
-		);
    
 endmodule
