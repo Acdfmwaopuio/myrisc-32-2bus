@@ -9,23 +9,25 @@ module north_bridge #
    
      input wire [4:0]		     exti,	    //外界中断接口
      output wire [7:0]		     irq_lines,	    //cpu中断接口
+     output			     intr,
+     output [data_digits - 1:0]	     isr_entry,
 
     //对外接口 cpu为主机 本模块为从机
      input wire			     req_done,	    // 请求传输完成脉冲
      output wire		     req_ready,	    // 总线设备就绪
      output wire [data_digits - 1:0] req_rdata,	    // 读数据
      input wire			     req_we,	    // 写使能，低电平为读取
-     input       [data_digits - 1:0] req_addr,	    // 请求地址
-     input wire  [data_digits - 1:0] req_wdata,	    // 写数据
+     input [data_digits - 1:0]	     req_addr,	    // 请求地址
+     input wire [data_digits - 1:0]  req_wdata,	    // 写数据
      inout wire			     req_valid,	    // 请求有效
-     output wire  [data_bytes - 1:0] req_byte_en,   // 字节使能
+     output wire [data_bytes - 1:0]  req_byte_en,   // 字节使能
    
     //对外接口 南桥为从机 本模块为主机 
      input wire			     sb_req_done,   // 请求传输完成脉冲
-				     sb_req_ready,  // 总线设备就绪
-     input wire  [data_digits - 1:0] sb_req_rdata,  // 读数据
+				     sb_req_ready, // 总线设备就绪
+     input wire [data_digits - 1:0]  sb_req_rdata,  // 读数据
      output wire		     sb_req_we,	    // 写使能，低电平为读取
-     output reg  [data_digits - 1:0] sb_req_addr,   // 请求地址
+     output reg [data_digits - 1:0]  sb_req_addr,   // 请求地址
      output wire [data_digits - 1:0] sb_req_wdata,  // 写数据
      output wire		     sb_req_valid,  // 请求有效
      output wire [data_bytes - 1:0]  sb_req_byte_en // 字节使能
@@ -52,7 +54,8 @@ module north_bridge #
 		.req_addr({22'h0,req_addr[9:0]}),
 		.req_wdata(req_wdata),
 		.req_valid(req_valid && ic_sel),
-		.irq_lines(irq_lines)
+		.irq_lines(irq_lines),
+		.isr_entry(isr_entry)
 		);
    
    hsbc_ram mem(.clk(clk),

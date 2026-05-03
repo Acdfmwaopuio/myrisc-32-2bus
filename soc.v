@@ -13,6 +13,7 @@ module myrisc32_soc#
    cpu cu(
 	  .clk(clk),
 	  .rst(rst),
+	  //内存接口
 	  .req_done(nb.req_done),
 	  .req_ready(nb.req_ready),
 	  .req_valid(nb.req_valid),
@@ -20,7 +21,11 @@ module myrisc32_soc#
 	  .req_addr(nb.req_addr),
 	  .req_rdata(nb.req_rdata),
 	  .req_wdata(nb.req_wdata),
-	  .req_byte_en(nb.req_byte_en)
+	  .req_byte_en(nb.req_byte_en),
+	  //中断接口
+	  .intr(nb.intr),
+	  .irq_lines(nb.irq_lines),
+	  .isr_entry(nb.isr_entry)
 	  );
    
    north_bridge nb(

@@ -63,8 +63,6 @@ wire interrupt_pending = //取指令时进行中断检测
    
    //微码控制信号定义文件
 `include "mctrl_signal_bitmap.vh"
-//微程序控制器复位(为0时)，防止卡死在不存在的指令
-wire			 mctl_nrst       = mctrl_signal[10];
    
    //micro prgram controller
    wire [7:0]	    mc_wait_signals = {          
@@ -112,7 +110,9 @@ wire			 mctl_nrst       = mctrl_signal[10];
    pcptr pc(.clk(clk),
 	    .rst(rst),
 	    .branch_sign(pc_branch),
-	    .branch_offset(pc_branch_offset)
+	    .branch_offset(pc_branch_offset),
+	    .fw_en(pc_fw_en),
+	    .abs_addr(pc_abs_addr)	    
 	    );
 
    //instruction_register
