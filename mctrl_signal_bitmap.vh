@@ -23,8 +23,7 @@ wire			 alup2_sel       = mctrl_signal[11];
 //内存使用状态
 wire [1:0]		 mem_using_stat  = mctrl_signal[13:12];
 //内存请求有效
-wire			 bus_req         = mctrl_signal[14]; //片内设备
-assign                   req_valid       = bus_req; //片外设备
+assign                   req_valid       = mctrl_signal[14];
 //内存写字节使能
 assign                   req_byte_en     = mctrl_signal[18:15];
 

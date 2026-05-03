@@ -16,6 +16,7 @@ module myrisc32_soc#
 	  .req_done(nb.req_done),
 	  .req_ready(nb.req_ready),
 	  .req_valid(nb.req_valid),
+	  .req_we(nb.req_we),
 	  .req_addr(nb.req_addr),
 	  .req_rdata(nb.req_rdata),
 	  .req_wdata(nb.req_wdata),
