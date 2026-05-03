@@ -14,7 +14,7 @@ run:
 	$(cputb)
 test_intr:
 	iverilog $(srcs) tbs/cputb-exti.v \
-	-s cputb -D test -D usart1_tty_rx -o "/tmp/a.out"
+	-s cputb_exti -D test -D usart1_tty_rx -o "/tmp/a.out"
 
 commit:
 	git add .

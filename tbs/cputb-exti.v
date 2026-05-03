@@ -1,5 +1,5 @@
 `timescale 1ns/1ps   
-module cputb();
+module cputb_exti();
    reg clk = 0, rst = 0;
    reg [31:0] count = 0;
 
@@ -8,13 +8,10 @@ module cputb();
       $write("cyc=%d\n", count);
    end
       
-   cpu_main cpu(.clk(clk),
-		.rst(rst),
-		.exreq_done(1'b0),
-		.exreq_rdata(32'b0),
-		.exreq_ready(1'b0),
-		.exti({4'b0,1'b1})
-		);
+   myrisc32_soc soc(.clk(clk),
+		    .rst(rst),
+		    .exti({4'b0,1'b1})
+		    );
    
    always #5 clk = ~clk;
       
