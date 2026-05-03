@@ -62,7 +62,7 @@ module north_bridge #
 		.rst(rst),
 		.req_wdata(req_wdata),
 		.req_addr(req_addr),
-		.req_valid(bus_req && mem_sel),
+		.req_valid(req_valid && mem_sel),
 		.req_byte_en(req_byte_en),
 		.req_write(req_we)
 		);
@@ -72,7 +72,7 @@ module north_bridge #
 		.rst(rst),
 		.req_wdata(req_wdata[7:0]),
 		.req_addr(req_addr[7:0]),
-		.req_valid(bus_req && uc1_sel),
+		.req_valid(req_valid && uc1_sel),
 		.req_we(req_we)
 		);
       
