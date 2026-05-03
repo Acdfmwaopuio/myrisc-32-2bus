@@ -16,8 +16,7 @@ wire			 pc_branch_en    = mctrl_signal[4];
 wire [2:0]		 pc_branch_type  = mctrl_signal[7:5];
 //选择寄存器堆写数据来源
 wire [1:0]		 rf_wd_src_sw    = mctrl_signal[9:8];
-//微程序控制器复位(为0时)，防止卡死在不存在的指令
-wire			 mctl_nrst       = mctrl_signal[10];
+
 //alu第二参数来源
 wire			 alup2_sel       = mctrl_signal[11];
 //内存使用状态
