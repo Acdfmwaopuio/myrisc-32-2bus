@@ -8,7 +8,6 @@ module north_bridge #
      input			     clk,rst,
    
      input wire [4:0]		     exti,	    //外界中断接口
-     output wire [7:0]		     irq_lines,	    //cpu中断接口
      output			     intr,
      output [data_digits - 1:0]	     isr_entry,
 
@@ -46,7 +45,9 @@ module north_bridge #
    //usart1选中：65K to 66K-1
    wire			    uc1_sel = sel_64K_add_64K && 
 			    req_addr[15:10] == 6'b1; //1K to 2K-1;
-   
+
+   wire [7:0]		    irq_lines = {1'b0, uc1.tx_ready,
+					 uc1.rx_req, exti}; //cpu中断接口
    intr_ctrl ic(.clk(clk), //中断控制器
 		.rst(rst),
 		.intr(intr),

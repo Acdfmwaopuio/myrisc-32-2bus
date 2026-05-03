@@ -5,9 +5,10 @@ module myrisc32_soc#
    data_bytes = 4
    )
    (
-     input clk,rst,
-    usart1_tx,
-    usart1_rx
+    input	clk,rst,
+		usart1_tx,
+		usart1_rx,
+    input [4:0]	exti
     );
       
    cpu cu(
@@ -30,7 +31,8 @@ module myrisc32_soc#
    
    north_bridge nb(
 		   .clk(clk),
-		   .rst(rst)
+		   .rst(rst),
+		   .exti(exti)
 		   );
    
 endmodule
