@@ -52,6 +52,7 @@ const InsnRecord g_insn_records[256] = {
     [OPCODE_ROL]  = { "rol",  INSN_SEM_ALU_R },
     [OPCODE_SUB]  = { "sub",  INSN_SEM_ALU_R },
     [OPCODE_XOR]  = { "xor",  INSN_SEM_ALU_R },
+    [OPCODE_CMPU]= { "cmpu", INSN_SEM_ALU_R },
     
     // 0x1F: 特殊指令（R-type 变体）
     [OPCODE_NOT]  = { "not",  INSN_SEM_SPECIAL },

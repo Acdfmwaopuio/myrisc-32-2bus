@@ -34,15 +34,15 @@ rd = rs1 > rs2 ? 1 :
      0
 
 13
-and rd rs1 rs2 pad12
+and rd rs1 rs2 pad12 //完成
 rd = rs1 & rs2
 
 14
-or rd rs1 rs2 pad12
+or rd rs1 rs2 pad12 //完成
 rd = rs1 | rs2
 
 15
-shl rd rs1 rs2 pad12
+shl rd rs1 rs2 pad12 
 rd = rs2[5] ? rs1 >> rs2[4:0] : rs1 << rs2[4:0]
 
 16
@@ -61,7 +61,7 @@ cmpu rd rs1 rs2 pad12
 ===short-r-type:
 
 1f
-not rd rs
+not rd rs //完成
 rd = ~rs
 
 ===load type:
@@ -77,7 +77,7 @@ rd = {24'h0, mem[rs1 + sext_imm16][7:0]}
 ===store type:
 
 41
-sw rs1 rs2 sext_imm16 //reuse rd //完成
+sw rs1 rs2 sext_imm16 //reuse rd ,需要注意rs2是被保存的数据 //完成
 mem[rs1 + sext_imm16] = rs2
 
 42

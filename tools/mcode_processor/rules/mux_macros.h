@@ -46,6 +46,7 @@
 #define alu_op_gshl "alu_op[2] & alu_op[1] & alu_op[0]"
 #define alu_op_grol "alu_op[3]"
 #define alu_op_cmp "alu_op[3] & alu_op[0]"
+#define alu_op_cmpu "alu_op[3] & alu_op[1]"
 
 
 #define mc_wait_none ""

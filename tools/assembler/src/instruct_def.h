@@ -58,6 +58,7 @@ typedef enum {
     
     // 新增指令测试
     OPCODE_ORR  = 0x19,
+    OPCODE_CMPU = 0x1A,
     
     OPCODE_NOT  = 0x1F,
     
