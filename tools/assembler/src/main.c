@@ -1,5 +1,6 @@
 #include "parser.h"
 #include "lexer.h"
+#include "preprocessor.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -92,19 +93,24 @@ int main(int argc, char *argv[]) {
         src[read_size] = '\0';
         fclose(in);
 
-        // TODO: 阶段二替换为 preprocessor_run()
-        // 当前：identity 透传
-        const char *pp_output = src;
+        PreprocessorResult pp;
+        preprocessor_run(input_path, src, &pp);
+        free(src);
+        if (pp.has_error) {
+            fprintf(stderr, "预处理错误: %s\n", pp.error_msg);
+            free(pp.output);
+            return 1;
+        }
 
         FILE *out = fopen(output_path, "w");
         if (!out) {
             fprintf(stderr, "错误：无法打开输出文件 '%s'\n", output_path);
-            free(src);
+            free(pp.output);
             return 1;
         }
-        fputs(pp_output, out);
+        fputs(pp.output, out);
         fclose(out);
-        free(src);
+        free(pp.output);
         printf("预处理完成：输出至 %s\n", output_path);
         return 0;
     }

@@ -1,5 +1,6 @@
 #include "parser.h"
 #include "lexer.h"
+#include "preprocessor.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -687,7 +688,18 @@ int parser_file(const char *input_path, const char *output_path, OutputFormat fo
     size_t read_size = fread(src, 1, size, in);
     src[read_size] = '\0';
     fclose(in);
-    
+
+    // 预处理
+    PreprocessorResult pp;
+    preprocessor_run(input_path, src, &pp);
+    free(src);
+    if (pp.has_error) {
+        fprintf(stderr, "预处理错误: %s\n", pp.error_msg);
+        free(pp.output);
+        return -1;
+    }
+    src = pp.output;
+
     Lexer lex;
     lexer_init(&lex, src);
     
