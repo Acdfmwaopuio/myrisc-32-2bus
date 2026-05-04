@@ -7,12 +7,14 @@ addi rd rs1 sext_imm16 //完成
 rd = rs1 + sext_imm16
 
 02
-shli rd rs1 pad4 sext_imm16 //完成
-rd = rs1 << sext_imm16[4:0]
+shli rd rs1 pad4 sext_imm16
+rd = sext_imm16[5] ? rs1 >> sext_imm16[4:0] : rs1 << sext_imm16[4:0]
 
 03
 roli rd rs1 pad4 sext_imm16 
-rd = rs1 << sext_imm16[4:0]
+rd = sext_imm16[5] ?
+    (rs1 >> sext_imm16[4:0]) | (rs1 << (32 - sext_imm16[4:0])) :
+    (rs1 << sext_imm16[4:0]) | (rs1 >> (32 - sext_imm16[4:0]))
 
 04
 subi rd rs1 sext_imm16 //完成
@@ -40,12 +42,14 @@ or rd rs1 rs2 pad12
 rd = rs1 | rs2
 
 15
-shl rd rs1 rs2 pad12 //完成
-rd = rs1 << rs2[4:0]
+shl rd rs1 rs2 pad12
+rd = rs2[5] ? rs1 >> rs2[4:0] : rs1 << rs2[4:0]
 
 16
-shr rd rs1 rs2 pad12 //完成
-rd = rs1 >> rs2[4:0]
+rol rd rs1 rs2 pad12
+rd = rs2[5] ?
+    (rs1 >> rs2[4:0]) | (rs1 << (32 - rs2[4:0])) :
+    (rs1 << rs2[4:0]) | (rs1 >> (32 - rs2[4:0]))
 
 17
 sub rd rs1 rs2 pad12 //完成
