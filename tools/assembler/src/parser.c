@@ -551,11 +551,15 @@ static bool pass1_collect_symbols(Parser *p) {
             case TOK_IDENT: {
                 Token *next = peek_token(p, 1);
                 if (next && next->type == TOK_COLON) {
+                    // 标签定义
                     symtab_add(p->symtab, tok->lexeme, p->pc);
                     advance(p);
                     advance(p);
                 } else {
-                    advance(p);
+                    // 未知指令
+                    fprintf(stderr, "错误：未知指令 '%s' (行 %zu)\n",
+                            tok->lexeme, tok->line);
+                    return false;
                 }
                 break;
             }
