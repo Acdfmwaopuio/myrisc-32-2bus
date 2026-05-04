@@ -21,7 +21,7 @@ SRCS = $(wildcard $(SRC_DIR)/*.c)
 OBJS = $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(SRCS))
 
 # 可执行文件
-AS = $(BIN_DIR)/as
+AS = $(BIN_DIR)/myrisc32-none-abi-as
 LEXER_TEST = $(BIN_DIR)/lexer_test
 INSTRUCT_TEST = $(BIN_DIR)/instruct_test
 

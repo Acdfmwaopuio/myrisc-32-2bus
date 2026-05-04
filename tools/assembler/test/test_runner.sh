@@ -7,7 +7,7 @@
 # 退出码: 全部通过=0, 有失败=1
 set -uo pipefail
 
-AS_BIN="${AS_BIN:-./bin/as}"
+AS_BIN="${AS_BIN:-./bin/myrisc32-none-abi-as}"
 TEST_DIR="$(cd "$(dirname "$0")" && pwd)"
 PASS=0
 FAIL=0

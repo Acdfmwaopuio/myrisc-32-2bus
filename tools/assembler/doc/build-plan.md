@@ -4,7 +4,7 @@
 
 当前入口 `main()` 内嵌在 `parser.c` 的 `#ifdef test_parser` 里，制作 `bin/parser_test`。
 
-目标入口：独立的 `src/main.c`，输出 `bin/as`。
+目标入口：独立的 `src/main.c`，输出 `bin/myrisc32-none-abi-as`。
 
 ```
 src/
@@ -32,7 +32,7 @@ src/
 | `lexer.c` | ✅ shri/shr 别名 |
 | `parser.c` | ✅ shri bit5 处理 + 注释 |
 
-先把 `main()` 从 `parser.c` 拆到 `main.c`，构建 `bin/as`，验证：
+先把 `main()` 从 `parser.c` 拆到 `main.c`，构建 `bin/myrisc32-none-abi-as`，验证：
 
 - [x] 编译通过
 - [x] `as -i test.asm -o test.hex -f hex` 能跑

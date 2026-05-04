@@ -32,12 +32,12 @@
 ## 构建产物
 
 ```
-make                 → bin/as
-bin/as -i src.asm -o out.hex -f hex    完整汇编 → hex
-bin/as -i src.asm -o out.bin           完整汇编 → bin
-bin/as -i src.asm -o out.pp --pp       仅预处理
-bin/as -i src.asm -o out.tok --lex     仅词法分析
-bin/as -h                              帮助
+make                                    → bin/myrisc32-none-abi-as
+bin/myrisc32-none-abi-as -i src.asm -o out.hex -f hex    完整汇编 → hex
+bin/myrisc32-none-abi-as -i src.asm -o out.bin           完整汇编 → bin
+bin/myrisc32-none-abi-as -i src.asm -o out.pp --pp       仅预处理
+bin/myrisc32-none-abi-as -i src.asm -o out.tok --lex     仅词法分析
+bin/myrisc32-none-abi-as -h                              帮助
 ```
 
 ## 模块边界
