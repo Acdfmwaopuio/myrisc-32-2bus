@@ -18,7 +18,6 @@ typedef enum {
     TOK_COLON,
     TOK_COMMA,
     TOK_AT,
-    TOK_COMMENT,
 } TokenType;
 
 // Token 结构

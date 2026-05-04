@@ -89,46 +89,6 @@ static size_t read_word(Lexer *lex, char *buf, size_t bufsize) {
     return i;
 }
 
-static bool skip_comment(Lexer *lex) {
-    char c = lexer_peek(lex);
-    
-    if (c == '/') {
-        lexer_advance(lex);
-        char next = lexer_peek(lex);
-        
-        if (next == '/') {
-            lexer_advance(lex);
-            while (true) {
-                c = lexer_peek(lex);
-                if (c == '\0' || c == '\n') break;
-                lexer_advance(lex);
-            }
-            return true;
-        } else if (next == '*') {
-            lexer_advance(lex);
-            while (true) {
-                c = lexer_peek(lex);
-                if (c == '\0') return false;
-                if (c == '*') {
-                    lexer_advance(lex);
-                    if (lexer_peek(lex) == '/') {
-                        lexer_advance(lex);
-                        break;
-                    }
-                } else {
-                    lexer_advance(lex);
-                }
-            }
-            return true;
-        } else {
-            lex->pos--;
-            lex->column--;
-            return false;
-        }
-    }
-    return false;
-}
-
 Token lexer_next_token(Lexer *lex) {
     Token tok = {0};
     tok.line = lex->line;
@@ -142,10 +102,6 @@ Token lexer_next_token(Lexer *lex) {
     if (c == '\0') {
         tok.type = TOK_EOF;
         return tok;
-    }
-    
-    if (skip_comment(lex)) {
-        return lexer_next_token(lex);
     }
     
     if (c == ':') {
@@ -244,7 +200,7 @@ const char *token_type_str(TokenType type) {
         case TOK_COLON:   return "tok_colon";
         case TOK_COMMA:   return "tok_comma";
         case TOK_AT:      return "tok_at";
-        case TOK_COMMENT: return "tok_comment";
+
         default:          return "tok_unknown";
     }
 }

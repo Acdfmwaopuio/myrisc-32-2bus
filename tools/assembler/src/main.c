@@ -115,14 +115,49 @@ int main(int argc, char *argv[]) {
         return 0;
     }
 
-    // --lex: 仅词法分析，输出 Token 列表
+    // --lex: 先 PP 再词法分析，输出 Token 列表
     if (mode_lex) {
-        int ret = lexer_file(input_path, output_path);
-        if (ret == 0) {
-            printf("词法分析完成：输出至 %s\n",
-                   output_path ? output_path : "stdout");
+        // 读源文件
+        FILE *in = fopen(input_path, "r");
+        if (!in) {
+            fprintf(stderr, "错误：无法打开输入文件 '%s'\n", input_path);
+            return 1;
         }
-        return (ret == 0) ? 0 : 1;
+        fseek(in, 0, SEEK_END);
+        long size = ftell(in);
+        fseek(in, 0, SEEK_SET);
+        char *src = malloc(size + 1);
+        if (!src) { fclose(in); return 1; }
+        size_t read_size = fread(src, 1, size, in);
+        src[read_size] = '\0';
+        fclose(in);
+
+        // 预处理（含注释剥离）
+        PreprocessorResult pp;
+        preprocessor_run(input_path, src, &pp);
+        free(src);
+        if (pp.has_error) {
+            fprintf(stderr, "预处理错误: %s\n", pp.error_msg);
+            free(pp.output);
+            return 1;
+        }
+
+        FILE *out = output_path ? fopen(output_path, "w") : stdout;
+        if (!out) { free(pp.output); return 1; }
+
+        Lexer lex;
+        lexer_init(&lex, pp.output);
+        Token tok;
+        do {
+            tok = lexer_next_token(&lex);
+            print_token(out, &tok);
+        } while (tok.type != TOK_EOF && tok.type != TOK_ERROR);
+
+        fclose(out);
+        free(pp.output);
+        printf("词法分析完成：输出至 %s\n",
+               output_path ? output_path : "stdout");
+        return (tok.type == TOK_ERROR) ? 1 : 0;
     }
 
     // 默认模式：完整汇编
