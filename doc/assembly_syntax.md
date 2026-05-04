@@ -130,7 +130,7 @@ addi ra, r2, -16
 | `rol`  | `rol rd, rs1, rs2` | rd = rotl(rs1, rs2[4:0]) | R-type |
 | `and`  | `and rd, rs1, rs2` | rd = rs1 & rs2 | R-type |
 | `or`   | `or rd, rs1, rs2` | rd = rs1 \| rs2 | R-type |
-| `orr`  | `orr rd, rs1, rs2` | rd = ~(rs1 \| rs2) | R-type |
+| `nor`  | `nor rd, rs1, rs2` | rd = ~(rs1 \| rs2) — 预留，未实现 | R-type |
 | `xor`  | `xor rd, rs1, rs2` | rd = rs1 ^ rs2 | R-type |
 | `not`  | `not rd, rs1` | rd = ~rs1 | R-type |
 | `cmp`  | `cmp rd, rs1, rs2` | rd = (rs1 < rs2) ? 1 : 0 (有符号) | R-type |
@@ -479,7 +479,7 @@ main:
 | `rol`  | 0x16         | R-type |
 | `sub`  | 0x17         | R-type |
 | `xor`  | 0x18         | R-type |
-| `orr`  | 0x19         | R-type |
+| `nor`  | 0x19         | R-type |
 | `not`  | 0x1F         | R-type |
 | `jalr` | 0x20         | I-type |
 | `beq`  | 0x21         | SW-type |

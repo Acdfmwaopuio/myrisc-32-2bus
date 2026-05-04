@@ -58,7 +58,7 @@ const InsnRecord g_insn_records[256] = {
     [OPCODE_NOT]  = { "not",  INSN_SEM_SPECIAL },
     
     // 新增指令测试
-    [OPCODE_ORR]  = { "orr",  INSN_SEM_ALU_R },
+    [OPCODE_NOR]  = { "nor",  INSN_SEM_ALU_R },   // nor (预留，未实现)
     
     // 0x20: 跳转指令（复用 I-type 格式）
     [OPCODE_JALR] = { "jalr", INSN_SEM_JUMP },

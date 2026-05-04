@@ -1,0 +1,4 @@
+//bneq rs1 rs2 sximm16-to-32 offset
+//承接00-ifetch-b3
+//b0 itype=cond alup2=rd2 pc_br_en pc_brn=bne
+`imm_use_rdr` & `alup2_sel_rd2` & pc_fw_en & pc_branch_en & `pc_branch_bne` 
