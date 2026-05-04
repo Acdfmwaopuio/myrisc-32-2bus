@@ -120,14 +120,14 @@ OP_GSHL = 7,
 
 ---
 
-## 本次(2026-05-04)删除 SHL/SHR 的进度
+## 本次(2026-05-04)删除 SHL/SHR + 增加 ROL 的进度
 
 ```
-□ ① instruct-doc.txt      未改
-□ ② mux_macros.h          未改 (加 alu_op_gshl)
-□ ③ mcode_srcs/           未改 (改 15-shl/02-shli, 删 16-shr/03-shri)
-□ ④ data/mcode_init.hex   未重新编译
-□ ⑤ 汇编器                未改 (删 OPCODE_SHR/OPCODE_SHRI)
-□ ⑥ alu.v                 已改 ✅ (删 OP_SHL/OP_SHR, 加 OP_GSHL)
+✅ ① instruct-doc.txt      已改 — shli/shl 改为统一移位, roli/rol 新增
+✅ ② mux_macros.h          已改 — 新增 alu_op_gshl, alu_op_grol
+✅ ③ mcode_srcs/           已改 — 02-shli/15-shl 用 gshl, 03-roli/16-rol 用 grol
+✅ ④ data/mcode_init.hex   已重新编译
+□ ⑤ 汇编器                未改 (删 OPCODE_SHR/OPCODE_SHRI，新增 OPCODE_ROL/OPCODE_ROLI)
+✅ ⑥ alu.v                 已改 ✅
 □ ⑦ 测试文件              不需改（汇编器伪指令映射）
 ```

@@ -43,9 +43,10 @@
 #define alu_op_not "alu_op[2] & alu_op[1]"
 #define alu_op_rol "alu_op[2] & alu_op[1] & alu_op[0]"
 #define alu_op_ror "alu_op[3]"
+#define alu_op_gshl "alu_op[2] & alu_op[1] & alu_op[0]"
+#define alu_op_grol "alu_op[3]"
 #define alu_op_cmp "alu_op[3] & alu_op[0]"
-#define alu_op_shl "alu_op[3] & alu_op[1]"
-#define alu_op_shr "alu_op[3] & alu_op[1] & alu_op[0]"
+
 
 #define mc_wait_none ""
 #define mc_wait_req_ready "mc_wait_signum[0]"

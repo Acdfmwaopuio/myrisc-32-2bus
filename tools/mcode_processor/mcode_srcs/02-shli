@@ -1,1 +1,1 @@
-`alup2_sel_sximm16` & `alu_op_shl` & `rf_wd_sel_alu` & rf_we & pc_fw_en & `mc_wait_none` & `imm_use_rs2`
+`alup2_sel_sximm16` & `alu_op_gshl` & `rf_wd_sel_alu` & rf_we & pc_fw_en & `mc_wait_none` & `imm_use_rs2`
