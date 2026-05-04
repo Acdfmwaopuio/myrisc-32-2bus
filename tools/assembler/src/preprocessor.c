@@ -193,6 +193,45 @@ static void extract_include_path(const char *line, char *path, size_t path_size)
     path[len] = '\0';
 }
 
+// ========== 注释剥离 ==========
+
+static char *strip_comments(const char *src) {
+    // 返回新分配的内存，注释替换为空格
+    char *out = malloc(strlen(src) + 1);
+    if (!out) return NULL;
+    const char *p = src;
+    char *q = out;
+
+    while (*p) {
+        if (p[0] == '/' && p[1] == '/') {
+            // 单行注释直到行尾
+            *q++ = ' '; *q++ = ' '; // 保持长度
+            p += 2;
+            while (*p && *p != '\n') {
+                *q++ = ' ';
+                p++;
+            }
+        } else if (p[0] == '/' && p[1] == '*') {
+            // 多行注释
+            *q++ = ' '; *q++ = ' ';
+            p += 2;
+            while (*p && !(p[0] == '*' && p[1] == '/')) {
+                *q++ = (*p == '\n') ? '\n' : ' ';
+                p++;
+            }
+            if (*p) {
+                *q++ = ' '; // *
+                *q++ = ' '; // /
+                p += 2;
+            }
+        } else {
+            *q++ = *p++;
+        }
+    }
+    *q = '\0';
+    return out;
+}
+
 // 递归处理的内部入口
 static void pp_process_source(PpContext *ctx, const char *src, const char *display_name);
 
@@ -260,11 +299,20 @@ static void pp_include(PpContext *ctx, const char *line) {
 static void pp_process_source(PpContext *ctx, const char *src, const char *display_name) {
     (void)display_name;
 
+    // 先剥离注释：// 和 /* */ 全部替换为空格
+    char *clean = strip_comments(src);
+    if (!clean) {
+        snprintf(ctx->error_msg, sizeof(ctx->error_msg), "内存分配失败");
+        ctx->has_error = true;
+        return;
+    }
+    const char *process_src = clean;
+
     char line[PP_MAX_LINE];
     size_t li = 0;
     int saved_line = ctx->line_num;
 
-    for (const char *p = src; *p; p++) {
+    for (const char *p = process_src; *p; p++) {
         if (*p == '\n' || (*p == '\r')) {
             if (*p == '\r' && *(p + 1) == '\n') p++; // CRLF
             line[li] = '\0';
@@ -424,6 +472,7 @@ static void pp_process_source(PpContext *ctx, const char *src, const char *displ
     }
 
     ctx->line_num = saved_line;
+    free(clean);
 }
 
 // ========== 公共 API ==========
