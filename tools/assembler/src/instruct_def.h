@@ -54,6 +54,8 @@ typedef enum {
     OPCODE_ROL  = 0x16,
     OPCODE_SUB  = 0x17,
     
+    OPCODE_XOR  = 0x18,
+    
     // 新增指令测试
     OPCODE_ORR  = 0x19,
     
