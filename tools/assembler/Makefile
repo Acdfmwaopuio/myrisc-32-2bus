@@ -6,6 +6,7 @@
 #   build/     - 对象文件 (.o)
 #   bin/       - 可执行文件
 #   test/      - 测试文件 (.asm) 和测试输出
+#   doc/       - 设计文档
 
 CC = gcc
 CFLAGS = -Wall -Wextra -std=c11 -I src
@@ -20,22 +21,24 @@ SRCS = $(wildcard $(SRC_DIR)/*.c)
 OBJS = $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(SRCS))
 
 # 可执行文件
+AS = $(BIN_DIR)/as
 LEXER_TEST = $(BIN_DIR)/lexer_test
-PARSER_TEST = $(BIN_DIR)/parser_test
 INSTRUCT_TEST = $(BIN_DIR)/instruct_test
 
 # 默认目标
-all: $(LEXER_TEST) $(PARSER_TEST) $(INSTRUCT_TEST)
+all: $(AS)
 
-# 链接可执行文件（测试代码在 .c 中，需要重新编译）
+# 链接汇编器
+$(AS): $(BUILD_DIR)/main.o $(BUILD_DIR)/parser.o $(BUILD_DIR)/lexer.o $(BUILD_DIR)/instruct_def.o
+	@mkdir -p $(BIN_DIR)
+	$(CC) $(CFLAGS) -o $@ $^
+
+# 链接词法分析器测试
 $(LEXER_TEST): $(SRC_DIR)/lexer.c $(SRC_DIR)/instruct_def.c
 	@mkdir -p $(BIN_DIR)
 	$(CC) $(CFLAGS) -Dtest_lexer -o $@ $^
 
-$(PARSER_TEST): $(SRC_DIR)/parser.c $(SRC_DIR)/lexer.c $(SRC_DIR)/instruct_def.c
-	@mkdir -p $(BIN_DIR)
-	$(CC) $(CFLAGS) -Dtest_parser -o $@ $^
-
+# 链接指令表测试
 $(INSTRUCT_TEST): $(SRC_DIR)/test_instruct.c $(SRC_DIR)/instruct_def.c
 	@mkdir -p $(BIN_DIR)
 	$(CC) $(CFLAGS) -o $@ $^
@@ -50,19 +53,23 @@ $(BUILD_DIR)/%.o: $(SRC_DIR)/%.c
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 # 测试
-test: $(LEXER_TEST) test/test.asm
-	./$(LEXER_TEST) -i test/test.asm
+test_as: $(AS) test/test.asm
+	./$(AS) -i test/test.asm -o /tmp/test.bin
 
-test_parser: $(PARSER_TEST) test/test_at.asm
-	./$(PARSER_TEST) -i test/test_at.asm -o test/test_at.bin
-	od -A x -t x1z test/test_at.bin
+test_all: $(AS)
+	./$(AS) -i test/test_all_insns.asm -o /tmp/test_all.hex -f hex
+	@echo "=== test_all_insns.hex ==="
+	cat /tmp/test_all.hex
+
+test_hex: $(AS) test/test_verilog.asm
+	./$(AS) -i test/test_verilog.asm -o test/test_verilog.hex -f hex
+	cat test/test_verilog.hex
+
+test_lexer: $(LEXER_TEST) test/test.asm
+	./$(LEXER_TEST) -i test/test.asm
 
 test_instruct: $(INSTRUCT_TEST)
 	./$(INSTRUCT_TEST)
-
-test_hex: $(PARSER_TEST) test/test_verilog.asm
-	./$(PARSER_TEST) -i test/test_verilog.asm -o test/test_verilog.hex -f hex
-	cat test/test_verilog.hex
 
 # 清理
 clean:
@@ -70,4 +77,4 @@ clean:
 	rm -f test/*.tok.txt test/*.bin test/*.hex
 
 # 伪目标
-.PHONY: all clean test test_parser test_hex
+.PHONY: all clean test_as test_all test_hex test_lexer test_instruct
