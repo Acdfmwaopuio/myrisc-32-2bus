@@ -1,7 +1,8 @@
 "pc_din_sel[0]" 0
 "pc_din_sel[1]" 1
+"pc_din_sel[2]" 2
 
-"pc_abs_addr" 2
+"pc_abs_addr" 30
 
 "imm_use_field" 3
 

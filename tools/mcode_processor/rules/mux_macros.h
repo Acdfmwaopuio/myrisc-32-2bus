@@ -17,6 +17,7 @@
 #define pc_din_sel_rd1 "pc_din_sel[0]"
 #define pc_din_sel_iret "pc_din_sel[1]"
 #define pc_din_sel_isr "pc_din_sel[0] & pc_din_sel[1]"
+#define pc_din_sel_alu "pc_din_sel[2]"
 
 #define rf_wd_sel_nop ""
 #define rf_wd_sel_alu "rf_wd_src_sw[0]"

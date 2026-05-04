@@ -109,11 +109,11 @@ blt rs1 rs2 sext_imm16 //完成
 pc = (rs1 < rs2) ? (pc + sext_imm16) : (pc + 4)
 
 25
-bge rs1 rs2 sext_imm16
+bge rs1 rs2 sext_imm16 //完成
 pc = (rs1 => rs2) ? (pc + sext_imm16) : (pc + 4)
 
 26
-ble rs1 rs2 sext_imm16
+ble rs1 rs2 sext_imm16 //完成
 pc = (rs1 =< rs2) ? (pc + sext_imm16) : (pc + 4)
 
 ===misc:

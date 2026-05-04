@@ -95,7 +95,7 @@ wire interrupt_pending = //取指令时进行中断检测
    wire			 pc_branch = pc_branch_en && branch_signs[pc_branch_type];
 
    localparam pds_simm32 = 0, pds_rd1 = 1,
-	      pds_iret = 2, pds_isr = 3;
+	      pds_iret = 2, pds_isr = 3, pds_alu = 4;
    
    reg [31:0] pc_branch_offset;
    always@(*)
@@ -104,6 +104,7 @@ wire interrupt_pending = //取指令时进行中断检测
 	pds_rd1: pc_branch_offset = rf.rd1; //寄存器值
 	pds_iret: pc_branch_offset = iret_addr; //中断返回
 	pds_isr: pc_branch_offset = isr_entry; //ISR入口
+	pds_alu: pc_branch_offset = au.result; //ALU结果（jalr用）
       endcase // case (pc_din_sel)
 
    //需要注意的是，pc指向会被强制对齐
