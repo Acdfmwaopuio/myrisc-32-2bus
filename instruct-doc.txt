@@ -27,7 +27,7 @@ add rd rs1 rs2 pad12 //完成
 rd = rs1 + rs2
 
 12
-//有符号比较
+//有符号比较 完成
 cmp rd rs1 rs2 pad12
 rd = rs1 > rs2 ? 1 :
      rs1 < rs2 ? -1 :
@@ -55,7 +55,7 @@ rd = rs2[5] ?
 sub rd rs1 rs2 pad12 //完成
 rd = rs1 - rs2
 
-18 //无符号比较，赋值方法和cmp相同
+18 //无符号比较，赋值方法和cmp相同 完成
 cmpu rd rs1 rs2 pad12
 
 ===short-r-type:
