@@ -25,6 +25,7 @@ add rd rs1 rs2 pad12 //完成
 rd = rs1 + rs2
 
 12
+//有符号比较
 cmp rd rs1 rs2 pad12
 rd = rs1 > rs2 ? 1 :
      rs1 < rs2 ? -1 :
@@ -50,6 +51,9 @@ rd = rs1 >> rs2[4:0]
 sub rd rs1 rs2 pad12 //完成
 rd = rs1 - rs2
 
+18 //无符号比较，赋值方法和cmp相同
+cmpu rd rs1 rs2 pad12
+
 ===short-r-type:
 
 1f
@@ -62,11 +66,19 @@ rd = ~rs
 lw rd rs1 sext_imm16 //reuse rs2 //完成
 rd = mem[rs1 + sext_imm16]
 
+32
+lb rd rs1 sext_imm16 //reuse rs2
+rd = {24'h0, mem[rs1 + sext_imm16][7:0]}
+
 ===store type:
 
 41
 sw rs1 rs2 sext_imm16 //reuse rd //完成
 mem[rs1 + sext_imm16] = rs2
+
+42
+sb rs1 rs2 sext_imm16 //reuse rd
+mem[rs1 + sext_imm16][7:0] = rs2
 
 ===jump type:
 

@@ -10,14 +10,7 @@ module alu
     output LTF,	//p1 < p2
     output GQF,	//p1 >= p2
     output LQF //p1 <= p2
-   );
-   assign RZF = result == 0;
-   assign PQF = param_in_1 == param_in_2;
-   assign GTF = param_in_1 > param_in_2;   
-   assign LTF = param_in_1 < param_in_2;
-   assign GQF = GTF || PQF;   
-   assign LQF = LTF || PQF;
-   
+   );   
    
    // 操作码定义
    localparam	      
@@ -28,21 +21,38 @@ module alu
 		      OP_OR   = 4,  // 或:   param_in_1 | param_in_2
 		      OP_XOR  = 5,  // 异或: param_in_1 ^ param_in_2
 		      OP_NOT  = 6,  // 非:   ~param_in_1 (忽略 param_in_2)
-		      OP_ROL  = 7,  // 左循环: 循环左移 param_in_1 by param_in_2[3:0]
-		      OP_ROR  = 8,  // 右循环: 循环右移 param_in_1 by param_in_2[3:0]
-		      OP_CMP  = 9,  // 比较： param_in_1 与 param_in_2：
+		      //统一左移：根据移动量的符号位(第5位)决定左右移，为1右移
+		      OP_GSHL = 7,
+		      //统一循环左移：根据移动量的符号位(第5位)决定循环左右移，为1循环右移
+		      OP_GROL = 8,		      
+		      OP_CMP  = 9,  // 有符号比较： param_in_1 与 param_in_2：
 		      //大于 ：result=1 小于:result=-1(0xffff) 等于:result=0
 		      OP_SHL  = 10,
-		      OP_SHR  = 11; 
+		      OP_SHR  = 11,
+		      OP_CMPU = 12; // 无符号比较 
    
    wire [31:0]	      p1 = param_in_1,
 		      p2 = param_in_2; 
 
+   wire		      shift_sign = p2[5];
    wire [4:0]	      shift_bits = p2[4:0];
    
    reg [31:0]	      get_result;
    
-   always@(*)begin     
+   assign RZF = result == 0;
+   assign PQF = p1 == p2;
+   
+   assign GTF = $signed(p1) > $signed(p2);   
+   assign LTF = $signed(p1) < $signed(p2);
+   assign GTUF = p1 > p2;   
+   assign LTUF = p1 < p2;
+   
+   assign GQF = GTF || PQF;   
+   assign LQF = LTF || PQF;
+   assign GQUF = GTUF || PQF;   
+   assign LQUF = LTUF || PQF;
+      
+   always@(*) 
       case (operate)
         OP_ADD:             get_result = p1 + p2;
         OP_SUB:             get_result = p1 - p2;
@@ -51,21 +61,28 @@ module alu
         OP_XOR:             get_result = p1 ^ p2;
         OP_NOT:             get_result = ~p1;  // 忽略 p2
 	
-        OP_ROL:           //实现 32 位循环左移          
-          get_result = (p1 << shift_bits) | (p1 >> (32 - shift_bits));
-	OP_ROR:             // 实现 32 位循环右移
-          get_result = (p1 >> shift_bits) | (p1 << (32 - shift_bits));
+	//统一左移
+	OP_GSHL: get_result = shift_sign ? p1 >> shift_bits :
+			      p1 << shift_bits;
+	//统一循环左移
+	OP_GROL: get_result = shift_sign ?
+			      (p1 >> shift_bits) | (p1 << (32 - shift_bits)) :
+			      (p1 << shift_bits) | (p1 >> (32 - shift_bits)) ;
 	
 	OP_SHL: get_result = (p1 << shift_bits);
 	OP_SHR: get_result = (p1 >> shift_bits);
 	
+	//有符号比较
+	OP_CMP: get_result = GTF ? 1 :
+			    LTF ? 32'hffff_ffff :
+			    0;
 	//无符号比较
-	OP_CMP:get_result=(p1 > p2)?1:
-			  (p1 < p2)?32'hffff_ffff:
-			  0;
+	OP_CMPU: get_result = GTUF ? 1 :
+			     LTUF ? 32'hffff_ffff :
+			     0;
+	
 	default:             get_result = 32'b0;  // 默认输出0
       endcase // case (operate)
-   end
    
    assign result = get_result;
    
