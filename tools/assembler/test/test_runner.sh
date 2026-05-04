@@ -311,6 +311,71 @@ test_pseudo_instructions
 test_error_handling
 test_hooks
 
+test_abi_pseudo() {
+    bold "=== ABI 别名 + 伪指令 ==="
+    
+    # ABI 寄存器别名汇编
+    echo '    addi ra, sp, -16
+    sw ra, sp, 0
+    addi a0, zero, 10
+    addi a1, zero, 20
+    add a0, a0, a1
+    lw ra, sp, 0
+    addi sp, sp, 16
+    jalr zero, ra, 0' > /tmp/_test_abi.asm
+    expect_ok "ABI 寄存器别名" -i /tmp/_test_abi.asm -o /tmp/_test_abi.hex -f hex
+    
+    # 伪指令 PP 展开
+    echo '    mv a0, t0
+    li s1, 255
+    push ra
+    pop s2
+    ret
+    call done
+    beqz a0, done
+    bnez a0, done
+    jr ra
+done:
+    ret' > /tmp/_test_pp_pseudo.asm
+    local pp_out
+    pp_out="$("$AS_BIN" -i /tmp/_test_pp_pseudo.asm -o /tmp/_test_pp_pseudo.pp --pp 2>&1)"
+    if grep -q 'addi r4, r8, 0' /tmp/_test_pp_pseudo.pp 2>/dev/null && \
+       grep -q 'addi r13, r0, 255' /tmp/_test_pp_pseudo.pp 2>/dev/null && \
+       grep -q 'sw r1, r2, 0' /tmp/_test_pp_pseudo.pp 2>/dev/null && \
+       grep -q 'lw r14, r2, 0' /tmp/_test_pp_pseudo.pp 2>/dev/null && \
+       grep -q 'jalr r0, r1, 0' /tmp/_test_pp_pseudo.pp 2>/dev/null && \
+       grep -q 'jalr r1, r0, @done' /tmp/_test_pp_pseudo.pp 2>/dev/null && \
+       grep -q 'beq r4, r0, @done' /tmp/_test_pp_pseudo.pp 2>/dev/null && \
+       grep -q 'bneq r4, r0, @done' /tmp/_test_pp_pseudo.pp 2>/dev/null; then
+        ok "伪指令 PP 展开"
+    else
+        fail "伪指令 PP 展开 (内容不一致)"
+    fi
+    
+    # 伪指令汇编 (rN 格式)
+    echo '    mv r1, r2
+    li r3, 100
+    ret
+    beqz r1, end
+end:
+    nop' > /tmp/_test_pseudo_rn.asm
+    expect_ok "伪指令 (rN 格式)" -i /tmp/_test_pseudo_rn.asm -o /tmp/_test_pseudo_rn.hex -f hex
+    
+    # 指令名作标签 (如 add:)
+    echo '    jalr ra, zero, @add
+    nop
+add:
+    nop' > /tmp/_test_insn_label.asm
+    expect_ok "指令名作标签" -i /tmp/_test_insn_label.asm -o /tmp/_test_insn_label.hex -f hex
+    
+    # 负立即数
+    echo '    addi r1, r0, -1
+    addi r2, r1, -128' > /tmp/_test_neg_imm.asm
+    expect_ok "负立即数" -i /tmp/_test_neg_imm.asm -o /tmp/_test_neg_imm.hex -f hex
+}
+
+test_abi_pseudo
+
 echo
 bold "━━━━━━━━━━━━━━━━━━━━━━━━"
 echo "总计: $((PASS + FAIL)) | $(green "$PASS 通过") | $(red "$FAIL 失败")"

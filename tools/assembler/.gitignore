@@ -27,3 +27,11 @@ Thumbs.db
 *.log
 *.tmp
 *.bak
+/tmp/
+*.o
+*.tok.txt
+*.bin
+*.hex
+*.pp
+build/
+bin/

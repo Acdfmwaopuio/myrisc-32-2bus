@@ -1,4 +1,5 @@
 #include "preprocessor.h"
+#include "abi_regs.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -137,6 +138,158 @@ static void cond_pop(PpContext *ctx) {
         return;
     }
     ctx->cond.depth--;
+}
+
+// ========== 伪指令展开 ==========
+
+typedef struct {
+    const char *name;
+    const char *tmpl;   // 模板: $r=寄存器(查ABI), $l=标签(原样), $i=立即数(原样), \n=换行
+} PseudoEntry;
+
+static const PseudoEntry pseudo_table[] = {
+    {"mv",    "addi $r, $r, 0"},
+    {"li",    "addi $r, r0, $i"},
+    {"ret",   "jalr r0, r1, 0"},
+    {"jr",    "jalr r0, $r, 0"},
+    {"call",  "jalr r1, r0, @$l"},
+    {"beqz",  "beq $r, r0, @$l"},
+    {"bnez",  "bneq $r, r0, @$l"},
+    {"push",  "addi r2, r2, -4\nsw $r, r2, 0"},
+    {"pop",   "lw $r, r2, 0\naddi r2, r2, 4"},
+};
+
+#define PSEUDO_COUNT (sizeof(pseudo_table) / sizeof(pseudo_table[0]))
+
+// 从行中提取第一个单词（伪指令名）
+static void first_word(const char *line, char *word, size_t word_size) {
+    while (*line && isspace((unsigned char)*line)) line++;
+    size_t i = 0;
+    while (line[i] && !isspace((unsigned char)line[i]) && i < word_size - 1) {
+        word[i] = line[i];
+        i++;
+    }
+    word[i] = '\0';
+}
+
+// 从行中截取伪指令名之后的操作数字符串
+static const char *arg_str(const char *line) {
+    while (*line && isspace((unsigned char)*line)) line++;
+    while (*line && !isspace((unsigned char)*line)) line++;
+    while (*line && isspace((unsigned char)*line)) line++;
+    return line;
+}
+
+// 提取第 n 个操作数（逗号分隔），返回临时字符串
+static bool operand_at(const char *args, int idx, char *out, size_t out_size) {
+    const char *p = args;
+    int cur = 0;
+    while (*p) {
+        // 跳过前导空格
+        while (*p && isspace((unsigned char)*p)) p++;
+        if (!*p) break;
+        const char *start = p;
+        // 读到逗号或末尾
+        while (*p && *p != ',') p++;
+        if (cur == idx) {
+            size_t len = p - start;
+            // 去尾空格
+            while (len > 0 && isspace((unsigned char)start[len - 1])) len--;
+            if (len >= out_size) len = out_size - 1;
+            strncpy(out, start, len);
+            out[len] = '\0';
+            return true;
+        }
+        cur++;
+        if (*p) p++; // 跳过逗号
+    }
+    return false;
+}
+
+// 展开一条伪指令，返回 true 表示已处理
+static bool pseudo_expand(PpContext *ctx, const char *line) {
+    char pname[32];
+    first_word(line, pname, sizeof(pname));
+    
+    for (size_t i = 0; i < PSEUDO_COUNT; i++) {
+        if (strcmp(pname, pseudo_table[i].name) != 0) continue;
+        
+        const char *args = arg_str(line);
+        const char *tmpl = pseudo_table[i].tmpl;
+        int op_idx = 0;
+        char result[PP_MAX_LINE * 2];
+        size_t ri = 0;
+        
+        while (*tmpl && ri < sizeof(result) - 1) {
+            if (*tmpl == '$') {
+                tmpl++;
+                char op[PP_MAX_NAME];
+                switch (*tmpl) {
+                    case 'r': { // 寄存器 → 查 ABI 表，输出 rN
+                        tmpl++;
+                        if (!operand_at(args, op_idx++, op, sizeof(op))) {
+                            snprintf(ctx->error_msg, sizeof(ctx->error_msg),
+                                     "伪指令 '%s' 缺少操作数", pname);
+                            ctx->has_error = true;
+                            return true;
+                        }
+                        int reg = abi_reg_lookup(op);
+                        if (reg < 0) {
+                            // 也可能是 rN 格式
+                            if (op[0] == 'r') {
+                                char *ep; long v = strtol(op + 1, &ep, 10);
+                                if (*ep == '\0' && v >= 0 && v <= 15) {
+                                    reg = (int)v;
+                                }
+                            }
+                        }
+                        if (reg < 0) {
+                            snprintf(ctx->error_msg, sizeof(ctx->error_msg),
+                                     "伪指令 '%s': 无效寄存器 '%s'", pname, op);
+                            ctx->has_error = true;
+                            return true;
+                        }
+                        int n = snprintf(result + ri, sizeof(result) - ri, "r%d", reg);
+                        if (n > 0) ri += n;
+                        break;
+                    }
+                    case 'l': // 标签 → 原样输出
+                    case 'i': // 立即数 → 原样输出
+                        tmpl++;
+                        if (!operand_at(args, op_idx++, op, sizeof(op))) {
+                            snprintf(ctx->error_msg, sizeof(ctx->error_msg),
+                                     "伪指令 '%s' 缺少操作数", pname);
+                            ctx->has_error = true;
+                            return true;
+                        }
+                        size_t olen = strlen(op);
+                        if (ri + olen < sizeof(result)) {
+                            memcpy(result + ri, op, olen);
+                            ri += olen;
+                        }
+                        break;
+                    default:
+                        if (ri < sizeof(result) - 1) result[ri++] = *tmpl;
+                        tmpl++;
+                        break;
+                }
+            } else if (*tmpl == '\\' && *(tmpl + 1) == 'n') {
+                // 换行
+                result[ri] = '\0';
+                out_line(ctx, result);
+                ri = 0;
+                tmpl += 2;
+                // 跳过模板中换行后的前导空格
+                while (*tmpl == ' ') tmpl++;
+            } else {
+                result[ri++] = *tmpl++;
+            }
+        }
+        result[ri] = '\0';
+        out_line(ctx, result);
+        return true;
+    }
+    return false; // 不是伪指令
 }
 
 // ========== 宏替换 ==========
@@ -438,9 +591,11 @@ static void pp_process_source(PpContext *ctx, const char *src, const char *displ
                     return;
                 }
             } else {
-                // 普通行
+                // 普通行：先试伪指令展开，再退到宏替换
                 if (is_active(ctx)) {
-                    substitute_line(ctx, line);
+                    if (!pseudo_expand(ctx, line)) {
+                        substitute_line(ctx, line);
+                    }
                 }
             }
 
@@ -467,7 +622,9 @@ static void pp_process_source(PpContext *ctx, const char *src, const char *displ
                 }
             }
         } else if (is_active(ctx)) {
-            substitute_line(ctx, line);
+            if (!pseudo_expand(ctx, line)) {
+                substitute_line(ctx, line);
+            }
         }
     }
 

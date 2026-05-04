@@ -1,6 +1,7 @@
 #include "parser.h"
 #include "lexer.h"
 #include "preprocessor.h"
+#include "abi_regs.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -83,6 +84,13 @@ static void advance(Parser *p) {
     p->pos++;
 }
 
+// 获取 token 的标签名（接受 TOK_IDENT 和 TOK_INSN）
+static const char *token_label(const Token *tok) {
+    if (tok->type == TOK_IDENT) return tok->lexeme;
+    if (tok->type == TOK_INSN) return opcode_to_mnemonic_str(tok->value.opcode);
+    return NULL;
+}
+
 static bool expect(Parser *p, TokenType type) {
     Token *tok = current_token(p);
     if (!tok || tok->type != type) return false;
@@ -95,16 +103,25 @@ static bool parse_reg(Parser *p, uint8_t *reg) {
     Token *tok = current_token(p);
     if (!tok || tok->type != TOK_IDENT) return false;
     
-    if (tok->lexeme[0] != 'r') return false;
+    if (tok->lexeme[0] == 'r') {
+        // 先试 rN 格式
+        char *endptr;
+        long val = strtol(tok->lexeme + 1, &endptr, 10);
+        if (*endptr == '\0' && val >= 0 && val <= 15) {
+            *reg = (uint8_t)val;
+            advance(p);
+            return true;
+        }
+        // 不是 rN 格式，继续检查 ABI 名
+    }
     
-    char *endptr;
-    long val = strtol(tok->lexeme + 1, &endptr, 10);
-    if (*endptr != '\0' || val < 0 || val > 15) {
+    // ABI 寄存器别名 (ra/sp/a0..., 也可能以 r 开头的 rclass 等)
+    int r = abi_reg_lookup(tok->lexeme);
+    if (r < 0) {
         fprintf(stderr, "错误：无效寄存器 '%s' (行 %zu)\n", tok->lexeme, tok->line);
         return false;
     }
-    
-    *reg = (uint8_t)val;
+    *reg = (uint8_t)r;
     advance(p);
     return true;
 }
@@ -129,12 +146,12 @@ static bool parse_operand(Parser *p, Operand *op) {
         case TOK_AT:
             advance(p);
             tok = current_token(p);
-            if (!tok || tok->type != TOK_IDENT) {
+            if (!tok || !token_label(tok)) {
                 fprintf(stderr, "错误：@ 后需要标签名 (行 %zu)\n", tok ? tok->line : 0);
                 return false;
             }
             op->type = OP_LABEL;
-            strncpy(op->label, tok->lexeme, MAX_LABEL_LEN - 1);
+            strncpy(op->label, token_label(tok), MAX_LABEL_LEN - 1);
             advance(p);
             return true;
             
@@ -273,7 +290,7 @@ static bool handle_sem_alu_r(Parser *p, uint8_t opcode, uint32_t *instr, size_t 
     return true;
 }
 
-// I-type ALU 指令：addi, shli, roli, subi
+// I-type ALU 指令：addi, shli, roli, subi (及 jalr/load)
 static bool handle_sem_alu_i(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
     uint8_t rd, rs1;
     int16_t imm;
@@ -301,13 +318,14 @@ static bool handle_sem_alu_i(Parser *p, uint8_t opcode, uint32_t *instr, size_t 
         case TOK_AT: {
             advance(p);
             tok = current_token(p);
-            if (!tok || tok->type != TOK_IDENT) {
+            if (!tok || !token_label(tok)) {
                 fprintf(stderr, "错误：期望标签或立即数 (行 %zu)\n", line);
                 return false;
             }
+            const char *lbl = token_label(tok);
             uint32_t label_addr;
-            if (!symtab_find(p->symtab, tok->lexeme, &label_addr)) {
-                fprintf(stderr, "错误：未定义标签 '%s' (行 %zu)\n", tok->lexeme, line);
+            if (!symtab_find(p->symtab, lbl, &label_addr)) {
+                fprintf(stderr, "错误：未定义标签 '%s' (行 %zu)\n", lbl, line);
                 return false;
             }
             imm = (int16_t)(label_addr - (p->pc + 4));
@@ -315,9 +333,14 @@ static bool handle_sem_alu_i(Parser *p, uint8_t opcode, uint32_t *instr, size_t 
             break;
         }
         case TOK_IDENT: {
+            const char *lbl = token_label(tok);
+            if (!lbl) {
+                fprintf(stderr, "错误：期望标签或立即数 (行 %zu)\n", line);
+                return false;
+            }
             uint32_t label_addr;
-            if (!symtab_find(p->symtab, tok->lexeme, &label_addr)) {
-                fprintf(stderr, "错误：未定义标签 '%s' (行 %zu)\n", tok->lexeme, line);
+            if (!symtab_find(p->symtab, lbl, &label_addr)) {
+                fprintf(stderr, "错误：未定义标签 '%s' (行 %zu)\n", lbl, line);
                 return false;
             }
             imm = (int16_t)label_addr;
@@ -371,13 +394,14 @@ static bool handle_sem_store(Parser *p, uint8_t opcode, uint32_t *instr, size_t 
         case TOK_AT: {
             advance(p);
             tok = current_token(p);
-            if (!tok || tok->type != TOK_IDENT) {
+            if (!tok || !token_label(tok)) {
                 fprintf(stderr, "错误：期望标签或立即数 (行 %zu)\n", line);
                 return false;
             }
+            const char *lbl = token_label(tok);
             uint32_t label_addr;
-            if (!symtab_find(p->symtab, tok->lexeme, &label_addr)) {
-                fprintf(stderr, "错误：未定义标签 '%s' (行 %zu)\n", tok->lexeme, line);
+            if (!symtab_find(p->symtab, lbl, &label_addr)) {
+                fprintf(stderr, "错误：未定义标签 '%s' (行 %zu)\n", lbl, line);
                 return false;
             }
             imm = (int16_t)(label_addr - (p->pc + 4));
@@ -385,9 +409,14 @@ static bool handle_sem_store(Parser *p, uint8_t opcode, uint32_t *instr, size_t 
             break;
         }
         case TOK_IDENT: {
+            const char *lbl = token_label(tok);
+            if (!lbl) {
+                fprintf(stderr, "错误：期望标签或立即数 (行 %zu)\n", line);
+                return false;
+            }
             uint32_t label_addr;
-            if (!symtab_find(p->symtab, tok->lexeme, &label_addr)) {
-                fprintf(stderr, "错误：未定义标签 '%s' (行 %zu)\n", tok->lexeme, line);
+            if (!symtab_find(p->symtab, lbl, &label_addr)) {
+                fprintf(stderr, "错误：未定义标签 '%s' (行 %zu)\n", lbl, line);
                 return false;
             }
             imm = (int16_t)label_addr;
@@ -564,20 +593,30 @@ static bool pass1_collect_symbols(Parser *p) {
                 break;
             }
             
-            case TOK_INSN:
-                p->pc += 4;
-                advance(p);
-                while (true) {
-                    tok = current_token(p);
-                    if (!tok || tok->type == TOK_EOF) break;
-                    if (tok->type == TOK_INSN || tok->type == TOK_ORG) break;
-                    if (tok->type == TOK_IDENT) {
-                        Token *next = peek_token(p, 1);
-                        if (next && next->type == TOK_COLON) break;
-                    }
+            case TOK_INSN: {
+                Token *next = peek_token(p, 1);
+                if (next && next->type == TOK_COLON) {
+                    // 指令名用作标签 (e.g. "add:")
+                    const char *lbl = opcode_to_mnemonic_str(tok->value.opcode);
+                    symtab_add(p->symtab, lbl, p->pc);
                     advance(p);
+                    advance(p);
+                } else {
+                    p->pc += 4;
+                    advance(p);
+                    while (true) {
+                        tok = current_token(p);
+                        if (!tok || tok->type == TOK_EOF) break;
+                        if (tok->type == TOK_INSN || tok->type == TOK_ORG) break;
+                        if (tok->type == TOK_IDENT) {
+                            Token *n2 = peek_token(p, 1);
+                            if (n2 && n2->type == TOK_COLON) break;
+                        }
+                        advance(p);
+                    }
                 }
                 break;
+            }
             
             default:
                 advance(p);
@@ -622,14 +661,22 @@ static bool pass2_generate_code(Parser *p) {
                 advance(p);
                 break;
             
-            case TOK_INSN:
-                if (!parse_instruction(p, &p->code[p->code_count])) {
-                    return false;
+            case TOK_INSN: {
+                Token *next = peek_token(p, 1);
+                if (next && next->type == TOK_COLON) {
+                    // 跳过指令名用作标签 (e.g. "add:")
+                    advance(p);
+                    advance(p);
+                } else {
+                    if (!parse_instruction(p, &p->code[p->code_count])) {
+                        return false;
+                    }
+                    p->addrs[p->code_count] = p->pc;
+                    p->pc += 4;
+                    p->code_count++;
                 }
-                p->addrs[p->code_count] = p->pc;
-                p->pc += 4;
-                p->code_count++;
                 break;
+            }
             
             default:
                 advance(p);

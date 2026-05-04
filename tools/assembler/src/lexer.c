@@ -146,9 +146,15 @@ Token lexer_next_token(Lexer *lex) {
     }
     
     if (isdigit((unsigned char)c) || 
-        (c == '-' && isdigit((unsigned char)lexer_peek(lex)))) {
+        (c == '-' && lex->pos + 1 < lex->length && isdigit((unsigned char)lex->src[lex->pos + 1]))) {
         char word[MAX_LEXEME_LEN];
-        read_word(lex, word, sizeof(word));
+        size_t wi = 0;
+        if (c == '-') {
+            word[wi++] = '-';
+            lexer_advance(lex);
+        }
+        wi += read_word(lex, word + wi, MAX_LEXEME_LEN - wi);
+        word[wi] = '\0';
         
         int64_t val;
         if (parse_imm(word, &val)) {
