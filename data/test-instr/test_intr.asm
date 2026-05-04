@@ -1,33 +1,30 @@
 .org 0x00
 main:
 	// 构造基址指针 64K
-	addi r1, r0, 0x0001
-	shli r1, r1, 16
+	li  s0, 0x10000
 
-	// 配置exti[0]的 ISR地址:0x1918
-	addi r2, r0, 0x1918 //r2存储isr地址
-	addi r3, r1, 0x20 //r3存储配置寄存器地址
+	// 配置 exti[0] 的 ISR 地址：0x1918
+	li  t0, 0x1918
+	addi t1, s0, 0x20
+	sw  t0, t1, 0
 
-	sw r3, r2, 0
-
-	//使能全局中断
-	addi r3, r1, 0
-	addi r2, r0, 1
-	sw r3, r2, 0
+	// 使能全局中断
+	li  t0, 1
+	sw  t0, s0, 0
 	
-	//使能具体中断
-	addi r3, r1, 0x4
-	addi r2, r0, 0x1
-	sw r3, r2, 0
+	// 使能具体中断
+	li  t0, 1
+	addi t1, s0, 0x4
+	sw  t0, t1, 0
 
 loop:
-	addi r0, r0, 0
-	beq r0, r0, @loop
+	nop
+	beq zero, zero, @loop
 
-.org 0x1918 //对齐4byte
+.org 0x1918 // 对齐 4 字节
 exti0_isr:
-	//关闭具体中断
-	addi r3, r1, 0x4
-	addi r2, r0, 0x0
-	sw r3, r2, 0	
+	// 关闭具体中断
+	li  t0, 0
+	addi t1, s0, 0x4
+	sw  t0, t1, 0	
 	iret
