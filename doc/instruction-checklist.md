@@ -120,6 +120,18 @@ OP_GSHL = 7,
 
 ---
 
+## 本次(2026-05-04)添加 bge/ble 分支的进度
+
+```
+✅ ① 指令集手册    已改 — doc/assembly_syntax.md
+✅ ② 微码宏       已改 — 新增 pc_branch_bge/ble
+✅ ③ 微码源      已改 — 新增 25-bge / 26-ble
+✅ ④ data/mcode_init.hex  已更新 — @250/@260
+✅ ⑤ 汇编器      已改 — instruct_def.h/.c 枚举+映射
+🟩 ⑥ ALU         不需改 — GQF/LQF 已存在
+✅ ⑦ 测试文件    已更新 — test_bge_ble.asm
+```
+
 ## 本次(2026-05-04)删除 SHL/SHR + 增加 ROL 的进度
 
 ```

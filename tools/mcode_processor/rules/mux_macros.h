@@ -10,6 +10,8 @@
 #define pc_branch_bz "pc_branch_type[2] & pc_branch_type[0]"
 #define pc_branch_bgez "pc_branch_type[2] & pc_branch_type[1]"
 #define pc_branch_blez "pc_branch_type[2] & pc_branch_type[1] & pc_branch_type[0]"
+#define pc_branch_bge "pc_branch_type[2] & pc_branch_type[1]"
+#define pc_branch_ble "pc_branch_type[2] & pc_branch_type[1] & pc_branch_type[0]"
 
 #define pc_din_sel_simm32 ""
 #define pc_din_sel_rd1 "pc_din_sel[0]"

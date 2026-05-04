@@ -68,6 +68,8 @@ typedef enum {
     OPCODE_BNEQ = 0x22,
     OPCODE_BGT  = 0x23,
     OPCODE_BLT  = 0x24,
+    OPCODE_BGE  = 0x25,
+    OPCODE_BLE  = 0x26,
     
     OPCODE_LW   = 0x31,
     

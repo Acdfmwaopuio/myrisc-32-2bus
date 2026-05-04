@@ -167,7 +167,9 @@ sw t0, sp, -4           ; mem[sp - 4] = t0（栈操作）
 | `beq`  | `beq rs1, rs2, offset` | if (rs1 == rs2) pc += offset | SW-type |
 | `bneq` | `bneq rs1, rs2, offset` | if (rs1 != rs2) pc += offset | SW-type |
 | `bgt`  | `bgt rs1, rs2, offset` | if (rs1 > rs2) pc += offset (有符号) | SW-type |
+| `bge`  | `bge rs1, rs2, offset` | if (rs1 >= rs2) pc += offset (有符号) | SW-type |
 | `blt`  | `blt rs1, rs2, offset` | if (rs1 < rs2) pc += offset (有符号) | SW-type |
+| `ble`  | `ble rs1, rs2, offset` | if (rs1 <= rs2) pc += offset (有符号) | SW-type |
 | `iret` | `iret` | 从中断返回 | 特殊 |
 
 **示例**：
@@ -308,9 +310,9 @@ sw   a0, zero, data     ; mem[data 的绝对地址] = a0
 
 #### 2. `@label`（相对 PC 偏移）
 
-计算相对于当前 PC 的偏移量：`offset = label_addr - (pc + 4)`
+计算相对于当前 PC 的偏移量：`offset = label_addr - pc`
 
-**适用指令**：`addi`, `lw`, `sw`, `beq`, `bneq`, `bgt`, `blt`, `jalr`
+**适用指令**：`addi`, `lw`, `sw`, `beq`, `bneq`, `bgt`, `bge`, `blt`, `ble`, `jalr`
 
 ```asm
 call target             ; 伪指令：jalr ra, zero, @target
@@ -485,7 +487,9 @@ main:
 | `beq`  | 0x21         | SW-type |
 | `bneq` | 0x22         | SW-type |
 | `bgt`  | 0x23         | SW-type |
+| `bge`  | 0x25         | SW-type |
 | `blt`  | 0x24         | SW-type |
+| `ble`  | 0x26         | SW-type |
 | `lw`   | 0x31         | I-type |
 | `sw`   | 0x41         | SW-type |
 | `iret` | 0x50         | 特殊 |

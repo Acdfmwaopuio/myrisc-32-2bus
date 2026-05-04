@@ -87,7 +87,7 @@ mem[rs1 + sext_imm16][7:0] = rs2
 ===jump type:
 
 20
-jalr rd rs1 sext_imm16
+jalr rd rs1 sext_imm16 
 pc += rs1 + sext_imm16; rd = pc + 4;
 
 ===cond type:
@@ -97,19 +97,27 @@ beq rs1 rs2 sext_imm16 //完成
 pc = (rs1 == rs2) ? (pc + sext_imm16) : (pc + 4)
 
 22
-bneq rs1 rs2 sext_imm16
+bneq rs1 rs2 sext_imm16 //完成
 pc = (rs1 != rs2) ? (pc + sext_imm16) : (pc + 4)
 
 23
-bgt rs1 rs2 sext_imm16
+bgt rs1 rs2 sext_imm16 //完成
 pc = (rs1 > rs2) ? (pc + sext_imm16) : (pc + 4)
 
 24
-blt rs1 rs2 sext_imm16
+blt rs1 rs2 sext_imm16 //完成
 pc = (rs1 < rs2) ? (pc + sext_imm16) : (pc + 4)
+
+25
+bge rs1 rs2 sext_imm16
+pc = (rs1 => rs2) ? (pc + sext_imm16) : (pc + 4)
+
+26
+ble rs1 rs2 sext_imm16
+pc = (rs1 =< rs2) ? (pc + sext_imm16) : (pc + 4)
 
 ===misc:
 
 50
-iret
+iret //完成
 return from ISR

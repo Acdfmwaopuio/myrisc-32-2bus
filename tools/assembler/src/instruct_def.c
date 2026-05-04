@@ -68,6 +68,8 @@ const InsnRecord g_insn_records[256] = {
     [OPCODE_BNEQ] = { "bneq", INSN_SEM_BRANCH },
     [OPCODE_BGT]  = { "bgt",  INSN_SEM_BRANCH },
     [OPCODE_BLT]  = { "blt",  INSN_SEM_BRANCH },
+    [OPCODE_BGE]  = { "bge",  INSN_SEM_BRANCH },
+    [OPCODE_BLE]  = { "ble",  INSN_SEM_BRANCH },
     
     // 0x31: 加载指令（复用 I-type 格式）
     [OPCODE_LW]   = { "lw",   INSN_SEM_LOAD },
