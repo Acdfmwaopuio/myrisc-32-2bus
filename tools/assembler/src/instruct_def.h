@@ -43,7 +43,7 @@ typedef enum {
     OPCODE_UNKNOWN = 0xFE,  // 未知指令（用于 lexer 表示未找到）
     OPCODE_ADDI = 0x01,
     OPCODE_SHLI = 0x02,
-    OPCODE_SHRI = 0x03,
+    OPCODE_ROLI = 0x03,
     OPCODE_SUBI = 0x04,
     
     OPCODE_ADD  = 0x11,
@@ -51,7 +51,7 @@ typedef enum {
     OPCODE_AND  = 0x13,
     OPCODE_OR   = 0x14,
     OPCODE_SHL  = 0x15,
-    OPCODE_SHR  = 0x16,
+    OPCODE_ROL  = 0x16,
     OPCODE_SUB  = 0x17,
     
     // 新增指令测试

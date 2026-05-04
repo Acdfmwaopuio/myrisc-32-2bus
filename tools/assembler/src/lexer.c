@@ -41,6 +41,10 @@ static void lexer_skip_whitespace(Lexer *lex) {
 }
 
 static Opcode lookup_insn(const char *name) {
+    // 伪指令别名：shri → shli, shr → shl
+    if (strcmp(name, "shri") == 0) return OPCODE_SHLI;
+    if (strcmp(name, "shr")  == 0) return OPCODE_SHL;
+
     for (int i = 0; i < 256; i++) {
         if (g_insn_records[i].name && strcmp(name, g_insn_records[i].name) == 0) {
             return (Opcode)i;

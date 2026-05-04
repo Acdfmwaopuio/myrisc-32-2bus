@@ -8,8 +8,8 @@ const InsnSemInfo g_insn_sem[INSN_SEM_COUNT] = {
     [INSN_SEM_NONE]   = { "none",   FMT_NONE, 0 },  // 无效类型
     
     // ALU 指令
-    [INSN_SEM_ALU_R]  = { "alu_r",  FMT_R,    3 },  // R-type ALU: add, cmp, and, or, shl, shr
-    [INSN_SEM_ALU_I]  = { "alu_i",  FMT_I,    3 },  // I-type ALU: addi, shli, shri
+    [INSN_SEM_ALU_R]  = { "alu_r",  FMT_R,    3 },  // R-type ALU: add, cmp, and, or, shl, rol
+    [INSN_SEM_ALU_I]  = { "alu_i",  FMT_I,    3 },  // I-type ALU: addi, shli, roli
     
     // 访存指令
     [INSN_SEM_LOAD]   = { "load",   FMT_I,    3 },  // 加载：lw (复用 I-type 格式)
@@ -40,7 +40,7 @@ const InsnRecord g_insn_records[256] = {
     // 0x01-0x03: ALU I-type 立即数指令
     [OPCODE_ADDI] = { "addi", INSN_SEM_ALU_I },
     [OPCODE_SHLI] = { "shli", INSN_SEM_ALU_I },
-    [OPCODE_SHRI] = { "shri", INSN_SEM_ALU_I },
+    [OPCODE_ROLI] = { "roli", INSN_SEM_ALU_I },
     [OPCODE_SUBI] = { "subi", INSN_SEM_ALU_I },
     
     // 0x11-0x16: ALU R-type 算术逻辑指令
@@ -49,7 +49,7 @@ const InsnRecord g_insn_records[256] = {
     [OPCODE_AND]  = { "and",  INSN_SEM_ALU_R },
     [OPCODE_OR]   = { "or",   INSN_SEM_ALU_R },
     [OPCODE_SHL]  = { "shl",  INSN_SEM_ALU_R },
-    [OPCODE_SHR]  = { "shr",  INSN_SEM_ALU_R },
+    [OPCODE_ROL]  = { "rol",  INSN_SEM_ALU_R },
     [OPCODE_SUB]  = { "sub",  INSN_SEM_ALU_R },
     
     // 0x1F: 特殊指令（R-type 变体）

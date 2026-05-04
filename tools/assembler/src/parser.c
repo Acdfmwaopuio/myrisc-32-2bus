@@ -245,7 +245,7 @@ static bool handle_sem_zero(Parser *p, uint8_t opcode, uint32_t *instr, size_t l
     return true;
 }
 
-// R-type ALU 指令：add, cmp, and, or, shl, shr, orr
+// R-type ALU 指令：add, cmp, and, or, shl, rol, orr
 static bool handle_sem_alu_r(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
     uint8_t rd, rs1, rs2;
     if (!parse_reg(p, &rd)) {
@@ -272,7 +272,7 @@ static bool handle_sem_alu_r(Parser *p, uint8_t opcode, uint32_t *instr, size_t 
     return true;
 }
 
-// I-type ALU 指令：addi, shli, shri, subi
+// I-type ALU 指令：addi, shli, roli, subi
 static bool handle_sem_alu_i(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
     uint8_t rd, rs1;
     int16_t imm;
@@ -498,7 +498,11 @@ static bool parse_instruction(Parser *p, uint32_t *instr) {
     
     uint8_t opcode = tok->value.opcode;
     size_t line = tok->line;
+    bool is_shri = (strcmp(tok->lexeme, "shri") == 0);
     advance(p);
+    
+    // shri 伪指令：方向靠 simm[5] = 1，走 shli 编码
+    if (is_shri) opcode = OPCODE_SHLI;
     
     InsnSemantics sem = INSN_SEM(opcode);
     
@@ -512,8 +516,13 @@ static bool parse_instruction(Parser *p, uint32_t *instr) {
     int ret = g_sem_handlers[sem](p, opcode, instr, line);
     if (!ret) {
         fprintf(stderr, "调试：opcode=%d(%s), sem=%d\n", opcode, opcode_to_mnemonic(opcode), sem);
+        return ret;
     }
-    return ret;
+    
+    // shri: 设置 simm[5]=1, bit 21 = simm[5] 在 32-bit 编码中
+    if (is_shri) *instr |= 0x00200000;
+    
+    return true;
 }
 
 // ========== 第一趟扫描：收集符号 ==========

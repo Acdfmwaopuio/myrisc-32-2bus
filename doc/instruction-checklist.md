@@ -127,7 +127,7 @@ OP_GSHL = 7,
 ✅ ② mux_macros.h          已改 — 新增 alu_op_gshl, alu_op_grol
 ✅ ③ mcode_srcs/           已改 — 02-shli/15-shl 用 gshl, 03-roli/16-rol 用 grol
 ✅ ④ data/mcode_init.hex   已重新编译
-□ ⑤ 汇编器                未改 (删 OPCODE_SHR/OPCODE_SHRI，新增 OPCODE_ROL/OPCODE_ROLI)
+✅ ⑤ 汇编器                已改 — 枚举/记录表/伪指令映射
 ✅ ⑥ alu.v                 已改 ✅
 □ ⑦ 测试文件              不需改（汇编器伪指令映射）
 ```
