@@ -328,7 +328,7 @@ static bool handle_sem_alu_i(Parser *p, uint8_t opcode, uint32_t *instr, size_t 
                 fprintf(stderr, "错误：未定义标签 '%s' (行 %zu)\n", lbl, line);
                 return false;
             }
-            imm = (int16_t)(label_addr - (p->pc + 4));
+            imm = (int16_t)(label_addr - p->pc);
             advance(p);
             break;
         }
@@ -404,7 +404,7 @@ static bool handle_sem_store(Parser *p, uint8_t opcode, uint32_t *instr, size_t 
                 fprintf(stderr, "错误：未定义标签 '%s' (行 %zu)\n", lbl, line);
                 return false;
             }
-            imm = (int16_t)(label_addr - (p->pc + 4));
+            imm = (int16_t)(label_addr - p->pc);
             advance(p);
             break;
         }
@@ -472,7 +472,7 @@ static bool handle_sem_branch(Parser *p, uint8_t opcode, uint32_t *instr, size_t
                 fprintf(stderr, "错误：未定义标签 '%s' (行 %zu)\n", operand.label, line);
                 return false;
             }
-            imm = (int16_t)(label_addr - (p->pc + 4));
+            imm = (int16_t)(label_addr - p->pc);
             break;
         }
         case OP_IMM:
