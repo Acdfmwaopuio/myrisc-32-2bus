@@ -11,8 +11,8 @@ shli rd rs1 pad4 sext_imm16 //完成
 rd = rs1 << sext_imm16[4:0]
 
 03
-shri rd rs1 pad4 sext_imm16 //完成
-rd = rs1 >> sext_imm16[4:0]
+roli rd rs1 pad4 sext_imm16 
+rd = rs1 << sext_imm16[4:0]
 
 04
 subi rd rs1 sext_imm16 //完成

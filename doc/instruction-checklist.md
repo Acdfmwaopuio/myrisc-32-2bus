@@ -1,0 +1,133 @@
+# 指令修改检查清单
+
+> 增删一条指令要牵动 7 个层，推荐按以下顺序逐一确认。
+
+## 推荐修改顺序
+
+```
+① 指令集手册  ──→  ② 微码宏  ──→  ③ 微码源  ──→  ④ 编译微码
+                                                        ↓
+                    ⑦ 测试       ←  ⑥ ALU        ←  ⑤ 汇编器
+```
+
+这样走的原因：先定义好"要做什么"（文档），然后从最底层（微码）向上改到最上层（ALU），最后用测试兜底。
+
+---
+
+## 各层详解
+
+### ① 指令集手册 — `instruct-doc.txt`
+
+描述指令的行为、操作数、编码格式。**先写清楚文档再动手实现。**
+
+```
+shl rd rs1 rs2 pad12  // 修改后：统一移位
+rd = rs2[5] ? rs1 >> rs2[4:0] : rs1 << rs2[4:0]
+```
+
+### ② 微码宏定义 — `tools/mcode_processor/rules/mux_macros.h`
+
+定义控制信号的组合逻辑宏，供微码源文件引用。
+
+```c
+#define alu_op_gshl "alu_op[2] & alu_op[1] & alu_op[0]"
+```
+
+### ③ 微码源文件 — `tools/mcode_processor/mcode_srcs/`
+
+每个指令一个文件：`{opcode_hex}-{指令名}`。
+
+```
+15-shl    → opcode 0x15 的微码
+02-shli   → opcode 0x02 的微码
+```
+
+内容是一行或多行信号连接（每行 = 一个微码步）：
+
+```
+`alup2_sel_rd2` & `alu_op_gshl` & `rf_wd_sel_alu` & rf_we & ...
+```
+
+### ④ 编译微码
+
+```bash
+# 重新编译 mcode_srcs/ → output/*.hex
+# 合并到 data/mcode_init.hex
+```
+
+`mcode_init.hex` 是 mcode_ctrl.v 的 ROM 初始化数据，地址 = `{opcode[7:0], step[3:0]}`。
+
+### ⑤ 汇编器
+
+三层文件：
+
+| 文件 | 用途 |
+|------|------|
+| `tools/assembler/src/instruct_def.h` | opcode 枚举值定义 |
+| `tools/assembler/src/instruct_def.c` | opcode → 助记符映射表 |
+| `tools/assembler/src/parser.c` | 指令语义解析（含伪指令转换） |
+
+当前操作码空间：
+
+```
+0x00-0x0F: 特殊 + I-type ALU
+0x11-0x19: R-type ALU
+0x1F:      特殊 (not)
+0x20-0x24: 跳转/分支
+0x31-0x32: 加载
+0x41-0x42: 存储
+0x50:      特殊 (iret)
+```
+
+伪指令的处理在 `parser.c` 的语义处理器里做转换，不需要新增 opcode。
+
+### ⑥ ALU — `alu.v`
+
+`localparam OP_xxx` + `case(operate)` 分支。`operate[3:0]` 由微码的 `alu_op[3:0]` 驱动。
+
+```verilog
+OP_GSHL = 7,
+```
+
+### ⑦ 测试
+
+| 文件 | 用途 |
+|------|------|
+| `data/test-instr/*.asm` | 集成测试 |
+| `tools/assembler/test/*.asm` | 汇编器单元测试 |
+
+---
+
+## 自检清单
+
+```
+□ ① instruct-doc.txt — 指令文档先行
+□ ② mux_macros.h — 新控制信号宏加了吗
+□ ③ mcode_srcs/ — 文件建了/改了没（文件名 opcode hex 不重复）
+□ ④ data/mcode_init.hex — 重新编译生成
+□ ⑤ 汇编器改全了吗
+   □ instruct_def.h — opcode 枚举不冲突
+   □ instruct_def.c — g_insn_records[] 映射
+   □ parser.c — 语法解析（伪指令转换）
+□ ⑥ alu.v — operate case + localparam
+□ ⑦ 测试文件更新
+
+编译确认:
+□ 汇编器 make 通过
+□ iverilog 仿真通过
+□ 旧测试程序不崩（不改兼容性的前提下）
+```
+
+---
+
+## 本次(2026-05-04)删除 SHL/SHR 的进度
+
+```
+□ ① instruct-doc.txt      未改
+□ ② mux_macros.h          未改 (加 alu_op_gshl)
+□ ③ mcode_srcs/           未改 (改 15-shl/02-shli, 删 16-shr/03-shri)
+□ ④ data/mcode_init.hex   未重新编译
+□ ⑤ 汇编器                未改 (删 OPCODE_SHR/OPCODE_SHRI)
+□ ⑥ alu.v                 已改 ✅ (删 OP_SHL/OP_SHR, 加 OP_GSHL)
+□ ⑦ 测试文件              不需改（汇编器伪指令映射）
+```

@@ -27,9 +27,7 @@ module alu
 		      OP_GROL = 8,		      
 		      OP_CMP  = 9,  // 有符号比较： param_in_1 与 param_in_2：
 		      //大于 ：result=1 小于:result=-1(0xffff) 等于:result=0
-		      OP_SHL  = 10,
-		      OP_SHR  = 11,
-		      OP_CMPU = 12; // 无符号比较 
+		      OP_CMPU = 10; // 无符号比较 
    
    wire [31:0]	      p1 = param_in_1,
 		      p2 = param_in_2; 
@@ -68,10 +66,7 @@ module alu
 	OP_GROL: get_result = shift_sign ?
 			      (p1 >> shift_bits) | (p1 << (32 - shift_bits)) :
 			      (p1 << shift_bits) | (p1 >> (32 - shift_bits)) ;
-	
-	OP_SHL: get_result = (p1 << shift_bits);
-	OP_SHR: get_result = (p1 >> shift_bits);
-	
+		
 	//有符号比较
 	OP_CMP: get_result = GTF ? 1 :
 			    LTF ? 32'hffff_ffff :
