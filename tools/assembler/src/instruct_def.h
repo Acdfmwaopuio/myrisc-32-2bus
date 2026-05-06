@@ -25,6 +25,7 @@ typedef enum {
     INSN_SEM_BRANCH,  // 条件分支：beq, bneq, bgt, blt
     INSN_SEM_JUMP,    // 跳转：jalr
     INSN_SEM_SPECIAL, // 特殊：not
+    INSN_SEM_LUI,     // lui：rd imm（2 操作数）
     INSN_SEM_ZERO,    // 无操作数：nop, iret
     INSN_SEM_COUNT,
 } InsnSemantics;
@@ -45,6 +46,7 @@ typedef enum {
     OPCODE_SHLI = 0x02,
     OPCODE_ROLI = 0x03,
     OPCODE_SUBI = 0x04,
+    OPCODE_LUI  = 0x05,
     
     OPCODE_ADD  = 0x11,
     OPCODE_CMP  = 0x12,
@@ -63,6 +65,7 @@ typedef enum {
     OPCODE_NOT  = 0x1F,
     
     OPCODE_JALR = 0x20,
+    OPCODE_JAL  = 0x2F,
     
     OPCODE_BEQ  = 0x21,
     OPCODE_BNEQ = 0x22,
@@ -72,12 +75,14 @@ typedef enum {
     OPCODE_BLE  = 0x26,
     
     OPCODE_LW   = 0x31,
+    OPCODE_LB   = 0x32,
     
     OPCODE_SW   = 0x41,
+    OPCODE_SB   = 0x42,
     
     OPCODE_IRET = 0x50,
     
-    OPCODE_COUNT,
+    OPCODE_COUNT
 } Opcode;
 
 // ========== 指令记录 ==========
@@ -122,6 +127,15 @@ typedef union {
     } fields;
     uint32_t u32;
 } instr_sw_t;
+
+typedef union {
+    struct {
+        uint8_t opcode;
+        uint8_t rdr : 4;
+        uint32_t uimm20 : 20;
+    } fields;
+    uint32_t u32;
+} instr_lui_t;
 
 // ========== 便捷宏 ==========
 #define INSN_NAME(op)       (g_insn_records[op].name)

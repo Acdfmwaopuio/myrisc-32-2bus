@@ -60,10 +60,12 @@ const InsnRecord g_insn_records[256] = {
     // 新增指令测试
     [OPCODE_NOR]  = { "nor",  INSN_SEM_ALU_R },   // nor (预留，未实现)
     
-    // 0x20: 跳转指令（复用 I-type 格式）
+    [OPCODE_JAL]  = { "jal",  INSN_SEM_JUMP },
+
+    // 0x20-0x2F: 跳转指令（复用 I-type 格式）
     [OPCODE_JALR] = { "jalr", INSN_SEM_JUMP },
-    
-    // 0x21-0x24: 条件分支指令（复用 SW-type 格式）
+
+    // 0x21-0x26: 条件分支指令（复用 SW-type 格式）
     [OPCODE_BEQ]  = { "beq",  INSN_SEM_BRANCH },
     [OPCODE_BNEQ] = { "bneq", INSN_SEM_BRANCH },
     [OPCODE_BGT]  = { "bgt",  INSN_SEM_BRANCH },
