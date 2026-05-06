@@ -1,15 +1,16 @@
 module usart_tx
   (
-   input       clk,rst,
+   input	    inclk, exclk,
+		    rst, clk_sw,
    
-   input       req_we, req_valid,
-   input [7:0] req_wdata,
-   output      req_ready, req_done,
+   input	    req_we, req_valid,
+   input [7:0]	    req_wdata,
+   output	    req_ready, req_done,
 
-   output      clk_out,
-   output reg  tx,
+   output	    clk_out,
+   output reg	    tx,
    
-   output reg [3:0]  status
+   output reg [3:0] status
 );
    localparam stat_ready = 0,
 	      stat_start = stat_ready + 1,
@@ -17,7 +18,8 @@ module usart_tx
 	      stat_fin = stat_d0 + 8,
 	      stat_done = stat_fin + 1;
    reg [7:0]  data_buffer;
-   
+   wire	      clk = clk_sw ? exclk : inclk;
+      
    wire is_data_tx = status > stat_start && status < stat_fin;
       
    assign req_ready = status == stat_ready;

@@ -31,7 +31,7 @@ module tb();
       
       rst = 0;
 
-      //set sw
+      //inclk sw
       req_we = 1;
       req_valid = 1;
       req_wdata = 8'h1;
@@ -41,7 +41,7 @@ module tb();
       req_addr = 8'h0;
       #20;
       
-      
+      req_addr = 8'h0; 
       //tx test
       req_we = 1;
       req_valid = 1;
