@@ -28,9 +28,9 @@ build_asm:
 	-o data/ram_init.hex -f hex
 
 test_c_language:
-	./tools/tcc-src/myrisc32-none-abi-tcc /tmp/main.c -o /tmp/main.hex
-	./tools/assembler/bin/myrisc32-none-abi-as -d /tmp/main.hex \
-	-o /tmp/main.asm
+	./tools/tcc-src/myrisc32-none-abi-tcc -S /tmp/main.c -o /tmp/main.asm
+	./tools/assembler/bin/myrisc32-none-abi-as -i /tmp/main.asm \
+	-o /tmp/main.hex -f hex
 	cp /tmp/main.hex ./data/ram_init.hex
 	$(cputb)
 
