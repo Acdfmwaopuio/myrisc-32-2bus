@@ -94,17 +94,16 @@ wire interrupt_pending = //取指令时进行中断检测
 			 {au.LQF, au.GQF, au.RZF, au.LTF, au.GTF, ~au.PQF, au.PQF, 1'b1};
    wire			 pc_branch = pc_branch_en && branch_signs[pc_branch_type];
 
-   localparam pds_simm32 = 0, pds_rd1 = 1,
-	      pds_iret = 2, pds_isr = 3, pds_alu = 4;
+   localparam pds_simm32 = 0, pds_rd1_simm32 = 1,
+	      pds_iret = 2, pds_isr = 3;
    
    reg [31:0] pc_branch_offset;
    always@(*)
       case(pc_din_sel)
 	pds_simm32: pc_branch_offset = id.simm32; //立即数
-	pds_rd1: pc_branch_offset = rf.rd1; //寄存器值
+	pds_rd1_simm32: pc_branch_offset = rf.rd1 + id.simm32; //寄存器值
 	pds_iret: pc_branch_offset = iret_addr; //中断返回
 	pds_isr: pc_branch_offset = isr_entry; //ISR入口
-	pds_alu: pc_branch_offset = au.result; //ALU结果（jalr用）
       endcase // case (pc_din_sel)
 
    //需要注意的是，pc指向会被强制对齐
@@ -131,15 +130,15 @@ wire interrupt_pending = //取指令时进行中断检测
    
    //EX stage
    //枚举寄存器堆数据来源
-   localparam rf_wd_nop = 0, rf_wd_sel_alu = 1, 
+   localparam rf_wd_sel_uimm32 = 0, rf_wd_sel_alu = 1, 
 	      rf_wd_sel_pc = 2, rf_wd_sel_rdmem = 3;   
    //定义数据来源
    reg [data_digits - 1:0] rf_wd;
    always@(*)
      case(rf_wd_src_sw)
-       default: rf_wd = 0;
+       rf_wd_sel_uimm32: rf_wd = id.uimm32;
        rf_wd_sel_alu: rf_wd = au.result;
-       rf_wd_sel_pc:rf_wd = pc.pointing;
+       rf_wd_sel_pc:rf_wd = pc.pointing + 4; //jalr jal使用
        rf_wd_sel_rdmem:rf_wd = req_rdata;
      endcase // case (rf_wd_src_sw)
    

@@ -1,0 +1,2 @@
+mctl_nrst & `mem_ustat_store` & `mem_store` & req_valid & `imm_use_rdr` & `mc_wait_req_done` & `req_byen_byte`;
+pc_fw_en & `mem_ustat_store` &` req_byen_byte`;

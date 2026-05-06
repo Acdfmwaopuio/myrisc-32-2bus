@@ -1,10 +1,1 @@
-// jalr rd, rs1, imm16
-// rd = PC + 4, PC = rs1 + sext(imm16)
-// 三拍微码：
-// b0: PC = PC + 4（先让PC指向下一条指令）
-mctl_nrst & pc_fw_en & `pc_branch_j` & `mem_ustat_if` & `mc_wait_req_ready`
-// b1: 保存返回地址 rd = PC（此时PC已=原PC+4）
-//     同时ALU计算跳转目标 rs1 + imm
-mctl_nrst & rf_we & `rf_wd_sel_pc` & `alup2_sel_sximm16` & `alu_op_add` & `mem_ustat_if` & `mc_wait_req_ready`
-// b2: 跳转 PC = ALU结果 (= rs1 + imm)
-pc_fw_en & pc_branch_en & `pc_branch_j` & pc_abs_addr & `pc_din_sel_alu`
+`imm_use_rs2` & pc_fw_en & pc_branch_en & `pc_branch_j` & `pc_din_sel_rd1` & `rf_wd_sel_pc` & rf_we & pc_abs_addr;

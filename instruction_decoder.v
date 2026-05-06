@@ -12,7 +12,8 @@ module instruction_decoder
     output [3:0]  rdr,	    // Write-back destination register
     output [3:0]  rs1,
     output [3:0]  rs2,
-    output [31:0] simm32	    // signext 32-bit immediate
+    output [31:0] simm32,   // signext 32-bit immediate
+    output [31:0] uimm32    // long zero extend uimm 20bit
    );
 
    // Extract instruction fields
@@ -29,5 +30,6 @@ module instruction_decoder
    
    
    assign simm32 = {sigext, imm16};
-   
+   assign uimm32 = {instruct[31:12], 12'h0};
+      
 endmodule
