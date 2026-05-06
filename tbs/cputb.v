@@ -2,16 +2,18 @@
 module cputb();
    reg clk = 0, rst = 0;
    reg [31:0] count = 0;
-
-   always@(posedge clk)begin
-      count++;
-      $display("count=%d", count);
-   end
-   
    myrisc32_soc soc(.clk(clk),
 		    .rst(rst)
 		    );
-   
+
+   always@(posedge clk)begin
+      count++;
+      if(soc.cu.mc.step == 0 &&
+	 soc.cu.mc.opcode != 0)
+      $display("count=%d, pc=%d", 
+	       count, soc.cu.pc.pointing);
+   end
+      
    always #5 clk = ~clk;
       
    initial begin
@@ -20,7 +22,7 @@ module cputb();
       rst = 1;
       #20;
       rst = 0;
-      #3980;
+      #9980;
       $finish();
    end
 endmodule

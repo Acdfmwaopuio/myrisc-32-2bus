@@ -27,6 +27,11 @@ build_asm:
 	./tools/assembler/bin/parser_test -i $(asm_src) \
 	-o data/ram_init.hex -f hex
 
+test_c_language:
+	./tools/tcc-src/myrisc32-tcc /tmp/main.c -o /tmp/main.hex
+	./tools/assembler/bin/myrisc32-none-abi-as -d /tmp/main.hex \
+	-o /tmp/main.asm
+
 # 清理
 clean:
 	rm -f /tmp/a.out /tmp/tb /tmp/addi_tb *.vcd
