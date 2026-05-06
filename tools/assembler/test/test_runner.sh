@@ -10,6 +10,8 @@ set -uo pipefail
 AS_BIN="${AS_BIN:-./bin/myrisc32-none-abi-as}"
 TEST_DIR="$(cd "$(dirname "$0")" && pwd)"
 PASS=0
+asm_test_prefix="${asm_test_prefix:-/tmp/asm_test}"
+mkdir -p "$asm_test_prefix" 2>/dev/null
 FAIL=0
 FAIL_LIST=()
 
@@ -107,8 +109,8 @@ test_command_line() {
     bold "=== 命令行接口 ==="
     output_contains "帮助信息" "用法" "$AS_BIN" -h
     expect_fail   "无参数报错"  "错误" "$AS_BIN"
-    expect_fail   "缺-i报错"    "错误" "$AS_BIN" -o /tmp/x.hex
-    expect_fail   "无效格式"    "错误" "$AS_BIN" -i "$TEST_DIR/test.asm" -o /tmp/x.hex -f pdf
+    expect_fail   "缺-i报错"    "错误" "$AS_BIN" -o ${asm_test_prefix}/x.hex
+    expect_fail   "无效格式"    "错误" "$AS_BIN" -i "$TEST_DIR/test.asm" -o ${asm_test_prefix}/x.hex -f pdf
     expect_fail   "缺-o报错"    "错误" "$AS_BIN" -i "$TEST_DIR/test.asm"
 }
 
@@ -117,13 +119,13 @@ test_normal_assembly() {
     local t
     for t in "$TEST_DIR"/*.asm; do
         local name="$(basename "$t" .asm)"
-        local out_hex="/tmp/as_test_${name}.hex"
+        local out_hex="${asm_test_prefix}/as_test_${name}.hex"
         if expect_ok "$name" -i "$t" -o "$out_hex" -f hex; then
             if ! grep -q '@' "$out_hex" 2>/dev/null; then
                 fail "$name (hex: 无有效内容)"
             fi
         fi
-        if ! expect_ok "$name (bin)" -i "$t" -o "/tmp/as_test_${name}.bin"; then
+        if ! expect_ok "$name (bin)" -i "$t" -o "${asm_test_prefix}/as_test_${name}.bin"; then
             :
         fi
     done
@@ -131,7 +133,7 @@ test_normal_assembly() {
 
 test_alu() {
     bold "=== ALU 指令编码正确性 ==="
-    cat > /tmp/_alu_test.asm <<'EOF'
+    cat > ${asm_test_prefix}/_alu_test.asm <<'EOF'
     nop
     iret
     addi r1, r0, 10
@@ -141,8 +143,8 @@ test_alu() {
     shl r8, r6, r7
     roli r3, r2, 4
 EOF
-    local hex_file="/tmp/_alu_test.hex"
-    if ! expect_ok "alu_compile" -i /tmp/_alu_test.asm -o "$hex_file" -f hex; then
+    local hex_file="${asm_test_prefix}/_alu_test.hex"
+    if ! expect_ok "alu_compile" -i ${asm_test_prefix}/_alu_test.asm -o "$hex_file" -f hex; then
         return
     fi
     if grep -q "00$" <(sed -n '6p' "$hex_file") 2>/dev/null; then ok "nop 编码"; else fail "nop 编码"; fi
@@ -156,9 +158,9 @@ test_preprocessor() {
     # #define
     echo '#define R1 r1
 #define VAL 42
-addi R1, r0, VAL' > /tmp/_pp_def.asm
-    if expect_ok "#define" -i /tmp/_pp_def.asm -o /tmp/_pp_def.hex -f hex; then
-        if grep -q '2A' /tmp/_pp_def.hex 2>/dev/null; then ok "#define 展开"; else fail "#define (未发现 0x2A)"; fi
+addi R1, r0, VAL' > ${asm_test_prefix}/_pp_def.asm
+    if expect_ok "#define" -i ${asm_test_prefix}/_pp_def.asm -o ${asm_test_prefix}/_pp_def.hex -f hex; then
+        if grep -q '2A' ${asm_test_prefix}/_pp_def.hex 2>/dev/null; then ok "#define 展开"; else fail "#define (未发现 0x2A)"; fi
     fi
 
     # #ifdef / #else / #ifndef
@@ -173,20 +175,19 @@ addi r3, r0, 99
 #endif
 #ifndef MISSING
 addi r4, r0, 1
-#endif' > /tmp/_pp_if.asm
-    if expect_ok "#ifdef" -i /tmp/_pp_if.asm -o /tmp/_pp_if.hex -f hex; then
+#endif' > ${asm_test_prefix}/_pp_if.asm
+    if expect_ok "#ifdef" -i ${asm_test_prefix}/_pp_if.asm -o ${asm_test_prefix}/_pp_if.hex -f hex; then
         local lines
-        lines=$(grep -c '@' /tmp/_pp_if.hex 2>/dev/null || echo 0)
+        lines=$(grep -c '@' ${asm_test_prefix}/_pp_if.hex 2>/dev/null || echo 0)
         if [ "$lines" -eq 2 ]; then ok "#ifdef/#else/#ifndef: 2条指令"; else fail "#ifdef: 期望2条, 实际$lines条"; fi
     fi
 
     # #include
-    echo 'addi r1, r0, 55' > /tmp/_inc_body.asm
-    echo '#include "/tmp/_inc_body.asm"
-addi r2, r0, 66' > /tmp/_pp_inc.asm
-    if expect_ok "#include" -i /tmp/_pp_inc.asm -o /tmp/_pp_inc.hex -f hex; then
+    echo 'addi r1, r0, 55' > ${asm_test_prefix}/_inc_body.asm
+    printf '#include "%s/_inc_body.asm"\naddi r2, r0, 66\n' "$asm_test_prefix" > ${asm_test_prefix}/_pp_inc.asm
+    if expect_ok "#include" -i ${asm_test_prefix}/_pp_inc.asm -o ${asm_test_prefix}/_pp_inc.hex -f hex; then
         local lines
-        lines=$(grep -c '@' /tmp/_pp_inc.hex 2>/dev/null || echo 0)
+        lines=$(grep -c '@' ${asm_test_prefix}/_pp_inc.hex 2>/dev/null || echo 0)
         if [ "$lines" -eq 2 ]; then ok "#include: 2条指令"; else fail "#include: 期望2条, 实际$lines条"; fi
     fi
 
@@ -195,9 +196,9 @@ addi r2, r0, 66' > /tmp/_pp_inc.asm
 #undef FOO
 #ifdef FOO
 addi r1, r0, 1
-#endif' > /tmp/_pp_undef.asm
-    if expect_ok "#undef" -i /tmp/_pp_undef.asm -o /tmp/_pp_undef.hex -f hex; then
-        if grep -q '@' /tmp/_pp_undef.hex 2>/dev/null; then
+#endif' > ${asm_test_prefix}/_pp_undef.asm
+    if expect_ok "#undef" -i ${asm_test_prefix}/_pp_undef.asm -o ${asm_test_prefix}/_pp_undef.hex -f hex; then
+        if grep -q '@' ${asm_test_prefix}/_pp_undef.hex 2>/dev/null; then
             fail "#undef (不应有指令)"
         else
             ok "#undef 正确跳过"
@@ -205,17 +206,17 @@ addi r1, r0, 1
     fi
 
     # #error
-    echo '#error "test abort"' > /tmp/_pp_err.asm
-    expect_fail "#error" "预处理错误" "$AS_BIN" -i /tmp/_pp_err.asm -o /dev/null -f hex
+    echo '#error "test abort"' > ${asm_test_prefix}/_pp_err.asm
+    expect_fail "#error" "预处理错误" "$AS_BIN" -i ${asm_test_prefix}/_pp_err.asm -o /dev/null -f hex
 
     # 注释剥离
     echo '// comment
 addi r1, r0, 5  // inline
 /* block */
-addi r2, r0, 6' > /tmp/_pp_comment.asm
+addi r2, r0, 6' > ${asm_test_prefix}/_pp_comment.asm
     local pp_out
-    pp_out=$("$AS_BIN" -i /tmp/_pp_comment.asm -o /tmp/_pp_comment.txt --pp 2>&1)
-    if grep -q '//' /tmp/_pp_comment.txt 2>/dev/null || grep -q '/\*' /tmp/_pp_comment.txt 2>/dev/null; then
+    pp_out=$("$AS_BIN" -i ${asm_test_prefix}/_pp_comment.asm -o ${asm_test_prefix}/_pp_comment.txt --pp 2>&1)
+    if grep -q '//' ${asm_test_prefix}/_pp_comment.txt 2>/dev/null || grep -q '/\*' ${asm_test_prefix}/_pp_comment.txt 2>/dev/null; then
         fail "注释剥离 (输出含注释)"
     else
         ok "注释剥离"
@@ -233,27 +234,27 @@ test_lexer() {
 test_pseudo_instructions() {
     bold "=== 伪指令别名 ==="
     # shri → shli + bit5
-    echo 'shri r1, r0, 2' > /tmp/_pseudo_shri.asm
-    if expect_ok "shri" -i /tmp/_pseudo_shri.asm -o /tmp/_pseudo_shri.hex -f hex; then
-        if grep -q '22' /tmp/_pseudo_shri.hex 2>/dev/null; then
+    echo 'shri r1, r0, 2' > ${asm_test_prefix}/_pseudo_shri.asm
+    if expect_ok "shri" -i ${asm_test_prefix}/_pseudo_shri.asm -o ${asm_test_prefix}/_pseudo_shri.hex -f hex; then
+        if grep -q '22' ${asm_test_prefix}/_pseudo_shri.hex 2>/dev/null; then
             ok "shri → shli + bit5置位"
         else
             fail "shri bit5 未置位"
         fi
     fi
-    echo 'shr r1, r0, r2' > /tmp/_pseudo_shr.asm
-    expect_ok "shr" -i /tmp/_pseudo_shr.asm -o /tmp/_pseudo_shr.hex -f hex
+    echo 'shr r1, r0, r2' > ${asm_test_prefix}/_pseudo_shr.asm
+    expect_ok "shr" -i ${asm_test_prefix}/_pseudo_shr.asm -o ${asm_test_prefix}/_pseudo_shr.hex -f hex
 }
 
 test_error_handling() {
     bold "=== 错误处理 ==="
     local tmp
-    echo 'bad_insn r1, r0, r2' > /tmp/_err_bad.asm
-    expect_fail "未知指令报错" "未知指令" "$AS_BIN" -i /tmp/_err_bad.asm -o /dev/null -f hex
-    echo 'addi r1' > /tmp/_err_ops.asm
-    expect_fail "操作数不足报错" "错误" "$AS_BIN" -i /tmp/_err_ops.asm -o /dev/null -f hex
-    echo '.org notanumber' > /tmp/_err_org.asm
-    expect_fail ".org 无效参数" "错误" "$AS_BIN" -i /tmp/_err_org.asm -o /dev/null -f hex
+    echo 'bad_insn r1, r0, r2' > ${asm_test_prefix}/_err_bad.asm
+    expect_fail "未知指令报错" "未知指令" "$AS_BIN" -i ${asm_test_prefix}/_err_bad.asm -o /dev/null -f hex
+    echo 'addi r1' > ${asm_test_prefix}/_err_ops.asm
+    expect_fail "操作数不足报错" "错误" "$AS_BIN" -i ${asm_test_prefix}/_err_ops.asm -o /dev/null -f hex
+    echo '.org notanumber' > ${asm_test_prefix}/_err_org.asm
+    expect_fail ".org 无效参数" "错误" "$AS_BIN" -i ${asm_test_prefix}/_err_org.asm -o /dev/null -f hex
 }
 
 test_hooks() {
@@ -262,11 +263,11 @@ test_hooks() {
 .org BASE_ADDR
 #define REG_DST r1
 #define REG_SRC r0
-addi REG_DST, REG_SRC, 255' > /tmp/_hook_test.asm
+addi REG_DST, REG_SRC, 255' > ${asm_test_prefix}/_hook_test.asm
 
-    local hex_out="/tmp/_hook_test.hex"
-    local pp_out="/tmp/_hook_test.pp"
-    if ! expect_ok "hooks_pp" -i /tmp/_hook_test.asm -o "$pp_out" --pp; then
+    local hex_out="${asm_test_prefix}/_hook_test.hex"
+    local pp_out="${asm_test_prefix}/_hook_test.pp"
+    if ! expect_ok "hooks_pp" -i ${asm_test_prefix}/_hook_test.asm -o "$pp_out" --pp; then
         fail "完整流水线 (PP阶段失败)"; return
     fi
     if grep -q 'BASE_ADDR' "$pp_out" 2>/dev/null; then
@@ -274,7 +275,7 @@ addi REG_DST, REG_SRC, 255' > /tmp/_hook_test.asm
     fi
     ok "PP输出无未展开的宏"
 
-    if expect_ok "hooks_as" -i /tmp/_hook_test.asm -o "$hex_out" -f hex; then
+    if expect_ok "hooks_as" -i ${asm_test_prefix}/_hook_test.asm -o "$hex_out" -f hex; then
         if grep -q '@00001000' "$hex_out" 2>/dev/null; then
             ok ".org 宏展开"
         else
@@ -322,8 +323,8 @@ test_abi_pseudo() {
     add a0, a0, a1
     lw ra, sp, 0
     addi sp, sp, 16
-    jalr zero, ra, 0' > /tmp/_test_abi.asm
-    expect_ok "ABI 寄存器别名" -i /tmp/_test_abi.asm -o /tmp/_test_abi.hex -f hex
+    jalr zero, ra, 0' > ${asm_test_prefix}/_test_abi.asm
+    expect_ok "ABI 寄存器别名" -i ${asm_test_prefix}/_test_abi.asm -o ${asm_test_prefix}/_test_abi.hex -f hex
     
     # 伪指令 PP 展开
     echo '    mv a0, t0
@@ -336,17 +337,17 @@ test_abi_pseudo() {
     bnez a0, done
     jr ra
 done:
-    ret' > /tmp/_test_pp_pseudo.asm
+    ret' > ${asm_test_prefix}/_test_pp_pseudo.asm
     local pp_out
-    pp_out="$("$AS_BIN" -i /tmp/_test_pp_pseudo.asm -o /tmp/_test_pp_pseudo.pp --pp 2>&1)"
-    if grep -q 'addi r4, r8, 0' /tmp/_test_pp_pseudo.pp 2>/dev/null && \
-       grep -q 'addi r13, r0, 255' /tmp/_test_pp_pseudo.pp 2>/dev/null && \
-       grep -q 'sw r1, r2, 0' /tmp/_test_pp_pseudo.pp 2>/dev/null && \
-       grep -q 'lw r14, r2, 0' /tmp/_test_pp_pseudo.pp 2>/dev/null && \
-       grep -q 'jalr r0, r1, 0' /tmp/_test_pp_pseudo.pp 2>/dev/null && \
-       grep -q 'jalr r1, r0, @done' /tmp/_test_pp_pseudo.pp 2>/dev/null && \
-       grep -q 'beq r4, r0, @done' /tmp/_test_pp_pseudo.pp 2>/dev/null && \
-       grep -q 'bneq r4, r0, @done' /tmp/_test_pp_pseudo.pp 2>/dev/null; then
+    pp_out="$("$AS_BIN" -i ${asm_test_prefix}/_test_pp_pseudo.asm -o ${asm_test_prefix}/_test_pp_pseudo.pp --pp 2>&1)"
+    if grep -q 'addi r4, r8, 0' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null && \
+       grep -q 'addi r13, r0, 255' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null && \
+       grep -q 'sw r1, r2, 0' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null && \
+       grep -q 'lw r14, r2, 0' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null && \
+       grep -q 'jalr r0, r1, 0' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null && \
+       grep -q 'jalr r1, r0, @done' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null && \
+       grep -q 'beq r4, r0, @done' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null && \
+       grep -q 'bneq r4, r0, @done' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null; then
         ok "伪指令 PP 展开"
     else
         fail "伪指令 PP 展开 (内容不一致)"
@@ -358,20 +359,20 @@ done:
     ret
     beqz r1, end
 end:
-    nop' > /tmp/_test_pseudo_rn.asm
-    expect_ok "伪指令 (rN 格式)" -i /tmp/_test_pseudo_rn.asm -o /tmp/_test_pseudo_rn.hex -f hex
+    nop' > ${asm_test_prefix}/_test_pseudo_rn.asm
+    expect_ok "伪指令 (rN 格式)" -i ${asm_test_prefix}/_test_pseudo_rn.asm -o ${asm_test_prefix}/_test_pseudo_rn.hex -f hex
     
     # 指令名作标签 (如 add:)
     echo '    jalr ra, zero, @add
     nop
 add:
-    nop' > /tmp/_test_insn_label.asm
-    expect_ok "指令名作标签" -i /tmp/_test_insn_label.asm -o /tmp/_test_insn_label.hex -f hex
+    nop' > ${asm_test_prefix}/_test_insn_label.asm
+    expect_ok "指令名作标签" -i ${asm_test_prefix}/_test_insn_label.asm -o ${asm_test_prefix}/_test_insn_label.hex -f hex
     
     # 负立即数
     echo '    addi r1, r0, -1
-    addi r2, r1, -128' > /tmp/_test_neg_imm.asm
-    expect_ok "负立即数" -i /tmp/_test_neg_imm.asm -o /tmp/_test_neg_imm.hex -f hex
+    addi r2, r1, -128' > ${asm_test_prefix}/_test_neg_imm.asm
+    expect_ok "负立即数" -i ${asm_test_prefix}/_test_neg_imm.asm -o ${asm_test_prefix}/_test_neg_imm.hex -f hex
 }
 
 test_abi_pseudo
