@@ -31,6 +31,8 @@ test_c_language:
 	./tools/tcc-src/myrisc32-tcc /tmp/main.c -o /tmp/main.hex
 	./tools/assembler/bin/myrisc32-none-abi-as -d /tmp/main.hex \
 	-o /tmp/main.asm
+	cp /tmp/main.hex ./data/ram_init.hex
+	$(cputb)
 
 # 清理
 clean:

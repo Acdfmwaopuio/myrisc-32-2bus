@@ -5,13 +5,15 @@ module cputb();
    myrisc32_soc soc(.clk(clk),
 		    .rst(rst)
 		    );
-
-   always@(posedge clk)begin
+   wire prtf = soc.cu.mc.step == 0 &&
+	soc.cu.mc.opcode != 0 &&
+	soc.cu.req_ready;
+   
+   always@(negedge clk)begin
       count++;
-      if(soc.cu.mc.step == 0 &&
-	 soc.cu.mc.opcode != 0)
-      $display("count=%d, pc=%d", 
-	       count, soc.cu.pc.pointing);
+      if(prtf)
+      $display("clk_count=%d, pc_pointing=%x, instr=%x", 
+	       count, soc.cu.pc.pointing, soc.cu.id.instruct);
    end
       
    always #5 clk = ~clk;
