@@ -508,6 +508,35 @@ static bool handle_sem_special(Parser *p, uint8_t opcode, uint32_t *instr, size_
     return true;
 }
 
+// LUI 指令: `lui rd, imm` — 2 操作数
+// 编码: opcode[7:0] | rd[11:8] | uimm20[31:12]
+static bool handle_sem_lui(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
+    uint8_t rd;
+    if (!parse_reg(p, &rd)) {
+        fprintf(stderr, "错误: 期望寄存器 (行 %zu)\n", line);
+        return false;
+    }
+    if (!expect(p, TOK_COMMA)) {
+        fprintf(stderr, "错误: 期望 ',' (行 %zu)\n", line);
+        return false;
+    }
+    Token *tok = current_token(p);
+    uint32_t imm = 0;
+    if (tok && tok->type == TOK_IMM) {
+        imm = (uint32_t)tok->value.imm_val;
+        advance(p);
+    } else {
+        fprintf(stderr, "错误: 期望立即数 (行 %zu)\n", line);
+        return false;
+    }
+    instr_lui_t i = {0};
+    i.fields.opcode = opcode;
+    i.fields.rdr = rd;
+    i.fields.uimm20 = imm & 0xFFFFF;
+    *instr = i.u32;
+    return true;
+}
+
 // ========== 分发表：根据语义类型路由到对应处理器 =========
 static const SemHandler g_sem_handlers[INSN_SEM_COUNT] = {
     [INSN_SEM_NONE]   = NULL,        // 未定义
@@ -519,6 +548,7 @@ static const SemHandler g_sem_handlers[INSN_SEM_COUNT] = {
     [INSN_SEM_JUMP]   = handle_sem_jump,
     [INSN_SEM_SPECIAL]= handle_sem_special,
     [INSN_SEM_ZERO]   = handle_sem_zero,
+    [INSN_SEM_LUI]    = handle_sem_lui,
 };
 
 // ========== 解析指令 ==========

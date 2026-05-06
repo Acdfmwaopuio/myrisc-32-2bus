@@ -22,6 +22,9 @@ const InsnSemInfo g_insn_sem[INSN_SEM_COUNT] = {
     // 特殊指令
     [INSN_SEM_SPECIAL]= { "special",FMT_R,    2 },  // 特殊：not (R-type 变体，单操作数)
     [INSN_SEM_ZERO]   = { "zero",   FMT_NONE, 0 },  // 无操作数：nop, iret
+    
+    // LUI：rd, imm（2 操作数，I-type 编码格式）
+    [INSN_SEM_LUI]    = { "lui",    FMT_I,    2 },
 };
 
 // ========== 指令记录表 ==========
@@ -81,6 +84,9 @@ const InsnRecord g_insn_records[256] = {
     
     // 0x50: 特殊指令
     [OPCODE_IRET] = { "iret", INSN_SEM_ZERO },
+    
+    // 0x05: LUI — 装载高20位立即数
+    [OPCODE_LUI]  = { "lui",  INSN_SEM_LUI },
     
     // 其余 opcode 默认为 {NULL, INSN_SEM_NONE}，表示未定义
 };
