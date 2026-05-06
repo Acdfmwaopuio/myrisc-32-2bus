@@ -56,9 +56,9 @@ module usart_ctrl
 		       utx.req_done, utx.req_ready, clk_sw} :
 		      0;		      
 
-   //tx只能使用自己的时钟
    usart_tx utx(.inclk(clk),
 		.exclk(clk_in),
+		//todo:目前tx只能使用自己的时钟
 		.clk_sw(1'b0),
 		.rst(rst),
 		.req_we(req_we),

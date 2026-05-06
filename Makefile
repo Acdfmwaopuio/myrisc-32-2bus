@@ -6,7 +6,9 @@ $(wildcard devices/**/*.v) intr_ctrl.v north_bridge.v
 asm_src ?= data/test-instr/example.asm
 
 cputb = "/tmp/a.out"
-flags = -s cputb -D test -o $(cputb)
+append_flags=""
+flags = -s cputb -D test $(append_flags) -o $(cputb) #\
+	 #-D usart1_tty_rx
 
 build:
 	iverilog $(srcs) tbs/cputb.v $(flags)
