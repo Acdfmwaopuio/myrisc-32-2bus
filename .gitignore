@@ -1,3 +1,4 @@
 *.class
 *.o
 *.hex
+!data/mcode_init.hex
