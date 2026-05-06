@@ -1,3 +1,4 @@
+#define char uint8_t
 typedef struct usart_ctrl
 {
   uint8_t data_buffer;
@@ -13,3 +14,8 @@ typedef struct usart_ctrl
 }uc_t;
 
 uc_t uc = *(uc_t*)(0x10000+0x400);
+
+void main()
+{
+  uc.data_buffer.u8 = 0;
+}

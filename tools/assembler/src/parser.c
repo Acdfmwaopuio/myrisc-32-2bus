@@ -559,6 +559,7 @@ static bool parse_instruction(Parser *p, uint32_t *instr) {
     uint8_t opcode = tok->value.opcode;
     size_t line = tok->line;
     bool is_shri = (strcmp(tok->lexeme, "shri") == 0);
+    bool is_shr = (strcmp(tok->lexeme, "shr") == 0);
     advance(p);
     
     // shri 伪指令：方向靠 simm[5] = 1，走 shli 编码
@@ -581,6 +582,9 @@ static bool parse_instruction(Parser *p, uint32_t *instr) {
     
     // shri: 设置 simm[5]=1, bit 21 = simm[5] 在 32-bit 编码中
     if (is_shri) *instr |= 0x00200000;
+    
+    // shr: 方向位 bit 21 = 1，用 SHL 编码 + 方向位
+    if (is_shr) *instr |= 0x00200000;
     
     return true;
 }
