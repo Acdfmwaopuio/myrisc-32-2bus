@@ -22,7 +22,7 @@ module usart_tx
    wire	      we = req_valid && req_we;
          
    wire is_data_tx = status > stat_start && status < stat_fin;
-   wire [2:0] pos = status - stat_start;
+   wire [2:0] pos = status - stat_d0;
          
    assign req_ready = status == stat_ready;
    assign req_done = status == stat_done;
@@ -56,9 +56,10 @@ module usart_tx
    always@(negedge clk)begin
       if(rst)data_buffer = 0;
       else 
-	case(status)
-	  stat_ready: if(we)data_buffer = req_wdata;
-	  stat_done:  data_buffer = 0;
+	case(status) //在开始状态的下降沿采样防止漏采
+	  stat_start: 
+	    if(we)data_buffer = req_wdata;
+	  stat_ready, stat_done: data_buffer = 0;
 	  default:;
 	endcase 
    end // always@ (posedge clk)

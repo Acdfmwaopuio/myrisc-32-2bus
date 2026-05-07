@@ -6,8 +6,8 @@ module myrisc32_soc#
    )
    (
     input	clk,rst,
-		usart1_tx,
-		usart1_rx,
+    output	usart1_tx, usart1_clkout,
+    input	usart1_rx, usart1_clkin,
     input [4:0]	exti
     );
       
@@ -34,5 +34,11 @@ module myrisc32_soc#
 		   .rst(rst),
 		   .exti(exti)
 		   );
+
+   assign nb.uc1.rx = usart1_rx;
+   assign usart1_tx = nb.uc1.tx;
+   assign nb.uc1.clk_in = usart1_clkin;
+   assign usart1_clkout = nb.uc1.clk_out;
+   
    
 endmodule
