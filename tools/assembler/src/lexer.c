@@ -74,6 +74,47 @@ static bool parse_imm(const char *str, int64_t *out) {
     return true;
 }
 
+// 读取字符串字面量（"..."），支持转义序列，返回 malloc 分配的内存
+static char *read_string_literal(Lexer *lex) {
+    size_t cap = 128;
+    size_t len = 0;
+    char *buf = malloc(cap);
+    if (!buf) return NULL;
+    
+    while (true) {
+        char c = lexer_peek(lex);
+        if (c == '\0') break;  // 未闭合字符串
+        if (c == '"') {
+            lexer_advance(lex);  // 跳过闭合 "
+            buf[len] = '\0';
+            return buf;
+        }
+        if (c == '\\') {
+            lexer_advance(lex);  // 跳过反斜杠
+            char next = lexer_peek(lex);
+            char ch;
+            switch (next) {
+                case 'n': ch = '\n'; break;
+                case 't': ch = '\t'; break;
+                case 'r': ch = '\r'; break;
+                case '\\': ch = '\\'; break;
+                case '"': ch = '"'; break;
+                default:  ch = next; break;
+            }
+            if (len + 1 >= cap) { cap *= 2; buf = realloc(buf, cap); if (!buf) return NULL; }
+            buf[len++] = ch;
+            lexer_advance(lex);
+        } else {
+            if (len + 1 >= cap) { cap *= 2; buf = realloc(buf, cap); if (!buf) return NULL; }
+            buf[len++] = c;
+            lexer_advance(lex);
+        }
+    }
+    
+    buf[len] = '\0';
+    return buf;
+}
+
 static size_t read_word(Lexer *lex, char *buf, size_t bufsize) {
     size_t i = 0;
     while (i < bufsize - 1) {
@@ -138,6 +179,38 @@ Token lexer_next_token(Lexer *lex) {
             tok.type = TOK_LABEL;
             strcpy(tok.lexeme, ".label");
             return tok;
+        } else if (strcmp(word, "data") == 0) {
+            tok.type = TOK_DATA;
+            strcpy(tok.lexeme, ".data");
+            return tok;
+        } else if (strcmp(word, "rodata") == 0) {
+            tok.type = TOK_RODATA;
+            strcpy(tok.lexeme, ".rodata");
+            return tok;
+        } else if (strcmp(word, "text") == 0) {
+            tok.type = TOK_TEXT;
+            strcpy(tok.lexeme, ".text");
+            return tok;
+        } else if (strcmp(word, "byte") == 0) {
+            tok.type = TOK_BYTE;
+            strcpy(tok.lexeme, ".byte");
+            return tok;
+        } else if (strcmp(word, "word") == 0) {
+            tok.type = TOK_WORD;
+            strcpy(tok.lexeme, ".word");
+            return tok;
+        } else if (strcmp(word, "asciz") == 0) {
+            tok.type = TOK_ASCIZ;
+            strcpy(tok.lexeme, ".asciz");
+            return tok;
+        } else if (strcmp(word, "ascii") == 0) {
+            tok.type = TOK_ASCII;
+            strcpy(tok.lexeme, ".ascii");
+            return tok;
+        } else if (strcmp(word, "align") == 0) {
+            tok.type = TOK_ALIGN;
+            strcpy(tok.lexeme, ".align");
+            return tok;
         } else {
             tok.type = TOK_ERROR;
             snprintf(tok.lexeme, sizeof(tok.lexeme), ".%s", word);
@@ -146,7 +219,8 @@ Token lexer_next_token(Lexer *lex) {
     }
     
     if (isdigit((unsigned char)c) || 
-        (c == '-' && lex->pos + 1 < lex->length && isdigit((unsigned char)lex->src[lex->pos + 1]))) {
+        (c == '-' && lex->pos + 1 < lex->length && isdigit((unsigned char)lex->src[lex->pos + 1])) ||
+        (c == '+' && lex->pos + 1 < lex->length && isdigit((unsigned char)lex->src[lex->pos + 1]))) {
         char word[MAX_LEXEME_LEN];
         size_t wi = 0;
         if (c == '-') {
@@ -167,6 +241,27 @@ Token lexer_next_token(Lexer *lex) {
             strncpy(tok.lexeme, word, sizeof(tok.lexeme) - 1);
             return tok;
         }
+    }
+    
+    // 字符串字面量："..."
+    if (c == '"') {
+        lexer_advance(lex);  // 跳过起始 "
+        tok.type = TOK_STRING;
+        
+        tok.value.string_val = read_string_literal(lex);
+        if (!tok.value.string_val) {
+            tok.type = TOK_ERROR;
+            strcpy(tok.lexeme, "string_alloc_fail");
+            return tok;
+        }
+        
+        // lexeme 中存预览（前 MAX_LEXEME_LEN-1 字符）
+        size_t slen = strlen(tok.value.string_val);
+        size_t max_lex = MAX_LEXEME_LEN - 1;
+        size_t copy_len = slen < max_lex ? slen : max_lex;
+        memcpy(tok.lexeme, tok.value.string_val, copy_len);
+        tok.lexeme[copy_len] = '\0';
+        return tok;
     }
     
     if (isalpha((unsigned char)c) || c == '_') {
@@ -206,6 +301,15 @@ const char *token_type_str(TokenType type) {
         case TOK_COLON:   return "tok_colon";
         case TOK_COMMA:   return "tok_comma";
         case TOK_AT:      return "tok_at";
+        case TOK_DATA:    return "tok_data";
+        case TOK_RODATA:  return "tok_rodata";
+        case TOK_TEXT:    return "tok_text";
+        case TOK_BYTE:    return "tok_byte";
+        case TOK_WORD:    return "tok_word";
+        case TOK_ASCIZ:   return "tok_asciz";
+        case TOK_ASCII:   return "tok_ascii";
+        case TOK_ALIGN:   return "tok_align";
+        case TOK_STRING:  return "tok_string";
 
         default:          return "tok_unknown";
     }
@@ -228,6 +332,14 @@ void print_token(FILE *out, const Token *tok) {
         case TOK_AT:
         case TOK_COLON:
         case TOK_COMMA:
+        case TOK_DATA:
+        case TOK_RODATA:
+        case TOK_TEXT:
+        case TOK_BYTE:
+        case TOK_WORD:
+        case TOK_ASCIZ:
+        case TOK_ASCII:
+        case TOK_ALIGN:
             fprintf(out, "%s\n", token_type_str(tok->type));
             break;
         case TOK_INSN:
@@ -238,6 +350,9 @@ void print_token(FILE *out, const Token *tok) {
             break;
         case TOK_IMM:
             fprintf(out, "%s(value=%lld)\n", token_type_str(tok->type), (long long)tok->value.imm_val);
+            break;
+        case TOK_STRING:
+            fprintf(out, "%s(value=\"%s\")\n", token_type_str(tok->type), tok->value.string_val ? tok->value.string_val : "(null)");
             break;
         default:
             fprintf(out, "tok_unknown(type=%d)\n", tok->type);

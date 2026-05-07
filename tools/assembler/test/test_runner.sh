@@ -177,18 +177,18 @@ addi r3, r0, 99
 addi r4, r0, 1
 #endif' > ${asm_test_prefix}/_pp_if.asm
     if expect_ok "#ifdef" -i ${asm_test_prefix}/_pp_if.asm -o ${asm_test_prefix}/_pp_if.hex -f hex; then
-        local lines
-        lines=$(grep -c '@' ${asm_test_prefix}/_pp_if.hex 2>/dev/null || echo 0)
-        if [ "$lines" -eq 2 ]; then ok "#ifdef/#else/#ifndef: 2条指令"; else fail "#ifdef: 期望2条, 实际$lines条"; fi
+        local byte_lines
+        byte_lines=$(grep -c '^[0-9A-F][0-9A-F]$' ${asm_test_prefix}/_pp_if.hex 2>/dev/null || echo 0)
+        if [ "$byte_lines" -eq 8 ]; then ok "#ifdef/#else/#ifndef: 2条指令 (8字节)"; else fail "#ifdef: 期望8字节, 实际$byte_lines字节"; fi
     fi
 
     # #include
     echo 'addi r1, r0, 55' > ${asm_test_prefix}/_inc_body.asm
     printf '#include "%s/_inc_body.asm"\naddi r2, r0, 66\n' "$asm_test_prefix" > ${asm_test_prefix}/_pp_inc.asm
     if expect_ok "#include" -i ${asm_test_prefix}/_pp_inc.asm -o ${asm_test_prefix}/_pp_inc.hex -f hex; then
-        local lines
-        lines=$(grep -c '@' ${asm_test_prefix}/_pp_inc.hex 2>/dev/null || echo 0)
-        if [ "$lines" -eq 2 ]; then ok "#include: 2条指令"; else fail "#include: 期望2条, 实际$lines条"; fi
+        local byte_lines
+        byte_lines=$(grep -c '^[0-9A-F][0-9A-F]$' ${asm_test_prefix}/_pp_inc.hex 2>/dev/null || echo 0)
+        if [ "$byte_lines" -eq 8 ]; then ok "#include: 2条指令 (8字节)"; else fail "#include: 期望8字节, 实际$byte_lines字节"; fi
     fi
 
     # #undef
@@ -302,7 +302,7 @@ if [ ! -x "$AS_BIN" ]; then
     red "错误: $AS_BIN 不存在或不可执行"; exit 1
 fi
 
-test_build_clean
+#test_build_clean 不要取消注释：不然会非常消耗硬盘！！！
 test_command_line
 test_normal_assembly
 test_alu

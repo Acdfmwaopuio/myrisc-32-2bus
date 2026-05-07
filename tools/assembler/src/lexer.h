@@ -18,6 +18,16 @@ typedef enum {
     TOK_COLON,
     TOK_COMMA,
     TOK_AT,
+    // 数据段伪指令
+    TOK_DATA,
+    TOK_RODATA,
+    TOK_TEXT,
+    TOK_BYTE,
+    TOK_WORD,
+    TOK_ASCIZ,
+    TOK_ASCII,
+    TOK_ALIGN,
+    TOK_STRING,  // "..." 字符串字面量
 } TokenType;
 
 // Token 结构
@@ -29,6 +39,7 @@ typedef struct {
     union {
         int64_t imm_val;
         Opcode opcode;  // 存储 opcode 枚举值
+        char *string_val;  // 字符串字面量（strdup 分配，需 free）
     } value;
     size_t line;
     size_t column;

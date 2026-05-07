@@ -56,6 +56,7 @@ static bool symtab_find(SymbolTable *st, const char *name, uint32_t *addr) {
 
 // ========== Parser 状态 ==========
 #define MAX_CODE_WORDS 4096
+#define MAX_CODE_BYTES (65536)
 
 typedef struct {
     Token *tokens;
@@ -64,9 +65,14 @@ typedef struct {
     SymbolTable *symtab;
     uint32_t pc;
     uint32_t org_addr;
-    uint32_t *code;
-    uint32_t *addrs;
-    size_t code_count;
+    
+    // 字节流输出
+    uint8_t *code_bytes;
+    uint32_t *byte_addrs;
+    size_t byte_count;
+    
+    // 段跟踪（预留）
+    enum { SEC_TEXT, SEC_DATA, SEC_RODATA } current_section;
 } Parser;
 
 // ========== Token 流操作 ==========
@@ -166,6 +172,14 @@ static bool parse_operand(Parser *p, Operand *op) {
     }
 }
 
+// ========== 字节发射辅助函数 ==========
+static void emit_byte(Parser *p, uint8_t val) {
+    p->code_bytes[p->byte_count] = val;
+    p->byte_addrs[p->byte_count] = p->pc;
+    p->byte_count++;
+    p->pc++;
+}
+
 // ========== 编码指令 - 使用结构体位域 ==========
 
 // ----- I-type 编码 -----
@@ -197,57 +211,6 @@ static uint32_t encode_sw_type(uint8_t opcode, uint8_t rs1, uint8_t rs2, int16_t
     instr.fields.rs2 = rs2;
     instr.fields.simm_lo12b = (uint16_t)(imm & 0xFFF);
     return instr.u32;
-}
-
-// ===== hex 输出注释函数 =====
-
-static void decode_and_print(FILE *out, uint32_t addr, uint32_t instr, uint8_t opcode) {
-    const char *mnemonic = opcode_to_mnemonic(opcode);
-    
-    if (mnemonic == NULL || strcmp(mnemonic, "unknown") == 0) {
-        fprintf(out, "//%08X unknown 0x%08X\n", (unsigned)addr, (unsigned)instr);
-        return;
-    }
-    
-    InsnFormat fmt = opcode_to_format(opcode);
-    
-    switch (fmt) {
-        case FMT_NONE:
-            fprintf(out, "//%08X %s\n", (unsigned)addr, mnemonic);
-            break;
-            
-        case FMT_R: {
-            instr_r_t dec;
-            dec.u32 = instr;
-            
-            InsnSemantics sem = INSN_SEM(opcode);
-            if (sem == INSN_SEM_SPECIAL) {
-                fprintf(out, "//%08X %s r%d, r%d\n", 
-                       (unsigned)addr, mnemonic, dec.fields.rdr, dec.fields.rs1);
-            } else {
-                fprintf(out, "//%08X %s r%d, r%d, r%d\n", 
-                       (unsigned)addr, mnemonic, dec.fields.rdr, dec.fields.rs1, dec.fields.rs2);
-            }
-            break;
-        }
-        
-        case FMT_I: {
-            instr_i_t dec;
-            dec.u32 = instr;
-            fprintf(out, "//%08X %s r%d, r%d, %d\n", 
-                   (unsigned)addr, mnemonic, dec.fields.rdr, dec.fields.rs1, (int16_t)dec.fields.simm);
-            break;
-        }
-        
-        case FMT_SW: {
-            instr_sw_t dec;
-            dec.u32 = instr;
-            int32_t imm = ((int32_t)dec.fields.simm_hi4b << 12) | dec.fields.simm_lo12b;
-            fprintf(out, "//%08X %s r%d, r%d, %d\n", 
-                   (unsigned)addr, mnemonic, dec.fields.rs1, dec.fields.rs2, imm);
-            break;
-        }
-    }
 }
 
 // ========== 语义处理器函数类型 ==========
@@ -646,9 +609,80 @@ static bool pass1_collect_symbols(Parser *p) {
                             Token *n2 = peek_token(p, 1);
                             if (n2 && n2->type == TOK_COLON) break;
                         }
+                        // 遇到数据伪指令也停止
+                        if (tok->type >= TOK_DATA && tok->type <= TOK_ALIGN) break;
                         advance(p);
                     }
                 }
+                break;
+            }
+            
+            // 数据伪指令：pass1 中正确跟踪 pc
+            case TOK_BYTE: {
+                advance(p);
+                // 一个或多个 8-bit 立即数，逗号分隔
+                do {
+                    Token *t = current_token(p);
+                    if (!t || t->type != TOK_IMM) break;
+                    p->pc++;
+                    advance(p);
+                } while (current_token(p) && current_token(p)->type == TOK_COMMA ? (advance(p), true) : false);
+                break;
+            }
+            case TOK_WORD: {
+                advance(p);
+                Token *t = current_token(p);
+                if (t && t->type == TOK_IMM) {
+                    p->pc += 4;
+                    advance(p);
+                }
+                break;
+            }
+            case TOK_ASCIZ: {
+                advance(p);
+                Token *t = current_token(p);
+                if (t && t->type == TOK_STRING) {
+                    p->pc += (uint32_t)(strlen(t->value.string_val) + 1);  // +1 for NUL
+                    advance(p);
+                }
+                break;
+            }
+            case TOK_ASCII: {
+                advance(p);
+                Token *t = current_token(p);
+                if (t && t->type == TOK_STRING) {
+                    p->pc += (uint32_t)(strlen(t->value.string_val));
+                    advance(p);
+                }
+                break;
+            }
+            case TOK_ALIGN: {
+                advance(p);
+                Token *t = current_token(p);
+                if (t && t->type == TOK_IMM) {
+                    uint32_t align = (uint32_t)t->value.imm_val;
+                    if (align < 1) align = 1;
+                    uint32_t mask = align - 1;
+                    while (p->pc & mask) p->pc++;
+                    advance(p);
+                }
+                break;
+            }
+            case TOK_DATA:
+            case TOK_RODATA:
+            case TOK_TEXT:
+                advance(p);
+                break;
+            
+            case TOK_LABEL: {
+                advance(p);
+                tok = current_token(p);
+                if (!tok || tok->type != TOK_IDENT) {
+                    fprintf(stderr, "错误：.label 后需要名称 (行 %zu)\n", tok ? tok->line : 0);
+                    return false;
+                }
+                symtab_add(p->symtab, tok->lexeme, p->pc);
+                advance(p);
                 break;
             }
             
@@ -665,7 +699,8 @@ static bool pass1_collect_symbols(Parser *p) {
 static bool pass2_generate_code(Parser *p) {
     p->pos = 0;
     p->pc = p->org_addr;
-    p->code_count = 0;
+    p->byte_count = 0;
+    p->current_section = SEC_TEXT;
     
     while (true) {
         Token *tok = current_token(p);
@@ -702,15 +737,102 @@ static bool pass2_generate_code(Parser *p) {
                     advance(p);
                     advance(p);
                 } else {
-                    if (!parse_instruction(p, &p->code[p->code_count])) {
+                    uint32_t instr;
+                    if (!parse_instruction(p, &instr)) {
                         return false;
                     }
-                    p->addrs[p->code_count] = p->pc;
-                    p->pc += 4;
-                    p->code_count++;
+                    emit_byte(p, instr & 0xFF);
+                    emit_byte(p, (instr >> 8) & 0xFF);
+                    emit_byte(p, (instr >> 16) & 0xFF);
+                    emit_byte(p, (instr >> 24) & 0xFF);
                 }
                 break;
             }
+            
+            // 数据伪指令
+            case TOK_BYTE: {
+                advance(p);
+                do {
+                    Token *t = current_token(p);
+                    if (!t || t->type != TOK_IMM) {
+                        fprintf(stderr, "错误：期望立即数 (行 %zu)\n", t ? t->line : 0);
+                        return false;
+                    }
+                    emit_byte(p, (uint8_t)(t->value.imm_val & 0xFF));
+                    advance(p);
+                } while (current_token(p) && current_token(p)->type == TOK_COMMA ? (advance(p), true) : false);
+                break;
+            }
+            
+            case TOK_WORD: {
+                advance(p);
+                Token *t = current_token(p);
+                if (!t || t->type != TOK_IMM) {
+                    fprintf(stderr, "错误：期望立即数 (行 %zu)\n", t ? t->line : 0);
+                    return false;
+                }
+                uint32_t val = (uint32_t)(t->value.imm_val & 0xFFFFFFFF);
+                emit_byte(p, val & 0xFF);
+                emit_byte(p, (val >> 8) & 0xFF);
+                emit_byte(p, (val >> 16) & 0xFF);
+                emit_byte(p, (val >> 24) & 0xFF);
+                advance(p);
+                break;
+            }
+            
+            case TOK_ASCIZ: {
+                advance(p);
+                Token *t = current_token(p);
+                if (!t || t->type != TOK_STRING) {
+                    fprintf(stderr, "错误：期望字符串 (行 %zu)\n", t ? t->line : 0);
+                    return false;
+                }
+                for (char *s = t->value.string_val; *s; s++) {
+                    emit_byte(p, (uint8_t)*s);
+                }
+                emit_byte(p, 0);  // NUL terminator
+                advance(p);
+                break;
+            }
+            
+            case TOK_ASCII: {
+                advance(p);
+                Token *t = current_token(p);
+                if (!t || t->type != TOK_STRING) {
+                    fprintf(stderr, "错误：期望字符串 (行 %zu)\n", t ? t->line : 0);
+                    return false;
+                }
+                for (char *s = t->value.string_val; *s; s++) {
+                    emit_byte(p, (uint8_t)*s);
+                }
+                advance(p);
+                break;
+            }
+            
+            case TOK_ALIGN: {
+                advance(p);
+                Token *t = current_token(p);
+                if (!t || t->type != TOK_IMM) {
+                    fprintf(stderr, "错误：期望对齐值 (行 %zu)\n", t ? t->line : 0);
+                    return false;
+                }
+                uint32_t align = (uint32_t)t->value.imm_val;
+                if (align < 1) align = 1;
+                uint32_t mask = align - 1;
+                while (p->pc & mask) emit_byte(p, 0);
+                advance(p);
+                break;
+            }
+            
+            case TOK_DATA:
+            case TOK_RODATA:
+            case TOK_TEXT:
+                // 段标记（记录段类型，预留）
+                if (tok->type == TOK_DATA) p->current_section = SEC_DATA;
+                else if (tok->type == TOK_RODATA) p->current_section = SEC_RODATA;
+                else p->current_section = SEC_TEXT;
+                advance(p);
+                break;
             
             default:
                 advance(p);
@@ -722,29 +844,22 @@ static bool pass2_generate_code(Parser *p) {
 }
 
 // ========== 输出函数 ==========
-static int output_hex(const char *path, uint32_t *code, uint32_t *addrs, size_t count) {
+static int output_hex(const char *path, uint8_t *bytes, uint32_t *addrs, size_t count) {
     FILE *out = fopen(path, "w");
     if (!out) {
         fprintf(stderr, "错误：无法打开输出文件 '%s'\n", path);
         return -1;
     }
     
-    fprintf(out, "// MyRISC-32 Hex Output\n");
+    fprintf(out, "// MyRISC-32 Hex Output (byte-level)\n");
     fprintf(out, "// Generated for $readmemh()\n");
     fprintf(out, "\n");
     
     for (size_t i = 0; i < count; i++) {
-        uint32_t addr = addrs[i];
-        uint32_t instr = code[i];
-        uint8_t opcode = (uint8_t)(instr & 0xFF);
-        
-        fprintf(out, "@%08X\n", (unsigned)addr);
-        decode_and_print(out, addr, instr, opcode);
-        // 按小端序输出字节
-        fprintf(out, "%02X\n", instr & 0xFF);
-        fprintf(out, "%02X\n", (instr >> 8) & 0xFF);
-        fprintf(out, "%02X\n", (instr >> 16) & 0xFF);
-        fprintf(out, "%02X\n", (instr >> 24) & 0xFF);
+        if (i == 0 || addrs[i] != addrs[i-1] + 1) {
+            fprintf(out, "@%08X\n", (unsigned)addrs[i]);
+        }
+        fprintf(out, "%02X\n", bytes[i]);
     }
     
     fclose(out);
@@ -812,15 +927,22 @@ int parser_file(const char *input_path, const char *output_path, OutputFormat fo
     symtab_init(&symtab);
     parser.symtab = &symtab;
     
-    uint32_t code[MAX_CODE_WORDS];
-    uint32_t addrs[MAX_CODE_WORDS];
-    parser.code = code;
-    parser.addrs = addrs;
+    // 字节流缓冲区
+    uint8_t *code_bytes = malloc(MAX_CODE_BYTES);
+    if (!code_bytes) { fprintf(stderr, "错误：内存分配失败\n"); free(tokens); free(src); return -1; }
+    uint32_t *byte_addrs = malloc(MAX_CODE_BYTES * sizeof(uint32_t));
+    if (!byte_addrs) { fprintf(stderr, "错误：内存分配失败\n"); free(code_bytes); free(tokens); free(src); return -1; }
+    parser.code_bytes = code_bytes;
+    parser.byte_addrs = byte_addrs;
+    parser.byte_count = 0;
+    parser.current_section = SEC_TEXT;
     
     uint32_t initial_org = parser.org_addr;
     
     if (!pass1_collect_symbols(&parser)) {
         fprintf(stderr, "第一趟扫描失败\n");
+        free(code_bytes);
+        free(byte_addrs);
         free(tokens);
         free(src);
         return -1;
@@ -830,6 +952,8 @@ int parser_file(const char *input_path, const char *output_path, OutputFormat fo
     
     if (!pass2_generate_code(&parser)) {
         fprintf(stderr, "第二趟扫描失败\n");
+        free(code_bytes);
+        free(byte_addrs);
         free(tokens);
         free(src);
         return -1;
@@ -837,29 +961,38 @@ int parser_file(const char *input_path, const char *output_path, OutputFormat fo
     
     int result;
     if (format == FORMAT_HEX) {
-        result = output_hex(output_path, code, parser.addrs, parser.code_count);
+        result = output_hex(output_path, code_bytes, parser.byte_addrs, parser.byte_count);
     } else {
         FILE *out = fopen(output_path, "wb");
         if (!out) {
             fprintf(stderr, "错误：无法打开输出文件 '%s'\n", output_path);
+            free(code_bytes);
+            free(byte_addrs);
             free(tokens);
             free(src);
             return -1;
         }
-        fwrite(code, sizeof(uint32_t), parser.code_count, out);
+        fwrite(code_bytes, 1, parser.byte_count, out);
         fclose(out);
         result = 0;
     }
     
-    printf("汇编成功：生成 %zu 条指令 (%zu 字节)\n", 
-           parser.code_count, parser.code_count * 4);
+    printf("汇编成功：生成 %zu 字节\n", parser.byte_count);
     
     printf("\n符号表:\n");
     for (size_t i = 0; i < symtab.count; i++) {
         printf("  %s -> 0x%04X\n", symtab.entries[i].name, symtab.entries[i].address);
     }
     
+    // 释放字符串 token 的内容
+    for (size_t i = 0; i < token_count; i++) {
+        if (tokens[i].type == TOK_STRING && tokens[i].value.string_val) {
+            free(tokens[i].value.string_val);
+        }
+    }
     free(tokens);
+    free(code_bytes);
+    free(byte_addrs);
     free(src);
     return result;
 }
