@@ -54,13 +54,14 @@ module mcode_ctrl_v2 //采用可压缩的索引驱动的微程序控制器
 	      wtype_bus_done  = 2,
 	      wtype_alu_done  = 3,
 	      wtype_stop      = 7;
-   
+
+   wire	      get_instr_opcode = opcode == 0 && step == 3;
    always@(posedge clk)begin
-      if(rst || !nrst)begin
+      if(rst || (!nrst && !get_instr_opcode))begin // 机器重置或者指令结束的重置
 	 opcode = 0;
 	 step = 0;
       end else
-      if(opcode == 0 && step == 3)begin
+      if(get_instr_opcode)begin
 	 opcode = din;
 	 step = 0;
       end
