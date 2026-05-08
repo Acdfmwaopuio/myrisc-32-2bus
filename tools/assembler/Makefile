@@ -71,10 +71,19 @@ test_lexer: $(LEXER_TEST) test/test.asm
 test_instruct: $(INSTRUCT_TEST)
 	./$(INSTRUCT_TEST)
 
+# 静态库（供 TCC inline asm 后端链接）
+LIBASM = $(BUILD_DIR)/libmyrisc32asm.a
+$(LIBASM): assemble_api instruct_def
+	$(AR) rcs $@ $(BUILD_DIR)/assemble_api.o $(BUILD_DIR)/instruct_def.o
+
+# 库用对象文件（独立编译，无 -Dtest_xxx 等额外定义）
+assemble_api: $(BUILD_DIR)/assemble_api.o
+instruct_def: $(BUILD_DIR)/instruct_def.o
+
 # 清理
 clean:
 	rm -rf $(BUILD_DIR) $(BIN_DIR)
 	rm -f test/*.tok.txt test/*.bin test/*.hex
 
 # 伪目标
-.PHONY: all clean test_as test_all test_hex test_lexer test_instruct
+.PHONY: all clean test_as test_all test_hex test_lexer test_instruct assemble_api instruct_def

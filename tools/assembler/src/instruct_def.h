@@ -26,7 +26,7 @@ typedef enum {
     INSN_SEM_JUMP,    // 跳转：jalr
     INSN_SEM_SPECIAL, // 特殊：not
     INSN_SEM_LUI,     // lui：rd imm（2 操作数）
-    INSN_SEM_ZERO,    // 无操作数：nop, iret
+    INSN_SEM_ZERO,    // 无操作数：iret
     INSN_SEM_COUNT,
 } InsnSemantics;
 
@@ -40,7 +40,7 @@ typedef struct {
 
 // ========== Opcode 枚举 ==========
 typedef enum {
-    OPCODE_NOP  = 0x00,     // 0x00-0x0F: 特殊指令 + NOP
+    OPCODE_NOP    = 0x00,  // 伪指令：汇编器识别用，实际编码为 addi r0,r0,0 (0x00000001)
     OPCODE_UNKNOWN = 0xFE,  // 未知指令（用于 lexer 表示未找到）
     OPCODE_ADDI = 0x01,
     OPCODE_SHLI = 0x02,

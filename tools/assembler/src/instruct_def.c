@@ -21,7 +21,7 @@ const InsnSemInfo g_insn_sem[INSN_SEM_COUNT] = {
     
     // 特殊指令
     [INSN_SEM_SPECIAL]= { "special",FMT_R,    2 },  // 特殊：not (R-type 变体，单操作数)
-    [INSN_SEM_ZERO]   = { "zero",   FMT_NONE, 0 },  // 无操作数：nop, iret
+    [INSN_SEM_ZERO]   = { "zero",   FMT_NONE, 0 },  // 无操作数：iret
     
     // LUI：rd, imm（2 操作数，I-type 编码格式）
     [INSN_SEM_LUI]    = { "lui",    FMT_I,    2 },
@@ -32,8 +32,8 @@ const InsnSemInfo g_insn_sem[INSN_SEM_COUNT] = {
 // 语义类型决定指令的功能分类，编码格式决定二进制布局
 // 多个 opcode 可共享同一语义类型（复用解码逻辑）
 const InsnRecord g_insn_records[256] = {
-    // 0x00-0x0F: 特殊指令 + NOP
-    [OPCODE_NOP]  = { "nop",  INSN_SEM_ZERO },
+    // Pseudo-instruction: nop maps to addi r0,r0,0 (0x00000001)
+    [0x00] = { "nop", INSN_SEM_ZERO },
     
     // 0xFE: 未知指令（用于 lexer 表示未找到）
     [OPCODE_UNKNOWN] = { "unknown", INSN_SEM_NONE },
@@ -76,11 +76,13 @@ const InsnRecord g_insn_records[256] = {
     [OPCODE_BGE]  = { "bge",  INSN_SEM_BRANCH },
     [OPCODE_BLE]  = { "ble",  INSN_SEM_BRANCH },
     
-    // 0x31: 加载指令（复用 I-type 格式）
+    // 0x31-0x32: 加载指令（复用 I-type 格式）
     [OPCODE_LW]   = { "lw",   INSN_SEM_LOAD },
+    [OPCODE_LB]   = { "lb",   INSN_SEM_LOAD },
     
-    // 0x41: 存储指令（复用 SW-type 格式）
+    // 0x41-0x42: 存储指令（复用 SW-type 格式）
     [OPCODE_SW]   = { "sw",   INSN_SEM_STORE },
+    [OPCODE_SB]   = { "sb",   INSN_SEM_STORE },
     
     // 0x50: 特殊指令
     [OPCODE_IRET] = { "iret", INSN_SEM_ZERO },

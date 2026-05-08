@@ -1,6 +1,6 @@
 module mcode_ctrl
 (
- input		  clk, rst, we,
+ input		  clk, rst, we, intr_pending,
  input [7:0]	  din, wait_signals,
  input [2:0]	  wait_sig_num,
  output [31:0]	  ctrl_signal,
@@ -8,7 +8,23 @@ module mcode_ctrl
  output reg [3:0] step
 );
    reg [31:0] mcode [((1 << 11) - 1):0];
-   assign ctrl_signal = mcode[{opcode, step}];
+   
+   function [31:0] assign_ctrl_signal;
+      input [7:0] opcode;
+      input [3:0] step;
+      
+      case(opcode)
+	8'h0:
+	   assign_ctrl_signal = intr_pending ? 
+				32'h20000017 : mcode[{opcode, step}];
+		       
+	default:
+	  assign_ctrl_signal = mcode[{opcode, step}];
+      endcase // case (op_st)
+      
+   endfunction // assign_ctrl_signal  
+      
+   assign ctrl_signal = assign_ctrl_signal(opcode, step);
 
    localparam wtype_nowait    = 0,
 	      wtype_bus_ready = 1,

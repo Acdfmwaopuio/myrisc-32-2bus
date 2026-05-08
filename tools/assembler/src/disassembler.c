@@ -23,6 +23,12 @@ static const char *reg_to_abi(int reg_num) {
 
 int disasm_instruction(FILE *out, uint32_t addr, uint32_t instr, const DisasmOptions *opts) {
     uint8_t opcode = (uint8_t)(instr & 0xFF);
+    
+    /* Detect nop pseudo-instruction: addi zero, zero, 0 = 0x00000001 */
+    if (instr == 0x00000001) {
+        return fprintf(out, "    // @%08X\n    nop\n", (unsigned)addr);
+    }
+    
     const char *mnemonic = opcode_to_mnemonic(opcode);
     
     if (!mnemonic || strcmp(mnemonic, "unknown") == 0) {

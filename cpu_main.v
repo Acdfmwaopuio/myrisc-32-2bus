@@ -83,7 +83,8 @@ wire interrupt_pending = //取指令时进行中断检测
 		 .wait_sig_num(mc_wait_signum),
 		 .wait_signals(mc_wait_signals),
 		 .we(~mctl_nrst), //主动或被动(防卡死)设置为新的opcode
-		 .din(mc_din)
+		 .din(mc_din),
+		 .intr_pending(interrupt_pending)
 		 ); 
    //IF stage
    

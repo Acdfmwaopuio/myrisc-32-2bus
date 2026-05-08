@@ -1,11 +1,7 @@
-#define uint8_t unsigned char
-#define pch(ch) *set = ch 
+#define out *(char*)0x10400
 void main()
-{  
-  uint8_t  *set = (uint8_t*)0x10400;
-  pch('h');
-  pch('e');
-  pch('l');
-  pch('l');
-  pch('o');
+{
+  const char* msg = "hello world";
+  char* p = msg;
+  while(*p) out = *p++;
 }

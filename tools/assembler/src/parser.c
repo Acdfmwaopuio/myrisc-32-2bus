@@ -220,9 +220,15 @@ typedef bool (*SemHandler)(Parser *p, uint8_t opcode, uint32_t *instr, size_t li
 // 零操作数指令：nop, iret
 static bool handle_sem_zero(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
     (void)line; (void)p;
-    instr_r_t i = {0};
-    i.fields.opcode = opcode;
-    *instr = i.u32;
+    if (opcode == OPCODE_NOP) {
+        /* nop is a pseudo-instruction: addi r0, r0, 0 = 0x00000001
+         * Raw opcode 0x00000000 would hang the CPU (opcode 0 has no microcode). */
+        *instr = 0x00000001;
+    } else {
+        instr_r_t i = {0};
+        i.fields.opcode = opcode;
+        *instr = i.u32;
+    }
     return true;
 }
 
