@@ -6,10 +6,10 @@ module virt_sram#
    addr_msb = capacity - 1
    )
    (
-     input		   clk, we, rst,
-     input [addr_bits-1:0] addr,
-     input [7:0]  din,
-     output [7:0] dout
+    input		  clk, we, rst,
+    input [addr_bits-1:0] addr,
+    input [7:0]		  din,
+    output [7:0]	  dout
     );
       
    reg [7:0] data [addr_msb:0];
@@ -18,7 +18,7 @@ module virt_sram#
    integer i;   
    always@(posedge clk)
      if(rst)begin 
-       for(i = 0; i < capacity; i=i+1)
+	for(i = 0; i < capacity; i=i+1)
 	 data[addr] = 0;
 	$readmemh("./data/ram_init.hex", data, 0, addr_msb);
      end       
@@ -76,6 +76,7 @@ module hsb_ram# //面向真实访问速度的RAM
      endcase // case (status)
 
    reg [7:0] wdata;
+   
    always@(*)begin
      case(pos)
        0: wdata = req_wdata[7:0];
@@ -105,6 +106,7 @@ module hsb_ram# //面向真实访问速度的RAM
    
    virt_sram mem(
 		 .clk(~clk),
+		 .addr(req_addr[15:0]+pos),
 		 .dout(rdata),
 		 .din(wdata),
 		 .rst(rst),
