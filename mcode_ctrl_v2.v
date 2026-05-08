@@ -79,11 +79,12 @@ module mcode_ctrl_v2 //采用可压缩的索引驱动的微程序控制器
 	       
 	     endcase // case (step)
 	   
-	   default://没有等待信号无效
-	     if(!nrst)begin
+	   default:
+	     //指令结束后主动或者被动（未实现指令）回到取指令
+	     if(!nrst)begin 
 		opcode = 0;
 		step = 0;
-	     end else
+	     end else//没有需要等待的信号
 	       if(wait_signals[wait_sig_num])
 		 step++;
 	   
