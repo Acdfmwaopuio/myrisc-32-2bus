@@ -1,7 +1,7 @@
 .PHONY: build
 srcs = alu.v handshake_bus_ram_64K.v instruction_decoder.v \
 pcptr.v cpu_main.v instr_reg.v regf.v mcode_ctrl_v2.v soc.v \
-$(wildcard devices/**/*.v) intr_ctrl.v north_bridge.v
+$(wildcard devices/**/*.v) intr_ctrl.v north_bridge.v virt_sram.v
 
 asm_src ?= data/test-instr/example.asm
 

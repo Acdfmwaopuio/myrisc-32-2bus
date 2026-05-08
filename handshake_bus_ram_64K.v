@@ -1,31 +1,3 @@
-module virt_sram#
-  (
-    parameter 
-   addr_bits = 16,
-   capacity = 1 << addr_bits,
-   addr_msb = capacity - 1
-   )
-   (
-    input		  clk, we, rst,
-    input [addr_bits-1:0] addr,
-    input [7:0]		  din,
-    output [7:0]	  dout
-    );
-      
-   reg [7:0] data [addr_msb:0];
-   
-   assign dout = data[addr];
-   integer i;   
-   always@(posedge clk)
-     if(rst)begin 
-	for(i = 0; i < capacity; i=i+1)
-	 data[i] = 0;
-	$readmemh("./data/ram_init.hex", data, 0, addr_msb);
-     end       
-     else if(we) data[addr] = din;
-   
-endmodule
-   
 module hsb_ram# //面向真实访问速度的RAM
   (
    //默认64K*8it,32bit接口
