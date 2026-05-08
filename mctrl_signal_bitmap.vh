@@ -1,8 +1,4 @@
-wire [data_digits - 1:0] mctrl_signal    =
-			 // tools/mcode_processor/output/
-			 // 00-0-interrupted-ifetch.hex
-			 interrupt_pending ? 32'h20000017 : 
-			 mc.ctrl_signal;
+wire [data_digits - 1:0] mctrl_signal    = mc.ctrl_signal;
 
 //pc输入选择
 wire [1:0]               pc_din_sel      = mctrl_signal[1:0];
