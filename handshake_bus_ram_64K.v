@@ -56,10 +56,7 @@ module hsb_ram# //面向真实访问速度的RAM
    parameter st_ready = 0, //状态列举
 	     st_d0 = st_ready + 1,
 	     st_done = st_d0 + 4;
-   
-   //memory body
-   reg [data_bits - 1 : 0] data [0 : addr_msb];
-      
+         
    assign req_ready = (status == 0);
    assign req_done = (status == st_done);
    
@@ -97,13 +94,12 @@ module hsb_ram# //面向真实访问速度的RAM
        st_done:  if(!req_valid) req_rdata = 0;
        default:
 	 if(is_acc_data && req_byte_en[pos])
-	   if(req_we)data[req_addr + pos] = wdata;  
-	   else 
+	   if(~req_we)
 	     case(pos)
-	       0:req_rdata[7:0] = data[req_addr + 0];
-	       1:req_rdata[15:8] = data[req_addr + 1];
-	       2:req_rdata[23:16] = data[req_addr + 2];
-	       3:req_rdata[31:24] = data[req_addr + 3];
+	       0:req_rdata[7:0]   = rdata;
+	       1:req_rdata[15:8]  = rdata;
+	       2:req_rdata[23:16] = rdata;
+	       3:req_rdata[31:24] = rdata;
 	     endcase // case (pos)
      endcase // case (status)
    
@@ -111,28 +107,8 @@ module hsb_ram# //面向真实访问速度的RAM
 		 .clk(~clk),
 		 .dout(rdata),
 		 .din(wdata),
-		 .rst(rst)
+		 .rst(rst),
+		 .we(is_acc_data && req_we)
 		 );
-   
-   
-   task reset;
-      integer i;
-      begin
-	 $display("reset ram data ...");
-	 for(i = 0; i <= addr_msb; i = i + 1)data[i] = 0;
-	 status <= 0;
-	 req_rdata <= 0;
-      end
-   endtask
-   
-   always@(posedge clk)
-     if(rst)begin	
-	reset;
-
-	`ifdef test //read hex from file
-	$display("test: ram loading data ...");
-	$readmemh("./data/ram_init.hex", data, 0, addr_msb);	
-	`endif
-     end // if (rst)
    
 endmodule // hsb_cache
