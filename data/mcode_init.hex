@@ -1,5 +1,5 @@
 //format:
-//@hex(opcode*2)(max capi = 512 words)
+//@entry (max capi = 512 words)
 //hex(ctrl word)
 @000
 01001400
