@@ -47,49 +47,35 @@ module mcode_ctrl_v2 //采用可压缩的索引驱动的微程序控制器
 	$readmemh("./data/oem.hex", opcode_entries_map);
 `endif
      end
+
+   
+   localparam wtype_nowait    = 0,
+	      wtype_bus_ready = 1,
+	      wtype_bus_done  = 2,
+	      wtype_alu_done  = 3,
+	      wtype_stop      = 7;
    
    always@(posedge clk)begin
-      //被机器全局重置或者是被触发单独重置
-      if(rst) begin  
+      if(rst || !nrst)begin
 	 opcode = 0;
 	 step = 0;
-      end else begin
-	 case(opcode)
-	   
-	   0:case(step)
-	       8'h0:
-		 if(interrupt_pending)begin
-		    opcode = 0;
-		    step = 0;
-		 end
-		 else 
-		   step++;
-	       
-	       8'h1, 8'h2:
-		 step++;
-	       
-	       8'h3:begin
-		  //加载新的操作码并重置step
-		  opcode = din;
-		  step = 0; 
-	       end
-	       
-	       default:
-		  step = 0;
-	       
-	     endcase // case (step)
-	   
-	   default:
-	     //指令结束后主动或者被动（未实现指令）回到取指令
-	     if(!nrst)begin 
-		opcode = 0;
-		step = 0;
-	     end else//没有需要等待的信号
-	       if(wait_signals[wait_sig_num])
-		 step++;
-	   
-	 endcase // case (opcode)
-      end // else: !if(rst || !nrst)
-   end // always@ (posedge clk)
+      end else
+      if(opcode == 0 && step == 3)begin
+	 opcode = din;
+	 step = 0;
+      end
+      else 
+	begin
+`define assign_wait_signal(sig_num) if(wait_signals[sig_num])step++
+	   case (wait_sig_num)
+	     default        : ;
+	     wtype_stop     : ;
+	     wtype_bus_ready: `assign_wait_signal(wtype_bus_ready);
+	     wtype_bus_done : `assign_wait_signal(wtype_bus_done);
+	     wtype_alu_done : `assign_wait_signal(wtype_alu_done);
+	     wtype_nowait   : step++;
+	   endcase
+	end
+   end
    
 endmodule
