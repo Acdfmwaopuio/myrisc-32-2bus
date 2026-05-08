@@ -19,7 +19,7 @@ module virt_sram#
    always@(posedge clk)
      if(rst)begin 
 	for(i = 0; i < capacity; i=i+1)
-	 data[addr] = 0;
+	 data[i] = 0;
 	$readmemh("./data/ram_init.hex", data, 0, addr_msb);
      end       
      else if(we) data[addr] = din;
@@ -103,10 +103,12 @@ module hsb_ram# //面向真实访问速度的RAM
 	       3:req_rdata[31:24] = rdata;
 	     endcase // case (pos)
      endcase // case (status)
+
+   wire [15:0] maddr = req_addr + pos;
    
-   virt_sram mem(
+   virt_sram sram(
 		 .clk(~clk),
-		 .addr(req_addr[15:0]+pos),
+		 .addr(maddr),
 		 .dout(rdata),
 		 .din(wdata),
 		 .rst(rst),
