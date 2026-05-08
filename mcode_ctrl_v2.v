@@ -20,11 +20,12 @@ module mcode_ctrl_v2 //采用可压缩的索引驱动的微程序控制器
 	 case(opcode)
 	   0:
 	     case(step)
+	       //最大化控制器自由度和可读性
 	       0:if(interrupt_pending) assign_ctrl_signal = 32'h20000017;
-	       else assign_ctrl_signal = 32'h1001400;
-	       1:assign_ctrl_signal = 32'h0207D400;
-	       2:assign_ctrl_signal = 32'h8007D400;
-	       3:assign_ctrl_signal = 32'h09001000;
+	       else assign_ctrl_signal = mcode[__mpc];
+	       
+	       default:
+	       assign_ctrl_signal = mcode[__mpc];
 	     endcase // case (step)
 	   default:
 	     assign_ctrl_signal = mcode[__mpc];
@@ -60,7 +61,7 @@ module mcode_ctrl_v2 //采用可压缩的索引驱动的微程序控制器
       if(rst || (!nrst && !get_instr_opcode))begin // 机器重置或者指令结束的重置
 	 opcode = 0;
 	 step = 0;
-      end else
+      end else //取指令：仅仅重置操作码
       if(get_instr_opcode)begin
 	 opcode = din;
 	 step = 0;
