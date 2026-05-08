@@ -11,7 +11,7 @@ module instr_reg#
    output reg [data_msb_pos:0] instruct_out
    );
 
-   always @(posedge clk) begin
+   always @(negedge clk) begin
       if(rst)instruct_out <= 0;
       else if (we) instruct_out <= din; 
    end

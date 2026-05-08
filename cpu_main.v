@@ -77,13 +77,12 @@ wire interrupt_pending = //取指令时进行中断检测
    //指令执行：1 公操作,取操作码(opcode = 0, step = 0...) 
    // 2 执行：(opcode = <opcode>, step = 0,公操作完成取指的时候重置step) ->
    //3 (opcode = <opcode>, step = <finish>)下一步状态重置为 公操作
-   wire [7:0]	    mc_din = (mc_op_nrst) ? id.opcode : 8'b0;
    mcode_ctrl_v2 mc(.clk(clk),
 		 .rst(rst), //完全重置，包括保存的微码
 		 .wait_sig_num(mc_wait_signum),
 		 .wait_signals(mc_wait_signals),
 		 .nrst(mctl_nrst), //主动或被动(防卡死)设置为新的opcode
-		 .din(mc_din),
+		 .din(id.opcode),
 		 .interrupt_pending(interrupt_pending)
 		 ); 
    //IF stage
