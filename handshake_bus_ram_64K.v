@@ -88,6 +88,8 @@ module hsb_ram# //面向真实访问速度的RAM
      endcase
    end
 
+   wire [7:0] rdata;
+   
    //数据更新逻辑
    always@(negedge clk)
      case(status)
@@ -105,7 +107,12 @@ module hsb_ram# //面向真实访问速度的RAM
 	     endcase // case (pos)
      endcase // case (status)
    
-   virt_sram mem();
+   virt_sram mem(
+		 .clk(~clk),
+		 .dout(rdata),
+		 .din(wdata),
+		 .rst(rst)
+		 );
    
    
    task reset;
