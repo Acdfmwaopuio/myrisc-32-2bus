@@ -59,13 +59,13 @@ module north_bridge #
 		.isr_entry(isr_entry)
 		);
    
-   hsbc_ram mem(.clk(clk),
+   hsb_ram mem(.clk(clk),
 		.rst(rst),
 		.req_wdata(req_wdata),
 		.req_addr(req_addr),
 		.req_valid(req_valid && mem_sel),
 		.req_byte_en(req_byte_en),
-		.req_write(req_we)
+		.req_we(req_we)
 		);
 
    //片上usart控制器
