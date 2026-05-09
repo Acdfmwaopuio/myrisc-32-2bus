@@ -157,7 +157,9 @@ wire interrupt_pending = //取指令时进行中断检测
    wire [data_digits - 1:0] alup2 = alup2_sel ? id.simm32 : rf.rd2;
    
    alu au(.param_in_1(rf.rd1),
-	  .param_in_2(alup2)
+	  .param_in_2(alup2),
+	  .clk(clk),
+	  .rst(rst)	  
 	  );
 
    //MA stage
