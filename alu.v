@@ -27,7 +27,9 @@ module alu
 		      OP_GROL = 8,		      
 		      OP_CMP  = 9,  // 有符号比较： param_in_1 与 param_in_2：
 		      //大于 ：result=1 小于:result=-1(0xffff) 等于:result=0
-		      OP_CMPU = 10; // 无符号比较 
+		      OP_CMPU = 10, // 无符号比较
+		      OP_GSHLA = 11, //统一算术左移
+		      OP_BIT_EXTR = 12; //位提取
    
    wire [31:0]	      p1 = param_in_1,
 		      p2 = param_in_2; 
@@ -42,13 +44,13 @@ module alu
    
    assign GTF = $signed(p1) > $signed(p2);   
    assign LTF = $signed(p1) < $signed(p2);
-   assign GTUF = p1 > p2;   
-   assign LTUF = p1 < p2;
+   wire GTUF  = p1 > p2;   
+   wire LTUF  = p1 < p2;
    
    assign GQF = GTF || PQF;   
    assign LQF = LTF || PQF;
-   assign GQUF = GTUF || PQF;   
-   assign LQUF = LTUF || PQF;
+   wire GQUF  = GTUF || PQF;   
+   wire	LQUF  = LTUF || PQF;
       
    always@(*) 
       case (operate)
@@ -75,7 +77,14 @@ module alu
 	OP_CMPU: get_result = GTUF ? 1 :
 			     LTUF ? 32'hffff_ffff :
 			     0;
-	
+
+	//统一算术左移
+	OP_GSHLA: get_result = shift_sign ? $signed(p1) >>> shift_bits :
+			       p1[31] << 31 | p1[30:0] << shift_bits;
+
+	//位提取
+	OP_BIT_EXTR: get_result = p1[shift_bits] ? 32'h1 : 0;
+			
 	default:             get_result = 32'b0;  // 默认输出0
       endcase // case (operate)
    
