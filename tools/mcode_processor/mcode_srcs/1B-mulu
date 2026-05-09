@@ -1,2 +1,4 @@
-// mulu rd rs1 rs2
-`alup2_sel_rd2` & `alu_op_mulul` & `rf_wd_sel_alu` & rf_we & pc_fw_en & `mc_wait_alu_done`
+// 1B-mulu rd rs1 rs2 时序逻辑，两个逻辑步
+mctl_nrst & `alup2_sel_rd2` & `alu_op_mulul` & `mc_wait_alu_done`;
+//收尾工作
+`alu_op_mulul` & `rf_wd_sel_alu` & rf_we & pc_fw_en;

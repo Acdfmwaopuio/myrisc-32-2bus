@@ -23,90 +23,90 @@
 // muliu (0x6), 2 words
 @06
 009
-// diviu (0x7), 1 word
+// diviu (0x7), 2 words
 @07
 00B
-// remiu (0x8), 1 word
+// remiu (0x8), 2 words
 @08
-00C
+00D
 // add (0x11), 1 word
 @11
-00D
+00F
 // cmp (0x12), 1 word
 @12
-00E
+010
 // and (0x13), 1 word
 @13
-00F
+011
 // or (0x14), 1 word
 @14
-010
+012
 // shl (0x15), 1 word
 @15
-011
+013
 // rol (0x16), 1 word
 @16
-012
+014
 // sub (0x17), 1 word
 @17
-013
+015
 // xor (0x18), 1 word
 @18
-014
+016
 // cmpu (0x1a), 1 word
 @1A
-015
-// mulu (0x1b), 1 word
-@1B
-016
-// divu (0x1c), 1 word
-@1C
 017
-// remu (0x1d), 1 word
-@1D
+// mulu (0x1b), 2 words
+@1B
 018
+// divu (0x1c), 2 words
+@1C
+01A
+// remu (0x1d), 2 words
+@1D
+01C
 // not (0x1f), 1 word
 @1F
-019
+01E
 // jalr (0x20), 1 word
 @20
-01A
+01F
 // beq (0x21), 1 word
 @21
-01B
+020
 // bneq (0x22), 1 word
 @22
-01C
+021
 // bgt (0x23), 1 word
 @23
-01D
+022
 // blt (0x24), 1 word
 @24
-01E
+023
 // bge (0x25), 1 word
 @25
-01F
+024
 // ble (0x26), 1 word
 @26
-020
+025
 // jal (0x2f), 1 word
 @2F
-021
+026
 // lw (0x31), 2 words
 @31
-022
+027
 // lb (0x32), 2 words
 @32
-024
+029
 // sw (0x41), 2 words
 @41
-026
+02B
 // sb (0x42), 2 words
 @42
-028
+02D
 // iret (0x50), 1 word
 @50
-02A
+02F
 // undefined opcode 0x9 → IF
 @09
 000
