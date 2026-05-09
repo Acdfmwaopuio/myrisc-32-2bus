@@ -1,1 +1,2 @@
 // muliu rd rs1 simm16
+`alup2_sel_sximm16` & `alu_op_mulul` & `rf_wd_sel_alu` & rf_we & pc_fw_en & `mc_wait_alu_done`

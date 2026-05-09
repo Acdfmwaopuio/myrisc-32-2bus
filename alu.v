@@ -31,8 +31,8 @@ module alu
 		      OP_CMPU = 10, // 无符号比较
 		      OP_MULL = 12,
 		      OP_MULH = 13,
-		      OP_DIV  = 14,
-		      OP_REM  = 15; //位提取
+		      OP_DIVU = 14,
+		      OP_REMU = 15; //位提取
       
    wire [31:0]	      p1 = param_in_1,
 		      p2 = param_in_2; 
@@ -75,7 +75,7 @@ module alu
    
    assign done = sel_du ? div_unit.done : 
 		 sel_mu ? mtpl_unit.done :
-		 0;
+		 1; //不应该因为组合逻辑操作卡住
    
    always@(*) 
       case (operate)
@@ -108,8 +108,8 @@ module alu
 	OP_MULH: get_result = mtpl_unit.product_high;
 	
 	//除法
-	OP_DIV: get_result = div_unit.quotient;
-	OP_REM: get_result = div_unit.remainder;
+	OP_DIVU: get_result = div_unit.quotient;
+	OP_REMU: get_result = div_unit.remainder;
 				
 	default:             get_result = 32'b0;  // 默认输出0
       endcase // case (operate)

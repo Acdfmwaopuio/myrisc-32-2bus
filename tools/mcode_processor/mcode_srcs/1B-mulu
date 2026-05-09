@@ -1,1 +1,2 @@
 // mulu rd rs1 rs2
+`alup2_sel_rd2` & `alu_op_mulul` & `rf_wd_sel_alu` & rf_we & pc_fw_en & `mc_wait_alu_done`
