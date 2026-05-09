@@ -9,11 +9,13 @@ module virt_sram#
     input		  clk, we, rst, sel,
     input [addr_bits-1:0] addr,
     input [7:0]		  din,
-    output reg [7:0]	  dout
+    output [7:0]	  dout
     );
       
-   reg [7:0] data [addr_msb:0];
-   
+   reg [7:0] data [addr_msb:0],
+	     dout_reg;
+   assign dout = sel ? dout_reg : 0;
+      
    integer i;   
    always@(posedge clk)
      if(rst)begin 
@@ -24,7 +26,7 @@ module virt_sram#
      else
        if(sel)
 	 if(we) data[addr] = din;
-	 else dout = data[addr];
-       else dout = 0;
+	 else dout_reg = data[addr];
+       else dout_reg = 0;
       
 endmodule
