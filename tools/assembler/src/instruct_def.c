@@ -44,7 +44,10 @@ const InsnRecord g_insn_records[256] = {
     [OPCODE_ADDI] = { "addi", INSN_SEM_ALU_I },
     [OPCODE_SHLI] = { "shli", INSN_SEM_ALU_I },
     [OPCODE_ROLI] = { "roli", INSN_SEM_ALU_I },
-    [OPCODE_SUBI] = { "subi", INSN_SEM_ALU_I },
+    [OPCODE_SUBI]  = { "subi",  INSN_SEM_ALU_I },
+    [OPCODE_MULIU] = { "muliu", INSN_SEM_ALU_I },
+    [OPCODE_DIVIU] = { "diviu", INSN_SEM_ALU_I },
+    [OPCODE_REMIU] = { "remiu", INSN_SEM_ALU_I },
     
     // 0x11-0x16: ALU R-type 算术逻辑指令
     [OPCODE_ADD]  = { "add",  INSN_SEM_ALU_R },
@@ -56,6 +59,9 @@ const InsnRecord g_insn_records[256] = {
     [OPCODE_SUB]  = { "sub",  INSN_SEM_ALU_R },
     [OPCODE_XOR]  = { "xor",  INSN_SEM_ALU_R },
     [OPCODE_CMPU]= { "cmpu", INSN_SEM_ALU_R },
+    [OPCODE_MULU]= { "mulu", INSN_SEM_ALU_R },
+    [OPCODE_DIVU]= { "divu", INSN_SEM_ALU_R },
+    [OPCODE_REMU]= { "remu", INSN_SEM_ALU_R },
     
     // 0x1F: 特殊指令（R-type 变体）
     [OPCODE_NOT]  = { "not",  INSN_SEM_SPECIAL },

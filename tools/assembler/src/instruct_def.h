@@ -48,6 +48,11 @@ typedef enum {
     OPCODE_SUBI = 0x04,
     OPCODE_LUI  = 0x05,
     
+    // 乘除立即数 (I-type)
+    OPCODE_MULIU = 0x06,
+    OPCODE_DIVIU = 0x07,
+    OPCODE_REMIU = 0x08,
+    
     OPCODE_ADD  = 0x11,
     OPCODE_CMP  = 0x12,
     OPCODE_AND  = 0x13,
@@ -61,6 +66,11 @@ typedef enum {
     // 新增指令测试
     OPCODE_NOR  = 0x19,    // nor (预留，未实现)
     OPCODE_CMPU = 0x1A,
+    
+    // 乘除寄存器 (R-type)
+    OPCODE_MULU = 0x1B,
+    OPCODE_DIVU = 0x1C,
+    OPCODE_REMU = 0x1D,
     
     OPCODE_NOT  = 0x1F,
     

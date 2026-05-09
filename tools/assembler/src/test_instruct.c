@@ -49,7 +49,7 @@ TEST(test_semantics_enum) {
     ASSERT(INSN_SEM_BRANCH  == 5, "INSN_SEM_BRANCH");
     ASSERT(INSN_SEM_JUMP    == 6, "INSN_SEM_JUMP");
     ASSERT(INSN_SEM_SPECIAL == 7, "INSN_SEM_SPECIAL");
-    ASSERT(INSN_SEM_ZERO    == 8, "INSN_SEM_ZERO");
+    ASSERT(INSN_SEM_ZERO    == 9, "INSN_SEM_ZERO");
 }
 
 TEST(test_format_enum) {
@@ -140,7 +140,7 @@ TEST(test_mnemonic_lookup) {
     ASSERT(mnemonic_to_opcode("addi") == OPCODE_ADDI, "lookup addi");
     ASSERT(mnemonic_to_opcode("jalr") == OPCODE_JALR, "lookup jalr");
     ASSERT(mnemonic_to_opcode("beq") == OPCODE_BEQ, "lookup beq");
-    ASSERT(mnemonic_to_opcode("unknown") == OPCODE_NOP, "lookup unknown");
+    ASSERT(mnemonic_to_opcode("unknown") == OPCODE_UNKNOWN, "lookup unknown");
 }
 
 TEST(test_semantic_macros) {
@@ -180,7 +180,7 @@ TEST(test_all_instructions) {
     for (int i = 0; i < 256; i++) {
         if (INSN_VALID(i)) count++;
     }
-    ASSERT(count == 19, "all 19 instructions registered");
+    ASSERT(count == 37, "all 37 instructions registered");
 }
 
 // ========== 主函数 ==========
