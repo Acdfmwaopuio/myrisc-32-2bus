@@ -3,13 +3,14 @@ module alu
     input [3:0]	  operate,    // 操作码
     input [31:0]  param_in_1, // 第一个操作数
     input [31:0]  param_in_2, // 第二个操作数
-    output [31:0] result, // 输出结果
-    output RZF,	//result 0 flag
-    output PQF,	//parameters equal flag
-    output GTF,	//p1 > p2
-    output LTF,	//p1 < p2
-    output GQF,	//p1 >= p2
-    output LQF //p1 <= p2
+    output [31:0] result,     // 输出结果
+    output	  RZF,	      //result 0 flag
+    output	  PQF,	      //parameters equal flag
+    output	  GTF,	      //p1 > p2
+    output	  LTF,	      //p1 < p2
+    output	  GQF,	      //p1 >= p2
+    output	  LQF,	      //p1 <= p2
+    output	  done //for div/mul/rem operate	  
    );   
    
    // 操作码定义
@@ -29,8 +30,14 @@ module alu
 		      //大于 ：result=1 小于:result=-1(0xffff) 等于:result=0
 		      OP_CMPU = 10, // 无符号比较
 		      OP_GSHLA = 11, //统一算术左移
-		      OP_BIT_EXTR = 12; //位提取
-   
+		      OP_BIT_EXTR = 12,
+		      OP_MUL = 13,
+		      OP_DIV = 14,
+		      OP_REM = 15; //位提取
+
+   wire		      req_mul = operate == OP_MUL;
+   wire		      req_div = operate == OP_DIV || operate == OP_REM;
+      
    wire [31:0]	      p1 = param_in_1,
 		      p2 = param_in_2; 
 
@@ -51,7 +58,17 @@ module alu
    assign LQF = LTF || PQF;
    wire GQUF  = GTUF || PQF;   
    wire	LQUF  = LTUF || PQF;
-      
+
+   wire sel_du = operate == OP_DIV || operate == OP_REM;
+   
+   divider_32 div_unit(.clk(clk),
+		       .rst(rst),
+		       .divident_in(p1),
+		       .divisor_in(p2),
+		       .start(sel_du)
+		       );
+   assign done = sel_du ? div_unit.done : 0;
+   
    always@(*) 
       case (operate)
         OP_ADD:             get_result = p1 + p2;
@@ -84,7 +101,14 @@ module alu
 
 	//位提取
 	OP_BIT_EXTR: get_result = p1[shift_bits] ? 32'h1 : 0;
-			
+
+	//乘法
+	//OP_MUL: get_result = div_unit.quotient;
+	
+	//除法
+	OP_DIV: get_result = div_unit.quotient;
+	OP_REM: get_result = div_unit.remainder;
+				
 	default:             get_result = 32'b0;  // 默认输出0
       endcase // case (operate)
    

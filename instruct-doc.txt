@@ -58,6 +58,9 @@ rd = rs1 - rs2
 18 //无符号比较，赋值方法和cmp相同 完成
 cmpu rd rs1 rs2 pad12
 
+//乘法
+//除法
+
 ===short-r-type:
 
 1f

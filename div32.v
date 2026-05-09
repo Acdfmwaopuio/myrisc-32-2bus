@@ -1,0 +1,113 @@
+module divider_32 
+(
+ input wire	   clk,
+		   rst,
+		   start, // 启动除法 (单周期脉冲)
+ input wire [31:0] divident_in,	// 被除数
+		   divisor_in, // 除数
+ output reg [31:0] quotient,	// 商
+		   remainder, // 余数
+ output reg	   done,	// 完成标志 (单周期脉冲)
+ output		   div_by_zero	// 除零错误
+);
+   assign div_by_zero = !divisor_in;
+   reg [5:0 ] status;
+   reg [32:0] divisor, divident;
+   reg [63:0] rem_quot_temp;
+   parameter stat_ready = 0,
+	     stat_start = stat_ready + 1,
+	     stat_d0    = stat_start + 1,
+	     stat_fin   = stat_d0 + 32,
+	     stat_done = stat_fin + 1;
+   wire	     is_compute = status >= stat_d0 && status < stat_fin;
+   
+   task reset;
+      begin
+	 status = 0;
+	 done = 0;
+      end
+   endtask
+   
+   //下一个状态
+   always@(posedge clk)
+     if(rst)reset;
+     else
+       case(status)
+	 stat_ready:begin
+	    done = 0;
+	    if(!div_by_zero && start) 
+	      status = stat_start;
+	 end
+	 stat_start: status = stat_d0;
+	 stat_fin: begin
+	    done = 1;
+	    status++;
+	 end
+	 stat_done: if(!start) status = stat_ready;
+	 
+	 default:
+	   if(is_compute) status++;
+	   else reset;
+       endcase // case (status)
+
+   task reset_data;
+      begin
+	 rem_quot_temp = 0;
+	 divisor = 0;
+	 divident = 0;
+	 quotient = 0;
+	 remainder = 0;
+      end
+   endtask // reset_data
+
+   wire [31:0] test_rem = rem_quot_temp[62:31];
+   wire [30:0] test_quo = rem_quot_temp[30: 0];
+
+   //流水线寄存器，防止时序竞争
+   reg [63:0]  pipline_temp1,
+	       pipline_temp2;
+
+   always@(posedge clk)begin
+      if(is_compute || status <= stat_done)begin
+	 pipline_temp1 = {(test_rem - divisor), test_quo, 1'b1};
+	 pipline_temp2 = {test_rem, test_quo, 1'b0};
+      end else begin
+	 pipline_temp1 = 0;
+	 pipline_temp2 = 0;
+      end 
+   end
+   
+   //数据更新逻辑
+   always@(negedge clk)
+     if(rst) reset_data;
+     else
+       case(status)
+	 stat_ready:
+	   if(start)reset_data;
+	 stat_start:	   
+	   begin
+	      rem_quot_temp = {32'h0, divident_in};
+	      divisor  = divisor_in;
+	      divident = divident_in;
+	   end
+	 stat_fin:
+	   begin
+	      remainder = rem_quot_temp[63:32];
+	      quotient  = rem_quot_temp[31: 0];
+	   end
+	 default:
+	   if(is_compute)begin //判断工作区域
+	      /*
+               恢复余数除法:
+               1 左移: 余数部分左移1位, quotient[31] 移入余数低位
+               2 余数高32位减去除数
+               3 若结果为负 -> 恢复 (加回除数), 商位为0
+	      */
+	      if(test_rem >= divisor) 
+		rem_quot_temp = pipline_temp1;
+	      else rem_quot_temp = pipline_temp2;
+	   end
+	   else reset_data;
+       endcase // case (status)
+   
+endmodule
