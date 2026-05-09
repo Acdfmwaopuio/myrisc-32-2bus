@@ -9,12 +9,11 @@ module virt_sram#
     input		  clk, we, rst,
     input [addr_bits-1:0] addr,
     input [7:0]		  din,
-    output [7:0]	  dout
+    output reg [7:0]	  dout
     );
       
    reg [7:0] data [addr_msb:0];
    
-   assign dout = data[addr];
    integer i;   
    always@(posedge clk)
      if(rst)begin 
@@ -22,6 +21,8 @@ module virt_sram#
 	 data[i] = 0;
 	$readmemh("./data/ram_init.hex", data, 0, addr_msb);
      end       
-     else if(we) data[addr] = din;
+     else 
+       if(we) data[addr] = din;
+       else dout = data[addr];
    
 endmodule
