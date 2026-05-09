@@ -1,16 +1,16 @@
 module alu 
   (
-    input [3:0]	  operate,    // 操作码
-    input [31:0]  param_in_1, // 第一个操作数
-    input [31:0]  param_in_2, // 第二个操作数
-    output [31:0] result,     // 输出结果
-    output	  RZF,	      //result 0 flag
-    output	  PQF,	      //parameters equal flag
-    output	  GTF,	      //p1 > p2
-    output	  LTF,	      //p1 < p2
-    output	  GQF,	      //p1 >= p2
-    output	  LQF,	      //p1 <= p2
-    output	  done //for div/mul/rem operate	  
+   inout	 clk, rst,
+   input [3:0]	 operate,    // 操作码
+   input [31:0]	 param_in_1, // 第一个操作数
+   input [31:0]	 param_in_2, // 第二个操作数
+   output [31:0] result,     // 输出结果
+   output	 RZF,	     //result 0 flag
+		 PQF, //parameters equal flag
+		 GTF, //p1 > p2
+		 LTF, //p1 < p2
+		 GQF, //p1 >= p2
+		 done //for div/mul/rem operate	  
    );   
    
    // 操作码定义
