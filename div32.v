@@ -7,7 +7,7 @@ module divider_32
 		   divisor_in, // 除数
  output reg [31:0] quotient,	// 商
 		   remainder, // 余数
- output reg	   done,	// 完成标志 (单周期脉冲)
+ output 	   done,	// 完成标志 (单周期脉冲)
  output		   div_by_zero	// 除零错误
 );
    assign div_by_zero = !divisor_in;
@@ -19,12 +19,14 @@ module divider_32
 	     stat_d0    = stat_start + 1,
 	     stat_fin   = stat_d0 + 32,
 	     stat_done = stat_fin + 1;
+   
    wire	     is_compute = status >= stat_d0 && status < stat_fin;
+   
+   assign done = status == stat_done;
    
    task reset;
       begin
 	 status = 0;
-	 done = 0;
       end
    endtask
    
@@ -33,16 +35,12 @@ module divider_32
      if(rst)reset;
      else
        case(status)
-	 stat_ready:begin
-	    done = 0;
-	    if(!div_by_zero && start) 
+	 stat_ready: if(!div_by_zero && start) 
 	      status = stat_start;
-	 end
+	 
 	 stat_start: status = stat_d0;
-	 stat_fin: begin
-	    done = 1;
-	    status++;
-	 end
+	 stat_fin: status++;
+	 
 	 stat_done: if(!start) status = stat_ready;
 	 
 	 default:

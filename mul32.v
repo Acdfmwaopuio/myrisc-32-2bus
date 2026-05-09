@@ -7,8 +7,9 @@ module multiplier_32
 		   multiplier_in,	// 乘数
  output reg [31:0] product_low,	// 积低 32 位
 		   product_high, // 积高 32 位
- output reg	   done		// 完成标志 (单周期脉冲)
+ output 	   done		// 完成标志 (单周期脉冲)
 );
+   
    reg [5:0 ] status;
    reg [31:0] multiplicand;
    reg [63:0] product;
@@ -19,10 +20,11 @@ module multiplier_32
 	     stat_done = stat_fin + 1;
    wire	     is_compute = status >= stat_d0 && status < stat_fin;
    
+   assign done = status == stat_done;
+   
    task reset;
       begin
 	 status = 0;
-	 done = 0;
       end
    endtask
    
@@ -31,16 +33,12 @@ module multiplier_32
      if(rst)reset;
      else
        case(status)
-	 stat_ready:begin
-	    done = 0;
-	    if(start) 
-	      status = stat_start;
-	 end
+	 stat_ready: if(start) 
+	   status = stat_start;
+	 
 	 stat_start: status = stat_d0;
-	 stat_fin: begin
-	    done = 1;
-	    status++;
-	 end
+	 stat_fin: status++;
+	 
 	 stat_done: if(!start) status = stat_ready;
 	 
 	 default:
