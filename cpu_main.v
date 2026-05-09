@@ -68,7 +68,7 @@ wire interrupt_pending = //取指令时进行中断检测
    wire [7:0]	    mc_wait_signals = {          
 						 1'b0,      //wtype_stop 主动卡死
 						 3'b0,      //rsv
-						 1'b0,      //alu done rsv
+						 au.done,   //alu done
 						 req_done,  //总线设备工作完成
 						 req_ready, //总线设备就绪
 						 1'b1       //wtype_nowait  

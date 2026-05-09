@@ -20,6 +20,15 @@ rd = sext_imm16[5] ?
 subi rd rs1 sext_imm16 //完成
 rd = rs1 - sext_imm16
 
+05 //乘法结果低位
+muliu rd rs1 rs2
+
+06 //无符号除法
+diviu rd rs1 rs2
+
+07 //无符号求余
+remiu rd rs1 rs2
+
 ===r-type:
 
 11
@@ -58,8 +67,14 @@ rd = rs1 - rs2
 18 //无符号比较，赋值方法和cmp相同 完成
 cmpu rd rs1 rs2 pad12
 
-//乘法
-//除法
+19 //乘法结果低位
+mulu rd rs1 rs2
+
+1a //无符号除法
+divu rd rs1 rs2
+
+1b //无符号求余
+remu rd rs1 rs2
 
 ===short-r-type:
 
