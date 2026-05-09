@@ -66,7 +66,7 @@ module divider_32
 	       pipline_temp2;
 
    always@(posedge clk)begin
-      if(is_compute || status <= stat_done)begin
+      if(is_compute || status < stat_done)begin
 	 pipline_temp1 = {(test_rem - divisor), test_quo, 1'b1};
 	 pipline_temp2 = {test_rem, test_quo, 1'b0};
       end else begin
@@ -93,6 +93,8 @@ module divider_32
 	      remainder = rem_quot_temp[63:32];
 	      quotient  = rem_quot_temp[31: 0];
 	   end
+	 stat_done: 
+	   if(!start) reset_data;
 	 default:
 	   if(is_compute)begin //判断工作区域
 	      /*

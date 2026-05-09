@@ -20,93 +20,93 @@
 // lui (0x5), 1 word
 @05
 008
-// muliu (0x6), 1 word
+// muliu (0x6), 2 words
 @06
 009
 // diviu (0x7), 1 word
 @07
-00A
+00B
 // remiu (0x8), 1 word
 @08
-00B
+00C
 // add (0x11), 1 word
 @11
-00C
+00D
 // cmp (0x12), 1 word
 @12
-00D
+00E
 // and (0x13), 1 word
 @13
-00E
+00F
 // or (0x14), 1 word
 @14
-00F
+010
 // shl (0x15), 1 word
 @15
-010
+011
 // rol (0x16), 1 word
 @16
-011
+012
 // sub (0x17), 1 word
 @17
-012
+013
 // xor (0x18), 1 word
 @18
-013
+014
 // cmpu (0x1a), 1 word
 @1A
-014
+015
 // mulu (0x1b), 1 word
 @1B
-015
+016
 // divu (0x1c), 1 word
 @1C
-016
+017
 // remu (0x1d), 1 word
 @1D
-017
+018
 // not (0x1f), 1 word
 @1F
-018
+019
 // jalr (0x20), 1 word
 @20
-019
+01A
 // beq (0x21), 1 word
 @21
-01A
+01B
 // bneq (0x22), 1 word
 @22
-01B
+01C
 // bgt (0x23), 1 word
 @23
-01C
+01D
 // blt (0x24), 1 word
 @24
-01D
+01E
 // bge (0x25), 1 word
 @25
-01E
+01F
 // ble (0x26), 1 word
 @26
-01F
+020
 // jal (0x2f), 1 word
 @2F
-020
+021
 // lw (0x31), 2 words
 @31
-021
+022
 // lb (0x32), 2 words
 @32
-023
+024
 // sw (0x41), 2 words
 @41
-025
+026
 // sb (0x42), 2 words
 @42
-027
+028
 // iret (0x50), 1 word
 @50
-029
+02A
 // undefined opcode 0x9 → IF
 @09
 000

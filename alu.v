@@ -55,7 +55,7 @@ module alu
    wire GQUF  = GTUF || PQF;   
    wire	LQUF  = LTUF || PQF;
 
-   wire sel_du = operate == OP_DIV || operate == OP_REM;
+   wire sel_du = operate == OP_DIVU || operate == OP_REMU;
    
    divider_32 div_unit(.clk(clk),
 		       .rst(rst),

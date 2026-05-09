@@ -86,6 +86,9 @@ module multiplier_32
 	      product_low  = product[31: 0];
 	      product_high = product[63:32];
 	   end
+	 stat_done: 
+	   if(!start) reset_data;
+	 
 	 default:
 	   if(is_compute)begin
 	      /*
