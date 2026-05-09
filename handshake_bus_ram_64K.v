@@ -105,7 +105,8 @@ module hsb_ram# //面向真实访问速度的RAM
 		  .dout(rdata),
 		  .din(wdata),
 		  .rst(rst),
-		  .we(is_acc_data && req_we)
+		  .we(is_acc_data && req_we),
+		  .sel(req_valid)
 		  );
    
 endmodule // hsb_cache

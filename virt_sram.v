@@ -6,7 +6,7 @@ module virt_sram#
    addr_msb = capacity - 1
    )
    (
-    input		  clk, we, rst,
+    input		  clk, we, rst, sel,
     input [addr_bits-1:0] addr,
     input [7:0]		  din,
     output reg [7:0]	  dout
@@ -21,8 +21,10 @@ module virt_sram#
 	 data[i] = 0;
 	$readmemh("./data/ram_init.hex", data, 0, addr_msb);
      end       
-     else 
-       if(we) data[addr] = din;
-       else dout = data[addr];
-   
+     else
+       if(sel)
+	 if(we) data[addr] = din;
+	 else dout = data[addr];
+       else dout = 0;
+      
 endmodule
