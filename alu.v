@@ -29,14 +29,10 @@ module alu
 		      OP_CMP  = 9,  // 有符号比较： param_in_1 与 param_in_2：
 		      //大于 ：result=1 小于:result=-1(0xffff) 等于:result=0
 		      OP_CMPU = 10, // 无符号比较
-		      OP_GSHLA = 11, //统一算术左移
-		      OP_BIT_EXTR = 12,
-		      OP_MUL = 13,
-		      OP_DIV = 14,
-		      OP_REM = 15; //位提取
-
-   wire		      req_mul = operate == OP_MUL;
-   wire		      req_div = operate == OP_DIV || operate == OP_REM;
+		      OP_MULL = 12,
+		      OP_MULH = 13,
+		      OP_DIV  = 14,
+		      OP_REM  = 15; //位提取
       
    wire [31:0]	      p1 = param_in_1,
 		      p2 = param_in_2; 
@@ -67,7 +63,19 @@ module alu
 		       .divisor_in(p2),
 		       .start(sel_du)
 		       );
-   assign done = sel_du ? div_unit.done : 0;
+
+   wire sel_mu = operate == OP_MULL || operate == OP_MULH ;
+   
+   multiplier_32 mtpl_unit(.clk(clk),
+			   .rst(rst),
+			   .multiplicand_in(p1),
+			   .multiplier_in(p2),
+			   .start(sel_mu)
+			   );
+   
+   assign done = sel_du ? div_unit.done : 
+		 sel_mu ? mtpl_unit.done :
+		 0;
    
    always@(*) 
       case (operate)
@@ -95,15 +103,9 @@ module alu
 			     LTUF ? 32'hffff_ffff :
 			     0;
 
-	//统一算术左移
-	OP_GSHLA: get_result = shift_sign ? $signed(p1) >>> shift_bits :
-			       p1[31] << 31 | p1[30:0] << shift_bits;
-
-	//位提取
-	OP_BIT_EXTR: get_result = p1[shift_bits] ? 32'h1 : 0;
-
 	//乘法
-	//OP_MUL: get_result = div_unit.quotient;
+	OP_MULL: get_result = mtpl_unit.product_low;
+	OP_MULH: get_result = mtpl_unit.product_high;
 	
 	//除法
 	OP_DIV: get_result = div_unit.quotient;

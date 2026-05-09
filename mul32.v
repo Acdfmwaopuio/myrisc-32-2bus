@@ -1,19 +1,17 @@
-module divider_32 
+module multiplier_32 
 (
  input wire	   clk,
 		   rst,
-		   start, // 启动除法 (单周期脉冲)
- input wire [31:0] divident_in,	// 被除数
-		   divisor_in, // 除数
- output reg [31:0] quotient,	// 商
-		   remainder, // 余数
- output reg	   done,	// 完成标志 (单周期脉冲)
- output		   div_by_zero	// 除零错误
+		   start, // 启动乘法 (单周期脉冲)
+ input wire [31:0] multiplicand_in, // 被乘数
+		   multiplier_in,	// 乘数
+ output reg [31:0] product_low,	// 积低 32 位
+		   product_high, // 积高 32 位
+ output reg	   done		// 完成标志 (单周期脉冲)
 );
-   assign div_by_zero = !divisor_in;
    reg [5:0 ] status;
-   reg [32:0] divisor, divident;
-   reg [63:0] rem_quot_temp;
+   reg [31:0] multiplicand;
+   reg [63:0] product;
    parameter stat_ready = 0,
 	     stat_start = stat_ready + 1,
 	     stat_d0    = stat_start + 1,
@@ -35,7 +33,7 @@ module divider_32
        case(status)
 	 stat_ready:begin
 	    done = 0;
-	    if(!div_by_zero && start) 
+	    if(start) 
 	      status = stat_start;
 	 end
 	 stat_start: status = stat_d0;
@@ -52,32 +50,28 @@ module divider_32
 
    task reset_data;
       begin
-	 rem_quot_temp = 0;
-	 divisor = 0;
-	 divident = 0;
-	 quotient = 0;
-	 remainder = 0;
+	 multiplicand = 0;
+	 product = 0;
+	 product_low = 0;
+	 product_high = 0;
       end
    endtask // reset_data
 
-   wire [31:0] test_rem = rem_quot_temp[62:31];
-   wire [30:0] test_quo = rem_quot_temp[30: 0];
+   wire [31:0] prod_hi = product[63:32];
+   wire [31:0] prod_lo = product[31: 0];
 
-   //流水线寄存器，防止时序竞争
-   reg [63:0]  pipline_temp1,
-	       pipline_temp2;
+   //流水线寄存器：本次迭代的加法结果
+   reg [63:0]  pipline_add;
 
    always@(posedge clk)begin
-      if(is_compute || status <= stat_done)begin
-	 pipline_temp1 = {(test_rem - divisor), test_quo, 1'b1};
-	 pipline_temp2 = {test_rem, test_quo, 1'b0};
+      if(is_compute)begin
+	 // 当乘数最低位为 1 时，把被乘数加到高 32 位
+	 pipline_add = {prod_hi + multiplicand, prod_lo};
       end else begin
-	 pipline_temp1 = 0;
-	 pipline_temp2 = 0;
+	 pipline_add = 0;
       end 
    end
    
-   //数据更新逻辑
    always@(negedge clk)
      if(rst) reset_data;
      else
@@ -86,26 +80,27 @@ module divider_32
 	   if(start)reset_data;
 	 stat_start:	   
 	   begin
-	      rem_quot_temp = {32'h0, divident_in};
-	      divisor  = divisor_in;
-	      divident = divident_in;
+	      multiplicand = multiplicand_in;
+	      product = {32'h0, multiplier_in};
 	   end
 	 stat_fin:
 	   begin
-	      remainder = rem_quot_temp[63:32];
-	      quotient  = rem_quot_temp[31: 0];
+	      product_low  = product[31: 0];
+	      product_high = product[63:32];
 	   end
 	 default:
-	   if(is_compute)begin //判断工作区域
+	   if(is_compute)begin
 	      /*
-               恢复余数除法:
-               1 左移: 余数部分左移1位, quotient[31] 移入余数低位
-               2 余数高32位减去除数
-               3 若结果为负 -> 恢复 (加回除数), 商位为0
+		移位加法乘法:
+		1 看乘数最低位 product[0]
+		2 如果为 1: 将被乘数加到高 32 位，再右移 1 位
+		3 如果为 0: 直接右移 1 位
+		4 重复 32 次
 	      */
-	      if(test_rem >= divisor) 
-		rem_quot_temp = pipline_temp1;
-	      else rem_quot_temp = pipline_temp2;
+	      if(product[0]) // LSB=1，加被乘数
+		product <= pipline_add >> 1;
+	      else        // LSB=0，直接右移
+		product <= product >> 1;
 	   end
 	   else reset_data;
        endcase // case (status)
