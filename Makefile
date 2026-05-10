@@ -12,8 +12,10 @@ append_flags=""
 flags = -s cputb -D test $(append_flags) -o $(cputb) #\
 	 #-D usart1_tty_rx
 
+base_tb ?= tbs/cputb.v
+
 build:
-	iverilog $(srcs) tbs/cputb.v $(flags)
+	iverilog $(srcs) $(base_tb) $(flags)
 run:
 	$(cputb)
 test_intr:
