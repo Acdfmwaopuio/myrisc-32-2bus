@@ -19,16 +19,16 @@ module cputb();
      $write("%c", soc.nb.uc1.urx.data_buffer);
   
    initial begin
-      $dumpfile("/tmp/wave.vcd");
-      $dumpvars(0);
+      //$dumpfile("/tmp/wave.vcd");
+      //$dumpvars(0);
       
       rst = 1;
       #10;
       rst = 0;
       
       $write("rx recive: \n");
-      #34990;
-      $finish();
+      //#34990;
+      //$finish();
    end
 
 endmodule
