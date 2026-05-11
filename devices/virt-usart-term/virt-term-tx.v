@@ -41,7 +41,7 @@ module virt_term_tx
 
    wire is_ready = status == st_ready;
    
-   localparam fifo_file = "devices/virt-usart-term/in";
+   localparam fifo_file = "-";
    integer    fd = 0, rd_res = 0, rd_cnt = 0;
 
    //数据逻辑
@@ -73,7 +73,7 @@ module virt_term_tx
 	endcase // case (status)
    end
 
-   initial begin
+   always@(posedge rst) begin
       $display("等待虚拟终端发送...");
       fd = $fopen(fifo_file, "r");
       if (!fd) begin
