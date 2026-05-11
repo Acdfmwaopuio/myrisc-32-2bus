@@ -12,12 +12,15 @@ module mcode_ctrl_v2 //采用可压缩的索引驱动的微程序控制器
 
    reg [11:0]  opcode_entries_map [0 : (1<<8)-1];
 
-   //插入一个流水线寄存器避免两次查表
+   //插入一个流水线寄存器避免两次查表(实验性)
+   /*
    reg [11:0]  entry;
    always@(negedge clk)
      if(rst || !nrst) entry = 0;
      else if (opcode != 0 && step == 0)
        entry = opcode_entries_map[opcode];
+   */
+   wire [11:0] entry = opcode_entries_map[opcode];
    
    wire [11:0] mpc = entry + step; //micro pc
 
