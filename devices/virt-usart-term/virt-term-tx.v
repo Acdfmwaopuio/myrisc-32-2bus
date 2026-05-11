@@ -62,7 +62,7 @@ module virt_term_tx
 	       end 
 	       -1:begin // 可能是读到文件末尾，但是不应该因此结束仿真
 	       end
-	       default: #5;
+	       default:;
 	     endcase // case (rd_res)
 	  end // case: st_ready
 
