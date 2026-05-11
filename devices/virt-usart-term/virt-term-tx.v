@@ -41,7 +41,7 @@ module virt_term_tx
 
    wire is_ready = status == st_ready;
    
-   localparam fifo_file = "-";
+   localparam fifo_file = "devices/virt-usart-term/in";
    integer    fd = 0, rd_res = 0, rd_cnt = 0;
 
    //数据逻辑

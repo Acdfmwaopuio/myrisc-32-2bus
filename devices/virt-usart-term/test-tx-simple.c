@@ -8,12 +8,28 @@ void print(char* str)
     usart1_data = *p++;
 }
 
+int scan(char* buffer)
+{
+  int len = 0;
+  char* p = buffer;
+  while(1)
+    {
+      char ch = usart1_data;
+      if(ch)
+	{
+	  *p++ = ch;
+	  len++;
+	}
+      else return len;
+    }
+}
+
 void main()
 {
   usart1_cfg = 0;
   const char* msg = "hello world\n";
   while(1)
     {
-      print(msg);
+      usart1_data = usart1_data;
     }
 }

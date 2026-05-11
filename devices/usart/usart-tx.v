@@ -63,8 +63,5 @@ module usart_tx
 	  default:;
 	endcase 
    end // always@ (posedge clk)
-   
-`ifdef usart1_tty_rx //接收usart1的输出
-   always@(posedge req_done)$write("%c", data_buffer);
-`endif
+  
 endmodule

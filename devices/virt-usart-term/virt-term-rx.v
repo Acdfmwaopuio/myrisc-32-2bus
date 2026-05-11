@@ -23,10 +23,13 @@ module virt_term_rx
    end
 
    wire [2:0] pos = status - st_d0;
-   always@(posedge clk)
-     if(is_rxd)data_buffer[pos] = rx;
-
    wire is_done = status == st_done;
+   always@(posedge clk)begin
+      if(is_rxd)data_buffer[pos] = rx;
+      //自动清除变为无用的数据
+      if(is_done)data_buffer = 0;
+   end
+
    
    localparam fifo_file = "devices/virt-usart-term/out";
    integer    fd, wr_res, wr_cnt = 0;
