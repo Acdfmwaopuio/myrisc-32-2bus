@@ -11,7 +11,7 @@ module cputb();
 		   .rst(rst),
 		   .exti(5'b0)
 		   );
-
+   
    //虚拟终端实例化(作为从机)
    virt_term vt(.clk(soc.usart1_clkout),
 		.rst(rst),
