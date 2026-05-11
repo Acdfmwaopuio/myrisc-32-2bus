@@ -8,7 +8,7 @@ module virt_term_rx
    wire	      is_rxd = status > st_ready && status < st_done;
    
    reg [7:0]  data_buffer;
-   always@(posedge clk)begin
+   always@(negedge clk)begin
       if(rst)begin
 	 data_buffer = 0;
 	 status = 0;
@@ -23,7 +23,7 @@ module virt_term_rx
    end
 
    wire [2:0] pos = status - st_d0;
-   always@(negedge clk)
+   always@(posedge clk)
      if(is_rxd)data_buffer[pos] = rx;
 
    wire is_done = status == st_done;

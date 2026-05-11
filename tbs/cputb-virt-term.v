@@ -23,16 +23,16 @@ module cputb();
   
    initial begin
       //for debug
-      //$dumpfile("/tmp/wave.vcd");
-      //$dumpvars(0);
+      $dumpfile("/tmp/wave.vcd");
+      $dumpvars(0);
       
       rst = 1;
       #10;
       rst = 0;
       
       $write("usart communicate start! \n");
-      //#34990;
-      //$finish();
+      #34990;
+      $finish();
    end
 
 endmodule

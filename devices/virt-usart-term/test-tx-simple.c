@@ -14,7 +14,6 @@ void main()
   const char* msg = "hello world\n";
   while(1)
     {
-      //print(msg);
-      usart1_data = 'h';
+      print(msg);
     }
 }
