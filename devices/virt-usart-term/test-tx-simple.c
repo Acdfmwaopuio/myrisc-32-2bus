@@ -7,7 +7,7 @@ void print(char* str)
   while(*p)
     usart1_data = *p++;
 }
-
+/*
 int scan(char* buffer)
 {
   int len = 0;
@@ -23,13 +23,13 @@ int scan(char* buffer)
       else return len;
     }
 }
-
+*/
 void main()
 {
   usart1_cfg = 0;
   const char* msg = "hello world\n";
   while(1)
     {
-      usart1_data = usart1_data;
+      print(msg);
     }
 }
