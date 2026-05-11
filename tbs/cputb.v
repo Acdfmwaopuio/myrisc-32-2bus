@@ -1,19 +1,20 @@
-`timescale 1ns/1ps   
+`timescale 100us/10us 
 module cputb();
    reg clk = 0, rst = 0;
    reg [31:0] count = 0;
    myrisc32_soc soc(.clk(clk),
 		    .rst(rst)
 		    );
-   wire prtf = soc.cu.mc.step == 0 &&
-	soc.cu.mc.opcode != 0 &&
-	soc.cu.req_ready;
+
+   wire prtf = soc.cu.req_ready &&
+	soc.cu.mc.step == 0 && soc.cu.mc.opcode != 0;
    
-   always@(negedge clk)begin
-      count++;
-      if(prtf)
-      $display("clk_count=%d, pc_pointing=%x, instr=%x", 
+   always@(posedge prtf)
+       $display("clk_count=%d, pc_pointing=%x, instr=%x", 
 	       count, soc.cu.pc.pointing, soc.cu.id.instruct);
+   
+   always@(posedge clk)begin
+      count++;
    end
       
    always #5 clk = ~clk;

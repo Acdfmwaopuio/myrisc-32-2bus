@@ -18,7 +18,7 @@ module usart_ctrl
     output	 clk_out
   );
    reg clk_sw;
-   reg status;
+   reg [1:0] status;
    localparam st_ready = 0, st_wait = 1, st_done = 2;
    
    wire sel_data = req_addr == 8'h0;
@@ -37,6 +37,7 @@ module usart_ctrl
 	    end
 	  st_done:
 	    if(!req_valid) status = st_ready;
+	  default: status = st_ready;
 	endcase
    end // always@ (posedge clk)
 
