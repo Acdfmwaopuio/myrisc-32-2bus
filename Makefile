@@ -10,7 +10,7 @@ asm_src ?= data/test-instr/example.asm
 cputb = "/tmp/a.out"
 append_flags=""
 flags = -s cputb -D test $(append_flags) -o $(cputb) #\
-	 #-D usart1_tty_rx
+	 #-D usart1_tty
 
 base_tb ?= tbs/cputb.v
 

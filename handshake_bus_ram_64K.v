@@ -100,7 +100,7 @@ module hsb_ram# //面向真实访问速度的RAM
      endcase 
    
    virt_sram sram(
-		  .clk(~clk),
+		  .clk(clk),
 		  .addr(maddr),
 		  .dout(rdata),
 		  .din(wdata),
