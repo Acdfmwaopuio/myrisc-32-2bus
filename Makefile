@@ -36,9 +36,10 @@ build_asm:
 main_src ?= /tmp/main.c
 
 test_c_language:
-	./tools/tcc-src/myrisc32-none-abi-tcc -S $(main_src) -o /tmp/main.asm
+	./tools/tcc-src/myrisc32-none-abi-tcc -S $(main_src) \
+	-I ./tools/tcc-src/include/ -o /tmp/main.asm
 	./tools/assembler/bin/myrisc32-none-abi-as -i /tmp/main.asm \
-	-o /tmp/main.hex -f hex
+	 -o /tmp/main.hex -f hex 
 	cp /tmp/main.hex ./data/ram_init.hex
 	$(cputb)
 
