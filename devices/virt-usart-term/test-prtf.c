@@ -37,13 +37,11 @@ void print(char* str)
     usart1_data = *p++;
 }
 
-int main()
+void main()
 {
-  char buf[16];
+  char *buf = (int*)0x2000;
   
   __sprintf(buf, "hello %s\n", "world");
 
   print(buf);
-  
-  return 0;
 }

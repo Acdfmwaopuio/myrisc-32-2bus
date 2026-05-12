@@ -38,8 +38,10 @@ module virt_term_rx
       if(fd)begin
 	 $fwrite(fd, "%c", data_buffer);        
 	 $fflush(fd);
-      end         
+      end
+`ifdef test         
       $write("%c", data_buffer);
+`endif
       wr_cnt++;
    end
 

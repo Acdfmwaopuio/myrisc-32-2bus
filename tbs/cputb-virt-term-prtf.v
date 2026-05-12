@@ -21,9 +21,6 @@ module cputb();
    
    assign soc.usart1_clkin = soc.usart1_clkout;
 
-   //always@(posedge vt.vtr.is_done)
-     //$write(vt.vtr.data_buffer);
-      
    initial begin
       //for debug
       $dumpfile("/tmp/wave.vcd");
@@ -35,7 +32,7 @@ module cputb();
       
       $write("usart communicate start! \n");
       
-      #34990;
+      #134990;
       $finish();
    end
 
