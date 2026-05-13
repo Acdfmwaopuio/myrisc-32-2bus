@@ -340,14 +340,14 @@ done:
     ret' > ${asm_test_prefix}/_test_pp_pseudo.asm
     local pp_out
     pp_out="$("$AS_BIN" -i ${asm_test_prefix}/_test_pp_pseudo.asm -o ${asm_test_prefix}/_test_pp_pseudo.pp --pp 2>&1)"
-    if grep -q 'addi r4, r8, 0' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null && \
-       grep -q 'addi r13, r0, 255' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null && \
+    if grep -q 'addi r5, r13, 0' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null && \
+       grep -q 'addi r10, r0, 255' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null && \
        grep -q 'sw r1, r2, 0' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null && \
-       grep -q 'lw r14, r2, 0' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null && \
+       grep -q 'lw r11, r2, 0' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null && \
        grep -q 'jalr r0, r1, 0' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null && \
        grep -q 'jalr r1, r0, @done' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null && \
-       grep -q 'beq r4, r0, @done' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null && \
-       grep -q 'bneq r4, r0, @done' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null; then
+       grep -q 'beq r5, r0, @done' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null && \
+       grep -q 'bneq r5, r0, @done' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null; then
         ok "伪指令 PP 展开"
     else
         fail "伪指令 PP 展开 (内容不一致)"

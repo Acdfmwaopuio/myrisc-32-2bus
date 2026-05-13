@@ -40,10 +40,10 @@ void __sprintf(char* dst, char* fmt, ...)
 
 void main()
 {
-     char *buf = (int*)0x2000;
+     char *buf = (char*)0x2000;
   
      //__sprintf(buf, "hello %s\n", "world");
-     __sprintf(buf, "str%%");
+     __sprintf(buf, "str");
      print(buf);
      
      //print("hello world\n");

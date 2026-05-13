@@ -15,7 +15,7 @@ module cpu #
     //对外接口
      input wire			     req_done,  //外部请求传输完成脉冲
 				     req_ready, //外部总线设备就绪
-     input wire [data_digits - 1:0]  req_rdata, //读数据
+     input wire [data_digits - 1:0]  req_rdata_in, //读数据
     //输出信号内外复用
      output wire		     req_we,	  // 写使能，低电平为读取
      output reg [data_digits - 1:0]  req_addr,	  // 请求地址
@@ -25,6 +25,14 @@ module cpu #
     );
    // 注意：为了防止发生时钟竞争，在设计带有寄存器的组件时候应该注意：
    // 状态更新和数据更新应该分别发生于时钟的上升和下降沿
+
+   reg [data_digits - 1:0] req_rdata;
+   always@(*)begin
+      req_rdata[7:0] = req_byte_en[0] ? req_rdata_in[7:0] : 0;
+      req_rdata[15:8] = req_byte_en[1] ? req_rdata_in[15:8] : 0;
+      req_rdata[23:16] = req_byte_en[2] ? req_rdata_in[23:16] : 0;
+      req_rdata[31:24] = req_byte_en[3] ? req_rdata_in[31:24] : 0;      
+   end
       
    reg [31:0] iret_addr;
    reg	      isr_running;

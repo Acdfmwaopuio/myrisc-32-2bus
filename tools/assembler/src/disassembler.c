@@ -10,10 +10,10 @@
 
 static const char *reg_to_abi(int reg_num) {
     static const char *tbl[] = {
-        "zero", "ra", "sp", "gp",
+        "zero", "ra", "sp", "gp", "tp",
         "a0", "a1", "a2", "a3",
-        "t0", "t1", "t2", "t3",
-        "s0", "s1", "s2", "tp",
+        "s0", "s1", "s2", "s3",
+        "t0", "t1", "t2",
     };
     if (reg_num >= 0 && reg_num < 16) return tbl[reg_num];
     return NULL;

@@ -20,7 +20,7 @@ module myrisc32_soc#
 	  .req_valid(nb.req_valid),
 	  .req_we(nb.req_we),
 	  .req_addr(nb.req_addr),
-	  .req_rdata(nb.req_rdata),
+	  .req_rdata_in(nb.req_rdata),
 	  .req_wdata(nb.req_wdata),
 	  .req_byte_en(nb.req_byte_en),
 	  //中断接口
