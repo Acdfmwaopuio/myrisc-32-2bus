@@ -119,7 +119,7 @@ static size_t read_word(Lexer *lex, char *buf, size_t bufsize) {
     size_t i = 0;
     while (i < bufsize - 1) {
         char c = lexer_peek(lex);
-        if (isalnum((unsigned char)c) || c == '_') {
+        if (isalnum((unsigned char)c) || c == '_' || c == '.') {
             buf[i++] = c;
             lexer_advance(lex);
         } else {
@@ -212,7 +212,7 @@ Token lexer_next_token(Lexer *lex) {
             strcpy(tok.lexeme, ".align");
             return tok;
         } else {
-            tok.type = TOK_ERROR;
+            tok.type = TOK_IDENT;
             snprintf(tok.lexeme, sizeof(tok.lexeme), ".%s", word);
             return tok;
         }

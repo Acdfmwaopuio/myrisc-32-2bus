@@ -301,8 +301,13 @@ static bool handle_sem_alu_i(Parser *p, uint8_t opcode, uint32_t *instr, size_t 
             advance(p);
             break;
         }
-        case TOK_IDENT: {
-            const char *lbl = token_label(tok);
+        case TOK_IDENT:
+        case TOK_ERROR: {
+            const char *lbl;
+            if (tok->type == TOK_IDENT)
+                lbl = token_label(tok);
+            else
+                lbl = tok->lexeme[0] == '.' ? tok->lexeme : NULL;
             if (!lbl) {
                 fprintf(stderr, "错误：期望标签或立即数 (行 %zu)\n", line);
                 return false;
@@ -312,7 +317,9 @@ static bool handle_sem_alu_i(Parser *p, uint8_t opcode, uint32_t *instr, size_t 
                 fprintf(stderr, "错误：未定义标签 '%s' (行 %zu)\n", lbl, line);
                 return false;
             }
-            imm = (int16_t)label_addr;
+            /* lo12 — lui+addi 地址加载时 addi 只需要低 12 位 */
+            uint32_t lo = label_addr & 0xFFF;
+            imm = (int16_t)(lo & 0x800 ? (int)(lo | 0xFFFFF000) : (int)lo);
             advance(p);
             break;
         }
@@ -479,6 +486,16 @@ static bool handle_sem_special(Parser *p, uint8_t opcode, uint32_t *instr, size_
 
 // LUI 指令: `lui rd, imm` — 2 操作数
 // 编码: opcode[7:0] | rd[11:8] | uimm20[31:12]
+
+/* 从 TOK_ERROR（.label）或 TOK_IDENT（label）提取标签名 */
+static const char *resolve_label_token(Token *tok) {
+    if (tok->type == TOK_IDENT)
+        return token_label(tok);
+    if (tok->type == TOK_ERROR && tok->lexeme[0] == '.')
+        return tok->lexeme;  /* .labelname 直接用 lexeme */
+    return NULL;
+}
+
 static bool handle_sem_lui(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
     uint8_t rd;
     if (!parse_reg(p, &rd)) {
@@ -491,17 +508,34 @@ static bool handle_sem_lui(Parser *p, uint8_t opcode, uint32_t *instr, size_t li
     }
     Token *tok = current_token(p);
     uint32_t imm = 0;
-    if (tok && tok->type == TOK_IMM) {
-        imm = (uint32_t)tok->value.imm_val;
-        advance(p);
-    } else {
-        fprintf(stderr, "错误: 期望立即数 (行 %zu)\n", line);
-        return false;
-    }
     instr_lui_t i = {0};
     i.fields.opcode = opcode;
     i.fields.rdr = rd;
-    i.fields.uimm20 = imm & 0xFFFFF;
+    if (tok && tok->type == TOK_IMM) {
+        imm = (uint32_t)tok->value.imm_val;
+        advance(p);
+        i.fields.uimm20 = imm & 0xFFFFF;
+    } else if (tok) {
+        const char *lbl = resolve_label_token(tok);
+        if (lbl) {
+            /* lui rd, label — 加载标签绝对地址的高 20 位 */
+            uint32_t label_addr;
+            if (!symtab_find(p->symtab, lbl, &label_addr)) {
+                fprintf(stderr, "错误：未定义标签 '%s' (行 %zu)\n", lbl, line);
+                return false;
+            }
+            /* hi20 = (addr + 0x800) >> 12 — 补偿后续 addi 的符号扩展 */
+            uint32_t hi20 = (label_addr + 0x800) >> 12;
+            i.fields.uimm20 = hi20 & 0xFFFFF;
+            advance(p);
+        } else {
+            fprintf(stderr, "错误: 期望立即数或标签 (行 %zu)\n", line);
+            return false;
+        }
+    } else {
+        fprintf(stderr, "错误: 期望立即数或标签 (行 %zu)\n", line);
+        return false;
+    }
     *instr = i.u32;
     return true;
 }
@@ -586,6 +620,9 @@ static bool pass1_collect_symbols(Parser *p) {
                     // 标签定义
                     symtab_add(p->symtab, tok->lexeme, p->pc);
                     advance(p);
+                    advance(p);
+                } else if (tok->lexeme[0] == '.') {
+                    // 未知的 .directive（如 .balign）— 跳过
                     advance(p);
                 } else {
                     // 未知指令

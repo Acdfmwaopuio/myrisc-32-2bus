@@ -28,6 +28,10 @@ int disasm_instruction(FILE *out, uint32_t addr, uint32_t instr, const DisasmOpt
     if (instr == 0x00000001) {
         return fprintf(out, "    // @%08X\n    nop\n", (unsigned)addr);
     }
+    /* All-zero instruction (0x00000000) hangs the CPU (opcode 0 is instruct fetch) or just a 32'h0 data */
+    if (instr == 0x00000000) {
+        return fprintf(out, "    // @%08X\n    .word 0x00000000  // opcode 0 (or just data 0x0)\n", (unsigned)addr);
+    }
     
     const char *mnemonic = opcode_to_mnemonic(opcode);
     

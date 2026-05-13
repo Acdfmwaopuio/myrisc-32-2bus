@@ -98,6 +98,18 @@ module hsb_ram# //面向真实访问速度的RAM
        st_rd_d0 + 3: maddr = 0;
        default: maddr = 0;
      endcase 
+
+   reg we;
+   always@(*)
+     if(is_acc_data && req_we)
+       case(status)
+	 st_wr_d0 + 0 : we = req_byte_en[0];
+	 st_wr_d0 + 1 : we = req_byte_en[1];
+	 st_wr_d0 + 2 : we = req_byte_en[2];
+	 st_wr_d0 + 3 : we = req_byte_en[3];
+	 default: we = 0;	 
+       endcase
+     else we = 0;
    
    virt_sram sram(
 		  .clk(clk),
@@ -105,7 +117,7 @@ module hsb_ram# //面向真实访问速度的RAM
 		  .dout(rdata),
 		  .din(wdata),
 		  .rst(rst),
-		  .we(is_acc_data && req_we),
+		  .we(we),
 		  .sel(req_valid)
 		  );
    

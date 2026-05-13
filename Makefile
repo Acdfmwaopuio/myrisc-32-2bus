@@ -43,6 +43,29 @@ test_c_language:
 	cp /tmp/main.hex ./data/ram_init.hex
 	$(cputb)
 
+# === C 编译全流程（cproc → qbe → as → disasm）===
+# 用法：make full_c_compile main_src=path/to/file.c
+CPROC = /home/user/srcs/cproc-qbe-cc/cproc/cproc
+QBE   = /home/user/srcs/cproc-qbe-cc/qbe-1.2/qbe
+
+full_c_compile:
+	@echo "=== 1/4 cproc : $(main_src) → $(basename $(main_src)).ssa ==="
+	$(CPROC) -emit-qbe $(main_src) -o $(basename $(main_src)).ssa
+	@echo ""
+	@echo "=== 2/4 qbe : $(basename $(main_src)).ssa → $(basename $(main_src)).asm ==="
+	$(QBE) -o $(basename $(main_src)).asm $(basename $(main_src)).ssa
+	@echo ""
+	@echo "=== 3/4 as : $(basename $(main_src)).asm → data/ram_init.hex ==="
+	./tools/assembler/bin/myrisc32-none-abi-as \
+		-i $(basename $(main_src)).asm \
+		-o data/ram_init.hex -f hex
+	@echo ""
+	@echo "=== 4/4 disasm : data/ram_init.hex → $(basename $(main_src)).dias.asm ==="
+	./tools/assembler/bin/myrisc32-none-abi-as -d data/ram_init.hex \
+		-o $(basename $(main_src)).dias.asm
+	@echo ""
+	@echo " 完成：$(main_src) → data/ram_init.hex"
+
 # 清理
 clean:
 	rm -f /tmp/a.out /tmp/tb /tmp/addi_tb *.vcd

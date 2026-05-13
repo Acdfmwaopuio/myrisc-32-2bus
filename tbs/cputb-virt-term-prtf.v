@@ -32,7 +32,7 @@ module cputb();
       
       $write("usart communicate start! \n");
       
-      #134990;
+      #199990;
       $finish();
    end
 
