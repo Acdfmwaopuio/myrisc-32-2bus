@@ -13,7 +13,12 @@ memarg(Ref *r, int op, Ins *i)
 static int
 immarg(Ref *r, int op, Ins *i)
 {
-	return myrisc32_op[op].imm && r == &i->arg[1];
+	if (myrisc32_op[op].imm && r == &i->arg[1])
+		return 1;
+	/* salloc size lives in arg[0] but can be an immediate */
+	if (op == Osalloc && r == &i->arg[0])
+		return 1;
+	return 0;
 }
 
 static void

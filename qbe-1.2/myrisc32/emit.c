@@ -408,10 +408,23 @@ emitins(Ins *i, Fn *fn, FILE *f)
 		}
 		break;
 	case Osalloc:
-		emitf("subi sp, sp, %0", i, fn, f);
-		if (!req(i->to, R))
-			emitf("mv %=, sp", i, fn, f);
-		break;
+		{
+			Ref r = i->arg[0];
+			switch (rtype(r)) {
+			case RCon:
+				assert(fn->con[r.val].type == CBits);
+				fprintf(f, "\tsubi sp, sp, %d\n", (int)fn->con[r.val].bits.i);
+				break;
+			case RTmp:
+				emitf("sub sp, sp, %0", i, fn, f);
+				break;
+			default:
+				die("invalid alloca size");
+			}
+			if (!req(i->to, R))
+				emitf("mv %=, sp", i, fn, f);
+			break;
+		}
 	case Obarrier:
 		break;
 	case Odbgloc:

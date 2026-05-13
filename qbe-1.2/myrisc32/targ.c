@@ -11,6 +11,8 @@ Myrisc32Op myrisc32_op[NOp] = {
 	[Ocultl].imm = 0,
 	[Oreqz].imm = 0,
 	[Ornez].imm = 0,
+	/* salloc: emit supports subi for constants */
+	[Osalloc].imm = 1,
 };
 
 int myrisc32_rsave[] = {
