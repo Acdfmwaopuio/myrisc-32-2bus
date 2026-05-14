@@ -45,6 +45,15 @@ module cputb_dbgr;
    // ===== SoC 实例化 =====
    myrisc32_soc soc(.clk(clk), .rst(rst), .exti(5'b0));
 
+   //虚拟终端实例化(作为从机)
+   virt_term vt(.clk(soc.usart1_clkout),
+		.rst(rst),
+		.tx(soc.usart1_tx),
+		.rx(soc.usart1_rx)
+		);
+   
+   assign soc.usart1_clkin = soc.usart1_clkout;
+   
    // ========================================================
    //  时钟原语
    // ========================================================
@@ -294,7 +303,7 @@ module cputb_dbgr;
                           if (bp_cnt > 0) begin
                              bi = 0;
                              while (bi < bp_cnt && !hit) begin
-                                if (bp[bi] == soc.cu.pc.pointing) begin
+                                if (bp[bi] <= soc.cu.pc.pointing) begin
                                    $display(">> BREAKPOINT %0d hit at PC=0x%h", bi, soc.cu.pc.pointing);
                                    hit = 1;
                                 end
