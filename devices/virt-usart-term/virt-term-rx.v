@@ -39,9 +39,6 @@ module virt_term_rx
 	 $fwrite(fd, "%c", data_buffer);        
 	 $fflush(fd);
       end
-`ifdef test         
-      $write("%c", data_buffer);
-`endif
       wr_cnt++;
    end
 

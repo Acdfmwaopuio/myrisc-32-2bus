@@ -84,6 +84,8 @@ cputb-dbgr-v2:
 cputb-dbgr-v2-fastrun:
 	/tmp/dbgr_v2.vvp & cat >/tmp/debugger.fifo 
 
+usart1_tty_use:
+	cat devices/virt-usart-term/out & cat > devices/virt-usart-term/in
 
 # 清理残留 VVP 进程和 FIFO
 clean-vvp:
