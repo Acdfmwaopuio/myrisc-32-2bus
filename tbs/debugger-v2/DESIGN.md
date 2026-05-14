@@ -1,4 +1,4 @@
-# cputb-debugger-v2 — 许可驱动调试器
+# cputb-dbgr-v2 — 许可驱动调试器
 
 ## 设计思路
 
@@ -16,13 +16,13 @@ $display 到 stdout                ← 用户终端看到输出
 
 ### 核心差异 vs cputb-remote.v
 
-| | cputb-remote.v (旧) | cputb-debugger-v2 (新) |
+| | cputb-remote.v (旧) | cputb-dbgr-v2 (新) |
 |--|-------------------|----------------------|
 | 时钟 | `always #5 clk = ~clk` 自由运转 | initial 块内 `#5 clk = ~clk` 许可驱动 |
 | 控制流 | 4 状态状态机 (ST_INIT→WAIT→HALT↔RUN) | 单 initial 块串行执行 |
 | 通信 | 命令 FIFO + RSP 文件 | 单 FIFO 输入，$display 输出 |
-| 用户操作 | python3 debug_cli.py | `cat > /tmp/debugger.fifo` |
-| 解析 | b0-b5 字节索引 | $sscanf 字符串解析 |
+| 用户操作 | `python3 debug_cli.py` | `cat > /tmp/debugger.fifo` |
+| 解析 | b0-b5 字节索引 | $sscanf 字符串解析（multi-token） |
 | 断链 | 无 | $feof 检测 → 自动重连 |
 
 ## 文件清单
@@ -33,8 +33,9 @@ $display 到 stdout                ← 用户终端看到输出
 ## FIFO 协议
 
 **位置**: `/tmp/debugger.fifo`
+**创建**: `mkfifo /tmp/debugger.fifo`
 
-**输入**: ASCII 一行一条命令，`$sscanf` 解析
+**输入**: ASCII 一行一条命令，`$sscanf` 解析（multi-token，非旧式 key=val）
 
 **输出**: 全部通过 `$display` 输出到仿真 stdout
 
@@ -42,46 +43,76 @@ $display 到 stdout                ← 用户终端看到输出
 
 ### 时钟 / 执行控制
 
-| 命令 | 功能 |
-|------|------|
-| `cycle=N` | clk 运行 N 个完整周期（翻转 2N 次） |
-| `exec=N` | 执行 N 条指令（等待 N 次 prtf 上升沿） |
-| `jmp to=N` | 执行直到 PC == N（十进制） |
-| `jmp to=0xN` | 执行直到 PC == N（十六进制） |
-| `run` | 无限执行 |
+| 命令 | 缩写 | 功能 |
+|------|------|------|
+| `cycle [N]` | `s [N]` | clk 运行 N 个完整周期（默认 1） |
+| `exec [N]` | `n [N]` | 执行 N 条指令（默认 1）|
+| `jmp 0xN / jmp N` | `j 0xN / j N` | force PC 控制信号 + 一个时钟周期跳转 |
+| `run` | `r` | 执行到断点 / 无限 |
+| `reset` | `rs` | 复位 CPU |
+
+`cycle/s` 和 `exec/n` 不带参数时默认 N=1，与标准调试器习惯一致（`s` 单步时钟，`n` 步过指令）。
+
+`jmp` 用于跳到任意地址。通过 `force` 驱动 pcptr 的 `fw_en/abs_addr/branch_sign/branch_offset` 信号，借 CPU 自身的 PC 更新路径完成跳转，然后 `release` 恢复。**只消耗一个时钟周期，不改变指令流状态。**
 
 ### 寄存器 / 内存
 
-| 命令 | 功能 |
-|------|------|
-| `dump reg` | 显示所有 r0–r15 |
-| `dump reg idx=N` | 显示单寄存器 rN |
-| `dump mem addr=N cnt=M` | 显示 M 个字（4 字节）从 addr 起 |
-| `write reg idx=N val=M` | 写 rN = M |
-| `write mem addr=N val=M` | 写 mem[addr] = M |
+| 命令 | 缩写 | 功能 |
+|------|------|------|
+| `dump reg` | `d r` | 显示所有 r0–r15 |
+| `dump reg N` | `d r N` | 显示单寄存器 rN |
+| `dump mem addr [cnt]` | `d m addr [cnt]` | 显示 cnt 个字从 addr 起 |
+| `write reg idx val` | `w r idx val` | 写 rN = val |
+| `write mem addr val` | `w m addr val` | 写 mem[addr] = val |
+
+`val` 支持十进制和 `0x` 前缀十六进制。`write mem` 支持混写（地址十进制 + 值 `0x` 前缀），尝试顺序：
+1. `0x%h 0x%h` — 双十六进（`w m 0x10 0xdead`）
+2. `%d 0x%h` — 地址十进 + 值 `0x`（`w m 0 0x42`）
+3. `%d %d` — 全十进（`w m 8 100`）
 
 ### 断点
 
-| 命令 | 功能 |
-|------|------|
-| `break set N` | PC 到达 N 时暂停 |
-| `break list` | 列出所有断点 |
-| `break del N` | 删除断点 N |
+| 命令 | 缩写 | 功能 |
+|------|------|------|
+| `break set N` | `b s N` | PC 到达 N 时暂停 |
+| `break list` | `b l` | 列出所有断点 |
+| `break del N` | `b d N` | 删除断点 N |
+
+断点通过 **范围匹配** 检测（`soc.cu.pc.pointing <= bp[bi]`），在 run 命令的时钟循环中每周期检查。
+
+最多 8 个断点（`bp[0:7]`）。删除后后续断点平移（`bp[i] = bp[i+1]`）。
 
 ### 杂项
 
-| 命令 | 功能 |
-|------|------|
-| `reset` | 复位 CPU（rst=1 脉冲） |
-| `help` | 打印帮助 |
-| `quit` 或 Ctrl+D | 关闭 FIFO 写端 → $feof → 重连；或 $finish |
+| 命令 | 缩写 | 功能 |
+|------|------|------|
+| `help` | `h` | 打印帮助 |
+| `quit` | `q` | `$finish` 结束仿真 |
+
+### 完整缩写索引
+
+| 缩写 | 完整命令 |
+|------|---------|
+| `s [N]` | `cycle [N]` |
+| `n [N]` | `exec [N]` |
+| `j 0xN` | `jmp 0xN` |
+| `r` | `run` |
+| `rs` | `reset` |
+| `d r [N]` | `dump reg [N]` |
+| `d m addr [cnt]` | `dump mem addr [cnt]` |
+| `w r idx val` | `write reg idx val` |
+| `w m addr val` | `write mem addr val` |
+| `b s N` | `break set N` |
+| `b l` | `break list` |
+| `b d N` | `break del N` |
+| `h` | `help` |
+| `q` | `quit` |
 
 ## 指令检测机制
 
 每条指令的边界由 **prtf 上升沿** 标记：
 
 ```verilog
-// prtf 在 CPU 完成一条指令的微码最后一步时置 1
 wire prtf = soc.cu.req_ready && soc.cu.mc.step == 0 && soc.cu.mc.opcode != 0;
 ```
 
@@ -97,15 +128,77 @@ while (count < N):
     prtf_prev = prtf
 ```
 
-对于 `run` 命令（无限模式），使用 `$feof` 作为终止条件：
+对于 `run` 命令（无限模式）：
 
 ```
-while (!$feof(fd)):
+hit = 0
+cycle_count = 0
+while (!$feof(fd) && !hit && cycle_count < MAX_CYCLES):
     吐一个时钟周期
     采样 prtf 是否上升沿
-    检查断点匹配
-    if (breakpoint_hit): break
+    cycle_count++
+    for (bi = 0; bi < bp_cnt && !hit; bi = bi + 1):
+        if (soc.cu.pc.pointing <= bp[bi]): hit = 1
 ```
+
+## 解析机制
+
+### Multi-token 格式
+
+所有命令使用 `$sscanf(line, "%s ...", tok1, ...)` 解析。`tok1` 匹配顶层 `case`，`tok2` 匹配二级 `case`（`dump`、`write`、`break`）。
+
+旧式 `key=val` 格式已废弃。
+
+### Hex 解析
+
+支持两种数值输入方式：
+1. `0x` 前缀：`jmp 0x20` → `$sscanf("%s 0x%h")` → `val = 0x20`
+2. 纯十进制：`jmp 32` → `$sscanf("%s %d")` → `val = 32`
+
+两阶 fallback（`jmp`、`write reg`、`write mem` 等）：
+```
+尝试 0x前缀 hex → 失败则尝试 decimal
+```
+
+`write mem` 因地址和值都可能独立 hex/decimal，做了三阶尝试。
+
+### 单字母缩写
+
+顶层命令和二级子命令均支持单字母缩写，通过 Verilog 的多标签 case 条目实现：
+
+```verilog
+case (tok1)
+  "cycle", "s": begin ... end     // s = step
+  "exec", "n": begin ... end      // n = next
+  "run", "r": begin ... end       // r = run
+  "reset", "rs": begin ... end    // rs = reset
+  "jmp", "j": begin ... end       // j = jump
+  "dump", "d": begin ... end      // d = dump
+  "write", "w": begin ... end     // w = write
+  "break", "b": begin ... end     // b = break
+  "help", "h": begin ... end      // h = help
+  "quit", "q": begin ... end      // q = quit
+endcase
+```
+
+二级缩写在 `case(tok2)` 内同样处理。
+
+关键：`r` 在顶层解析为 `run`，在 `dump`/`write` 中解析为 `reg`——不冲突，因为位于不同 `case` 上下文。
+
+## virt_term
+
+tb.v 实例化了虚拟 USART 终端，连接到 SoC 的 USART1：
+
+```verilog
+virt_term #(.OUT_FN("output_pipe"), .IN_FN("input_pipe")) vt(
+  .clk(vt_clk),
+  .rst(rst),
+  .rxd(soc.usart1_tx),   // 接收 SoC 发出的 TX
+  .txd(soc.usart1_rx)    // 向 SoC 发送 RX
+);
+```
+
+`usart1_clkout` 通过 `assign` 连接回 `usart1_clkin`。
 
 ## 自动重连
 
@@ -120,17 +213,19 @@ while (1) begin
 end                                               // 回到 $fopen 等下次连接
 ```
 
-## 待考虑的问题
+`Ctrl+D` 或 `cat` 结束时关闭 FIFO 写端 → `$feof` 触发 → 关闭 fd → 重入 `$fopen` 等待下一次连接。
+
+## 注意事项
 
 ### 微码初始化期间的 prtf
 
-CPU 启动后的第一个微码阶段 microcode init (opcode=0)，prtf 不会触发。exec=N 需要实现**超时保护**，防止无限循环。
+CPU 启动后的第一个微码阶段 microcode init（opcode=0）prtf 不会触发。exec=N 需要实现**超时保护**防止无限循环。
 
-方案：`max_cycles = N * 100 + 5000` 上限。超过此周期数未收到 N 个 prtf 即报超时。
+方案：`MAX_INST_TIMEOUT = 100000` 周期上限。
 
 ### clk 驱动冲突
 
-绝对不能让 `always #5 clk = ~clk` 存在。clk 只能从 initial 块里 drive。
+**绝对不能允许 `always #5 clk = ~clk` 存在**。clk 只能从 initial 块里 drive。
 
 ### delta 延时
 
@@ -141,3 +236,20 @@ CPU 启动后的第一个微码阶段 microcode init (opcode=0)，prtf 不会触
 #0;  // ← 必须，等待 NBA 传播
 // 在此采样 prtf
 ```
+
+### Icarus 12.0 限制
+
+- **不支持 `break` 在循环中** — 使用 flag 变量 + `while` 替代
+- **不支持 `return` 在 task 中** — 使用 `done` flag
+- **`$sscanf` 返回值必须捕获** — 否则产生 "Calling system function as a task" 警告
+- **`$readmemh` 错误 → stderr**，`$display` → stdout
+
+### RTL / 微码红线
+
+RTL（`cpu_main.v`、`mcode_ctrl_v2.v` 等）和微码未经明确授权**绝对不修改**。调试器只能通过 FIFO 接口交互。
+
+### 依赖
+
+- `-D test` 编译 flag（`mcode_ctrl_v2.v:53` `ifdef test` 包裹的微码初始化）
+- `-g2012` 编译 flag（`+: ` part-select 语法、多标签 case 条目）
+- VVP 必须在项目目录（`/home/user/srcs/myrisc-32`）运行（`$readmemh` 需要 `./data/ram_init.hex`）

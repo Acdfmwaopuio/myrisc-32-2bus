@@ -276,10 +276,28 @@ module cputb_dbgr;
                     "jmp", "j": begin  // j = jump
                        val = 0;
                        if ($sscanf(line, "%s 0x%h", tok1, val) >= 2) begin
-                          soc.cu.pc.data = val;
+                          val = val & (~32'h3);  // 4字节对齐
+                          force soc.cu.pc.fw_en = 1;
+                          force soc.cu.pc.abs_addr = 1;
+                          force soc.cu.pc.branch_sign = 1;
+                          force soc.cu.pc.branch_offset = val;
+                          #5 clk = 1; #0; #5 clk = 0; #0;  // 一个时钟周期
+                          release soc.cu.pc.fw_en;
+                          release soc.cu.pc.abs_addr;
+                          release soc.cu.pc.branch_sign;
+                          release soc.cu.pc.branch_offset;
                           $display(">> PC set to 0x%h", soc.cu.pc.pointing);
                        end else if ($sscanf(line, "%s %d", tok1, val) >= 2) begin
-                          soc.cu.pc.data = val;
+                          val = val & (~32'h3);
+                          force soc.cu.pc.fw_en = 1;
+                          force soc.cu.pc.abs_addr = 1;
+                          force soc.cu.pc.branch_sign = 1;
+                          force soc.cu.pc.branch_offset = val;
+                          #5 clk = 1; #0; #5 clk = 0; #0;
+                          release soc.cu.pc.fw_en;
+                          release soc.cu.pc.abs_addr;
+                          release soc.cu.pc.branch_sign;
+                          release soc.cu.pc.branch_offset;
                           $display(">> PC set to 0x%h", soc.cu.pc.pointing);
                        end else
                           $display("  [ERROR] usage: jmp 0xN  or  jmp N");
