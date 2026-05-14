@@ -1,14 +1,16 @@
 `timescale 1ns/1ns
 
 // MyRISC-32 Remote Debug Testbench
-// File-based IPC with polling - no $stop/stdin interaction.
+// FIFO-based IPC — zero CPU when idle.
 //
 // Protocol:
-//   1. Python writes command to /tmp/dbg_cmd.txt
-//   2. Testbench polls, reads it (overwrites with "READ\n"), processes
-//   3. For run/step: executes instructions until stop condition
-//   4. Testbench writes state to /tmp/dbg_rsp.txt (lines "\n"-terminated, "." sentinel)
-//   5. Python reads response, deletes both files; loop
+//   1. Python creates /tmp/dbg_cmd.fifo (before starting VVP)
+//   2. Testbench writes initial state to /tmp/dbg_rsp.txt
+//   3. Testbench opens FIFO for reading → BLOCKS until Python opens write end
+//   4. Python reads RSP, opens FIFO writer → testbench unblocks
+//   5. Python writes command to FIFO; testbench reads, processes
+//   6. Testbench writes result to RSP file, loops back to blocking FIFO read
+//   7. "quit" → $finish
 //
 // NEVER use %s with a reg variable — iverilog pads with spaces.
 // Use string literals + format codes directly with $fwrite.
@@ -159,18 +161,18 @@ module cputb_remote();
       end
    endfunction
 
+   task open_fifo;
+      begin
+         cmd_fd = $fopen("/tmp/dbg_cmd.fifo", "r");
+      end
+   endtask
+
    task read_cmd;
       begin
          cmd_buf = 0;
-         cmd_fd = $fopen("/tmp/dbg_cmd.txt", "r");
          if (cmd_fd) begin
             void'($fgets(cmd_buf, cmd_fd));
-            $fclose(cmd_fd);
          end
-         // Signal consumed by deleting the cmd file
-         // (VVP's $fclose with "w" can't unlink, so just overwrite)
-         cmd_fd = $fopen("/tmp/dbg_cmd.txt", "w");
-         if (cmd_fd) $fclose(cmd_fd);
       end
    endtask
 
@@ -353,18 +355,21 @@ module cputb_remote();
            read_cmd();
            if (cmd_buf != 0) begin
               process_cmd();
+              if (dbg_running) begin
+                 state <= ST_RUN;
+              end
               need_dump <= 1;
-           end else begin
-              // Throttle: only poll 1k times per ms of sim time
-              // (reduces CPU burn when idle from ~100 MHz to ~100 kHz)
-              repeat (100) @(posedge clk);
            end
         end
 
         ST_RUN: begin
            if (!dbg_running) begin
+              $display("ST_RUN -> ST_HALT at cycle=%0d", cycle_count);
               state <= ST_HALT;
               need_dump <= 1;
+           end else if (cycle_count % 5000 == 0) begin
+              $display("ST_RUN: cycle=%0d dbg_running=%0d step_left=%0d",
+                       cycle_count, dbg_running, dbg_step_left);
            end
         end
       endcase
@@ -385,8 +390,11 @@ module cputb_remote();
    end
 
    initial begin
+`ifdef WAVE
       $dumpfile("/tmp/wave.vcd");
       $dumpvars(0, cputb_remote);
+`endif
+      open_fifo();
       state = ST_INIT;
    end
 

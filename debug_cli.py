@@ -1,358 +1,145 @@
 #!/usr/bin/env python3
 """
-MyRISC-32 Remote Debug CLI
+MyRISC-32 Remote Debug CLI — FIFO IPC
 
-Usage:
-  ./debug_cli.py            # Build + run
-  ./debug_cli.py --no-build  # Run without rebuild
-  ./debug_cli.py build       # Just build
+Usage: python3 debug_cli.py [command ...]
 
 Protocol:
-  /tmp/dbg_cmd.txt  → CLI writes command
-  /tmp/dbg_rsp.txt  → Testbench writes response
-
-  Handshake:
-    1. CLI deletes RSP, writes CMD
-    2. Testbench polls CMD, reads it, processes
-    3. Testbench overwrites RSP with state
-    4. CLI polls RSP, reads it, deletes
-  No VVP stdin interaction needed — pure file-based polling.
+  - VVP testbench opens /tmp/dbg_cmd.fifo (blocks until writer connects)
+  - Python opens /tmp/dbg_cmd.fifo with O_WRONLY (blocks until VVP is ready to read)
+  - Commands are line-delimited strings written to the FIFO
+  - Responses go to /tmp/dbg_rsp.txt
 """
+import subprocess, os, time, sys
 
-import cmd
-import os
-import signal
-import subprocess
-import sys
-import time
-from pathlib import Path
-
-HERE = Path(__file__).resolve().parent
-
-CMD_FILE = Path("/tmp/dbg_cmd.txt")
-RSP_FILE = Path("/tmp/dbg_rsp.txt")
-
-
-def _write_cmd(text: str):
-    """Delete RSP, write cmd."""
-    try: RSP_FILE.unlink()
-    except FileNotFoundError: pass
-    time.sleep(0.02)
-    CMD_FILE.write_text(text.strip() + "\n")
-
-
-def _wait_rsp(timeout=5.0) -> list[str]:
-    """Wait for RSP_FILE, read + delete, return lines."""
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if RSP_FILE.exists():
-            text = RSP_FILE.read_text()
-            RSP_FILE.unlink()
-            return [l.strip() for l in text.strip().split("\n")]
-        time.sleep(0.02)
-    return ["[Timeout]"]
-
-
-class MyRISC32DebugCLI(cmd.Cmd):
-    intro = """
-\u001b[96m\u2554\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2557
-\u2551    MyRISC-32 Remote Debug CLI      \u2551
-\u255a\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u2550\u255d\u001b[0m
-Type 'help' for commands.
-"""
-    prompt = "\U0001f99e myrisc32> "
-
-    def __init__(self, vvp_proc=None):
-        super().__init__()
-        self.vvp_proc = vvp_proc
-        self.last_state = {}
-
-    # ─── IPC ────────────────────────────────────────────
-
-    def _interact(self, cmd_text: str, timeout=5.0) -> list[str]:
-        """Write cmd → poll rsp."""
-        _write_cmd(cmd_text)
-        return _wait_rsp(timeout)
-
-    # ─── State parsing ─────────────────────────────────
-
-    def _parse_state(self, lines: list[str]) -> dict:
-        state = {}
-        mode = None
-        regs = {}
-        for line in lines:
-            if line == "state:":
-                mode = "state"
-                continue
-            elif line == "reg:":
-                mode = "reg"
-                continue
-            elif line == ".":
-                break
-            if mode == "state":
-                if line.startswith("pc="):
-                    state["pc"] = line[3:]
-                elif line.startswith("instr="):
-                    state["instr"] = line[6:]
-                elif line.startswith("cycles="):
-                    state["cycles"] = int(line[7:])
-                elif line.startswith("instrs="):
-                    state["instrs"] = int(line[7:])
-                elif line.startswith("r") and "=" in line:
-                    parts = line.split("=", 1)
-                    if parts[0].startswith("r"):
-                        try:
-                            rn = int(parts[0][1:])
-                            regs[rn] = parts[1]
-                        except ValueError:
-                            pass
-        if regs:
-            state["regs"] = regs
-        self.last_state = state
-        return state
-
-    def _show_state(self, state: dict | None = None):
-        if state is None:
-            state = self.last_state
-        if not state:
-            return
-        pc = state.get("pc", "?")
-        instr = state.get("instr", "?")
-        cycles = state.get("cycles", "?")
-        instrs = state.get("instrs", "?")
-        regs = state.get("regs", {})
-
-        print(f"  PC={pc}  instr={instr}")
-        print(f"  cycles={cycles}  instrs_retired={instrs}")
-
-        abi_map = ["zero", "ra", "sp", "gp", "tp",
-                   "a0", "a1", "a2", "a3",
-                   "s0", "s1", "s2",
-                   "t0", "t1", "t2", "tp2"]
-        for rn in sorted(regs):
-            if rn == 0:
-                continue
-            name = abi_map[rn] if rn < len(abi_map) else f"r{rn}"
-            val = regs[rn]
-            print(f"  {name:5s}(r{rn}) = 0x{val}")
-
-    # ─── Commands ──────────────────────────────────────
-
-    def do_s(self, arg):
-        """s [n] — shortcut for step"""
-        return self.do_step(arg)
-
-    def do_step(self, arg):
-        """step [n] — Execute N instructions then halt."""
-        n = arg.strip() or "1"
-        lines = self._interact(f"step {n}")
-        state = self._parse_state(lines)
-        print(f"Stepped {n} instruction(s)")
-        self._show_state(state)
-
-    def do_run(self, _arg):
-        """run — Execute freely (until breakpoint or Ctrl+C)."""
-        lines = self._interact("run")
-        state = self._parse_state(lines)
-        if "pc" in state:
-            self._show_state(state)
-
-    do_go = do_run
-
-    def do_regs(self, _arg):
-        """regs — Dump all registers."""
-        self._show_state(self._parse_state(self._interact("regs")))
-
-    def do_reg(self, arg):
-        """reg <n> — Dump single register."""
-        if not arg.strip():
-            return self.do_regs("")
-        try:
-            rn = int(arg.strip())
-        except ValueError:
-            print(f"Bad register: {arg}")
-            return
-        for line in self._interact(f"reg {rn}"):
-            if line not in ("reg", ".", ""):
-                print(f"  {line}")
-
-    def do_pc(self, _arg):
-        """pc — Show program counter."""
-        for line in self._interact("pc"):
-            print(f"  {line}")
-
-    def do_mem(self, arg):
-        """mem <hex_addr> [count] — Dump memory words."""
-        parts = arg.strip().split()
-        if not parts:
-            print("Usage: mem <hex_addr> [count]")
-            return
-        addr = parts[0]
-        cnt = parts[1] if len(parts) > 1 else "1"
-        for line in self._interact(f"mem {addr} {cnt}"):
-            if line not in ("mem", ".", ""):
-                print(f"  {line}")
-
-    def do_break(self, arg):
-        """break <addr> | break list | break del <n>"""
-        if not arg.strip():
-            print("Usage: break <addr> | break list | break del <n>")
-            return
-        for line in self._interact(f"break {arg.strip()}"):
-            if line and line != ".":
-                print(f"  {line}")
-
-    def do_halt(self, _arg):
-        """halt — Stop execution."""
-        self._interact("halt")
-
-    def do_cycles(self, _arg):
-        """cycles — Show cycle/instr count."""
-        for line in self._interact("cycles"):
-            if line:
-                print(f"  {line}")
-
-    def do_reset(self, _arg):
-        """reset — Reset CPU."""
-        lines = self._interact("reset")
-        self._show_state(self._parse_state(lines))
-        print("CPU reset")
-
-    def do_quit(self, _arg):
-        """quit — Exit debugger."""
-        if self.vvp_proc:
-            try:
-                _write_cmd("quit")
-            except Exception:
-                pass
-            try:
-                self.vvp_proc.terminate()
-                self.vvp_proc.wait(timeout=2)
-            except Exception:
-                self.vvp_proc.kill()
-        try: CMD_FILE.unlink()
-        except: pass
-        try: RSP_FILE.unlink()
-        except: pass
-        print("Bye!")
-        return True
-
-    do_exit = do_quit
-
-    def do_help(self, _arg):
-        """Show help."""
-        print()
-        print("  s [n]         Step N instructions (alias for step)")
-        print("  step [n]      Step N instructions")
-        print("  run|go        Run until breakpoint")
-        print("  regs|reg [n]  Dump registers")
-        print("  pc            Show program counter")
-        print("  mem <a> [n]   Dump N words from addr")
-        print("  break <a>     Set / list / del breakpoint")
-        print("  halt          Stop execution")
-        print("  reset         Reset CPU")
-        print("  cycles        Show counts")
-        print("  quit|exit     Exit")
-        print()
-
-    def default(self, line):
-        if line.strip():
-            print(f"Unknown: {line}. Type 'help'.")
-
-
-# ─── Build ────────────────────────────────────────────
+HERE = os.path.dirname(os.path.realpath(__file__))
+VVP = "/tmp/cputb_remote"
+FIFO = "/tmp/dbg_cmd.fifo"
+RSP = "/tmp/dbg_rsp.txt"
 
 def build():
-    print("Building cputb-remote...")
+    """Rebuild testbench."""
     srcs = [
         "instruction_decoder.v", "pcptr.v", "cpu_main.v", "instr_reg.v",
         "regf.v", "mcode_ctrl_v2.v", "soc.v", "north_bridge.v",
-        "alu.v", "div32.v", "mul32.v",
-        "handshake_bus_ram_64K.v", "virt_sram.v", "intr_ctrl.v",
-        "devices/usart/usart-controller.v",
-        "devices/usart/usart-tx.v",
-        "devices/usart/usart-rx.v",
-        "devices/virt-usart-term/virt-term.v",
+        "alu.v", "div32.v", "mul32.v", "handshake_bus_ram_64K.v",
+        "virt_sram.v", "intr_ctrl.v",
+        "devices/usart/usart-controller.v", "devices/usart/usart-tx.v",
+        "devices/usart/usart-rx.v", "devices/virt-usart-term/virt-term.v",
         "tbs/cputb-remote.v",
     ]
-    cmd = ["iverilog", "-D", "test", "-g2012",
-           "-s", "cputb_remote", "-o", "/tmp/cputb_remote"] + srcs
-    print("  " + " ".join(cmd))
-    r = subprocess.run(cmd, capture_output=True, text=True, cwd=HERE)
-    if r.returncode:
-        print("BUILD FAILED:")
-        print(r.stdout or r.stderr)
+    r = subprocess.run(
+        ["iverilog", "-D", "test", "-g2012", "-s", "cputb_remote",
+         "-o", VVP] + srcs,
+        cwd=HERE, capture_output=True, text=True
+    )
+    if r.returncode != 0:
+        print(f"Build failed:\n{r.stderr}", file=sys.stderr)
         sys.exit(1)
-    print("  OK -> /tmp/cputb_remote")
 
+def read_rsp():
+    """Read RSP file and delete it. Returns None if doesn't exist."""
+    if not os.path.exists(RSP):
+        return None
+    with open(RSP) as f:
+        content = f.read()
+    os.unlink(RSP)
+    return content
 
-# ─── Main ─────────────────────────────────────────────
+def wait_rsp(timeout=5):
+    """Wait for RSP file. Returns content or None on timeout."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        rsp = read_rsp()
+        if rsp:
+            return rsp
+        time.sleep(0.05)
+    return None
 
 def main():
-    import argparse
-    ap = argparse.ArgumentParser(description="MyRISC-32 Debug CLI")
-    ap.add_argument("action", nargs="?", default="run", choices=["run", "build"])
-    ap.add_argument("--no-build", action="store_true")
-    args = ap.parse_args()
+    # Cleanup stale state
+    subprocess.run(['pkill', '-9', '-x', 'vvp'], capture_output=True)
+    for p in (FIFO, RSP):
+        try: os.unlink(p)
+        except: pass
 
-    if args.action == "build":
-        return build()
+    # Build
+    build()
+    print(f"Build: {VVP}", flush=True)
 
-    if not args.no_build:
-        build()
+    # Create FIFO
+    os.mkfifo(FIFO)
+    print(f"FIFO: {FIFO}", flush=True)
 
-    # Clean IPC files
-    try: CMD_FILE.unlink()
-    except: pass
-    try: RSP_FILE.unlink()
-    except: pass
-    time.sleep(0.1)
+    # Open FIFO O_RDWR BEFORE starting VVP
+    # VVP opens FIFO O_RDONLY in initial block. If FIFO has a writer (us),
+    # VVP's $fopen returns immediately and simulation proceeds.
+    fifo_fd = os.open(FIFO, os.O_RDWR)
+    print(f"FIFO writer opened", flush=True)
 
-    # Start vvp
-    print("Starting simulation...")
+    # Start VVP (stdout to devnull for speed)
     proc = subprocess.Popen(
-        ["/tmp/cputb_remote"],
+        [VVP],
         stdin=subprocess.DEVNULL,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         cwd=HERE,
     )
+    print(f"VVP PID: {proc.pid}", flush=True)
 
-    # Wait for initial RSP file
-    deadline = time.monotonic() + 5
-    state_lines = []
-    while time.monotonic() < deadline:
-        if RSP_FILE.exists():
-            state_lines = [l.strip() for l in RSP_FILE.read_text().strip().split("\n")]
-            RSP_FILE.unlink()
-            break
-        time.sleep(0.05)
-
-    if not state_lines:
-        print("ERROR: simulation didn't produce initial state")
+    # Step 1: Wait for INIT RSP (includes initial state dump)
+    rsp = wait_rsp(timeout=10)
+    if rsp is None:
+        print("TIMEOUT: no initial RSP", file=sys.stderr)
         proc.terminate()
         sys.exit(1)
+    print("=== INIT RSP ===")
+    for l in rsp.strip().split('\n'):
+        if '=' in l and (l.startswith('pc=') or l.startswith('r') or l.startswith('cycles')):
+            print(f"  {l}")
+        elif l in ('.', ''):
+            pass
+        else:
+            print(f"  {l}")
 
-    # Launch CLI
-    cli = MyRISC32DebugCLI(vvp_proc=proc)
-    cli._parse_state(state_lines)
-    print(cli.intro)
-    if cli.last_state:
-        cli._show_state(cli.last_state)
+    # VVP opened FIFO in initial block and is now at ST_HALT waiting in $fgets.
+    # We write commands to the FIFO.
+    print("\nReady. Sending commands...", flush=True)
 
-    # Handle Ctrl+C gracefully
-    def sighandler(sig, frame):
-        print()
-        cli.do_quit("")
-    signal.signal(signal.SIGINT, sighandler)
+    # Step 3: Interactive command loop
+    commands = []
+    if len(sys.argv) > 1:
+        commands = sys.argv[1:]
+    else:
+        commands = ["halt", "regs", "step 1", "regs", "run 5", "halt", "regs", "quit"]
 
-    try:
-        cli.cmdloop()
-    except KeyboardInterrupt:
-        cli.do_quit("")
-    except Exception:
-        pass
+    for cmd in commands:
+        if cmd == "quit":
+            os.write(fifo_fd, b"quit\n")
+            print("quit → VVP should exit", flush=True)
+            break
 
+        os.write(fifo_fd, (cmd + "\n").encode())
+        print(f"> {cmd}", flush=True)
+
+        rsp = wait_rsp(timeout=15)
+        if rsp is None:
+            print(f"  [TIMEOUT] no response for '{cmd}'", flush=True)
+            break
+
+        print(f"  ({len(rsp)} bytes)", flush=True)
+        for l in rsp.strip().split('\n'):
+            if '=' in l or 'halted' in l or 'state' in l:
+                print(f"  {l}")
+
+    # Cleanup
+    os.close(fifo_fd)
+    proc.terminate()
+    proc.wait(2)
+    for p in (FIFO, RSP):
+        try: os.unlink(p)
+        except: pass
+    print("Done.")
 
 if __name__ == "__main__":
     main()
