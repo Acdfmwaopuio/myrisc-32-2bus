@@ -8,16 +8,15 @@ Usage:
   ./debug_cli.py build       # Just build
 
 Protocol:
-  /tmp/dbg_cmd.txt  → CLI writes command here
-  /tmp/dbg_rsp.txt  → Testbench writes response here
+  /tmp/dbg_cmd.txt  → CLI writes command
+  /tmp/dbg_rsp.txt  → Testbench writes response
 
   Handshake:
-    1. CLI deletes both files
-    2. CLI writes command to cmd file, fsync
-    3. CLI sends "continue\\n" to vvp's stdin
-    4. Testbench reads cmd file, overwrites it with "OK\\n" (ACK)
-    5. Testbench processes command, writes rsp file, calls $stop
-    6. CLI waits for rsp file, reads it, deletes
+    1. CLI deletes RSP, writes CMD
+    2. Testbench polls CMD, reads it, processes
+    3. Testbench overwrites RSP with state
+    4. CLI polls RSP, reads it, deletes
+  No VVP stdin interaction needed — pure file-based polling.
 """
 
 import cmd
@@ -30,26 +29,16 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 
-# IPC files in /tmp (avoid SSD wear, race-safe with tmpfs)
 CMD_FILE = Path("/tmp/dbg_cmd.txt")
 RSP_FILE = Path("/tmp/dbg_rsp.txt")
 
 
-def _delete_both():
-    for f in (CMD_FILE, RSP_FILE):
-        try:
-            f.unlink()
-        except FileNotFoundError:
-            pass
-
-
 def _write_cmd(text: str):
-    """Delete both, write cmd, fsync."""
-    _delete_both()
-    time.sleep(0.03)
+    """Delete RSP, write cmd."""
+    try: RSP_FILE.unlink()
+    except FileNotFoundError: pass
+    time.sleep(0.02)
     CMD_FILE.write_text(text.strip() + "\n")
-    # ensure written to disk / tmpfs
-    CMD_FILE.touch()
 
 
 def _wait_rsp(timeout=5.0) -> list[str]:
@@ -77,20 +66,12 @@ Type 'help' for commands.
         super().__init__()
         self.vvp_proc = vvp_proc
         self.last_state = {}
-        self._delete_on_quit = True
 
     # ─── IPC ────────────────────────────────────────────
 
     def _interact(self, cmd_text: str, timeout=5.0) -> list[str]:
-        """Write cmd → continue vvp → wait for rsp."""
+        """Write cmd → poll rsp."""
         _write_cmd(cmd_text)
-        time.sleep(0.05)
-        if self.vvp_proc:
-            try:
-                self.vvp_proc.stdin.write(b"continue\n")
-                self.vvp_proc.stdin.flush()
-            except BrokenPipeError:
-                pass
         return _wait_rsp(timeout)
 
     # ─── State parsing ─────────────────────────────────
@@ -156,6 +137,10 @@ Type 'help' for commands.
             print(f"  {name:5s}(r{rn}) = 0x{val}")
 
     # ─── Commands ──────────────────────────────────────
+
+    def do_s(self, arg):
+        """s [n] — shortcut for step"""
+        return self.do_step(arg)
 
     def do_step(self, arg):
         """step [n] — Execute N instructions then halt."""
@@ -238,8 +223,6 @@ Type 'help' for commands.
         if self.vvp_proc:
             try:
                 _write_cmd("quit")
-                self.vvp_proc.stdin.write(b"continue\n")
-                self.vvp_proc.stdin.flush()
             except Exception:
                 pass
             try:
@@ -247,7 +230,10 @@ Type 'help' for commands.
                 self.vvp_proc.wait(timeout=2)
             except Exception:
                 self.vvp_proc.kill()
-        _delete_both()
+        try: CMD_FILE.unlink()
+        except: pass
+        try: RSP_FILE.unlink()
+        except: pass
         print("Bye!")
         return True
 
@@ -256,18 +242,18 @@ Type 'help' for commands.
     def do_help(self, _arg):
         """Show help."""
         print()
-        print("  step [n]     Step N instructions")
-        print("  run|go       Run until breakpoint")
-        print("  regs|reg [n] Dump registers")
-        print("  pc           Show program counter")
-        print("  mem <a> [n]  Dump N words from addr")
-        print("  break <a>    Set / list / del breakpoint")
-        print("  halt         Stop execution")
-        print("  reset        Reset CPU")
-        print("  cycles       Show counts")
-        print("  quit|exit    Exit")
+        print("  s [n]         Step N instructions (alias for step)")
+        print("  step [n]      Step N instructions")
+        print("  run|go        Run until breakpoint")
+        print("  regs|reg [n]  Dump registers")
+        print("  pc            Show program counter")
+        print("  mem <a> [n]   Dump N words from addr")
+        print("  break <a>     Set / list / del breakpoint")
+        print("  halt          Stop execution")
+        print("  reset         Reset CPU")
+        print("  cycles        Show counts")
+        print("  quit|exit     Exit")
         print()
-        self._interact("help")
 
     def default(self, line):
         if line.strip():
@@ -315,44 +301,37 @@ def main():
     if not args.no_build:
         build()
 
-    _delete_both()
+    # Clean IPC files
+    try: CMD_FILE.unlink()
+    except: pass
+    try: RSP_FILE.unlink()
+    except: pass
     time.sleep(0.1)
 
     # Start vvp
     print("Starting simulation...")
     proc = subprocess.Popen(
         ["/tmp/cputb_remote"],
-        stdin=subprocess.PIPE,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        bufsize=1,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
         cwd=HERE,
     )
 
-    # Wait for initial halt (scan vvp output for "Halted")
-    ready = False
-    for line in proc.stdout:
-        line = line.rstrip()
-        print(f"  [vvp] {line}")
-        if "Halted" in line and "time=" in line:
+    # Wait for initial RSP file
+    deadline = time.monotonic() + 5
+    state_lines = []
+    while time.monotonic() < deadline:
+        if RSP_FILE.exists():
+            state_lines = [l.strip() for l in RSP_FILE.read_text().strip().split("\n")]
+            RSP_FILE.unlink()
             break
-        if "Ready" in line:
-            ready = True
-        if "Wait" in line:
-            ready = True
+        time.sleep(0.05)
 
-    if not ready:
-        print("ERROR: simulation didn't start properly")
+    if not state_lines:
+        print("ERROR: simulation didn't produce initial state")
         proc.terminate()
         sys.exit(1)
-
-    # Read initial state from RSP_FILE
-    time.sleep(0.1)
-    state_lines = []
-    if RSP_FILE.exists():
-        state_lines = [l.strip() for l in RSP_FILE.read_text().strip().split("\n")]
-        RSP_FILE.unlink()
 
     # Launch CLI
     cli = MyRISC32DebugCLI(vvp_proc=proc)
@@ -371,8 +350,8 @@ def main():
         cli.cmdloop()
     except KeyboardInterrupt:
         cli.do_quit("")
-    except BrokenPipeError:
-        print("\n[vvp] Simulation ended.")
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":

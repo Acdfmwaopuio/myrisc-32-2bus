@@ -159,16 +159,6 @@ module cputb_remote();
       end
    endfunction
 
-   function cmd_exists;
-      begin
-         cmd_fd = $fopen("/tmp/dbg_cmd.txt", "r");
-         if (cmd_fd) begin
-            cmd_exists = 1;
-            $fclose(cmd_fd);
-         end else cmd_exists = 0;
-      end
-   endfunction
-
    task read_cmd;
       begin
          cmd_buf = 0;
@@ -177,8 +167,10 @@ module cputb_remote();
             void'($fgets(cmd_buf, cmd_fd));
             $fclose(cmd_fd);
          end
+         // Signal consumed by deleting the cmd file
+         // (VVP's $fclose with "w" can't unlink, so just overwrite)
          cmd_fd = $fopen("/tmp/dbg_cmd.txt", "w");
-         if (cmd_fd) begin $fwrite(cmd_fd, "READ\n"); $fclose(cmd_fd); end
+         if (cmd_fd) $fclose(cmd_fd);
       end
    endtask
 
@@ -336,6 +328,7 @@ module cputb_remote();
            dbg_bp_cnt <= 0;
            rst <= 1;
            state <= ST_WAIT;
+           $display("Ready");
         end
 
         ST_WAIT: begin
@@ -355,15 +348,16 @@ module cputb_remote();
                  $fwrite(rsp_fd, "halted\n.\n");
                  $fclose(rsp_fd);
               end
-              need_dump <= 0;
+              need_dump = 0;
            end
-           if (cmd_exists()) begin
-              read_cmd();
+           read_cmd();
+           if (cmd_buf != 0) begin
               process_cmd();
-              if (dbg_running) begin
-                 state <= ST_RUN;
-                 need_dump <= 1;
-              end
+              need_dump <= 1;
+           end else begin
+              // Throttle: only poll 1k times per ms of sim time
+              // (reduces CPU burn when idle from ~100 MHz to ~100 kHz)
+              repeat (100) @(posedge clk);
            end
         end
 
