@@ -81,6 +81,10 @@ cputb-dbgr-v2:
 	@test -p /tmp/debugger.fifo || { mkfifo /tmp/debugger.fifo; echo "创建 FIFO：/tmp/debugger.fifo"; }
 	@echo "运行：cd $(CURDIR) && vvp /tmp/dbgr_v2.vvp"
 
+cputb-dbgr-v2-fastrun:
+	/tmp/dbgr_v2.vvp & cat >/tmp/debugger.fifo 
+
+
 # 清理残留 VVP 进程和 FIFO
 clean-vvp:
 	@pkill -9 -x vvp 2>/dev/null || true

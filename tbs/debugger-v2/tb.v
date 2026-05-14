@@ -187,6 +187,7 @@ module cputb_dbgr;
          $display("  Instruction execution:");
          $display("    exec N            Execute N instructions");
          $display("    jmp 0xN / jmp N   Execute until PC == N (hex/dec)");
+         $display("    run               Run until breakpoint");
          $display("");
          $display("  Dump:");
          $display("    dump reg          Dump all registers");
@@ -281,6 +282,27 @@ module cputb_dbgr;
                           while (soc.cu.pc.pointing < val) exec_one_inst();
                           $display(">> done: reached PC=0x%h", soc.cu.pc.pointing);
                        end
+                    end
+
+                    "run": begin
+                       reg hit;
+                       integer bi;
+                       hit = 0;
+                       $display(">> run (breakpoints active, PC=0x%h)", soc.cu.pc.pointing);
+                       while (!hit) begin
+                          exec_one_inst();
+                          if (bp_cnt > 0) begin
+                             bi = 0;
+                             while (bi < bp_cnt && !hit) begin
+                                if (bp[bi] == soc.cu.pc.pointing) begin
+                                   $display(">> BREAKPOINT %0d hit at PC=0x%h", bi, soc.cu.pc.pointing);
+                                   hit = 1;
+                                end
+                                bi = bi + 1;
+                             end
+                          end
+                       end
+                       $display(">> run stopped (PC=0x%h)", soc.cu.pc.pointing);
                     end
 
                     "dump": begin
