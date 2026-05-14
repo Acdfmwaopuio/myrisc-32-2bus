@@ -73,7 +73,21 @@ full_c_compile:
 	@echo ""
 	@echo " 完成：$(main_src) → data/ram_init.hex"
 
+# 许可驱动调试测试平台（FIFO 输入 + $display 输出，配合 cat > fifo 使用）
+# 注意：vvp 需从项目目录运行，否则 $readmemh 找不到 data/ 下的文件
+cputb-dbgr-v2:
+	iverilog -g 2012 -s cputb_dbgr -o /tmp/dbgr_v2.vvp $(srcs) tbs/debugger-v2/tb.v
+	@echo "编译成功：/tmp/dbgr_v2.vvp"
+	@test -p /tmp/debugger.fifo || { mkfifo /tmp/debugger.fifo; echo "创建 FIFO：/tmp/debugger.fifo"; }
+	@echo "运行：cd $(CURDIR) && vvp /tmp/dbgr_v2.vvp"
+
+# 清理残留 VVP 进程和 FIFO
+clean-vvp:
+	@pkill -9 -x vvp 2>/dev/null || true
+	@rm -f /tmp/debugger.fifo /tmp/dbg_cmd.fifo /tmp/dbg_rsp.txt /tmp/cmd_bytes.txt /tmp/sim_v2.txt
+	@echo "已清理 VVP 进程和临时文件"
+
 # 清理
-clean:
-	rm -f /tmp/a.out /tmp/tb /tmp/addi_tb *.vcd
+clean: clean-vvp
+	rm -f /tmp/a.out /tmp/tb /tmp/addi_tb /tmp/dbgr_v2.vvp /tmp/a_remote.vvp *.vcd
 

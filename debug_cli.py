@@ -107,30 +107,66 @@ def main():
     print("\nReady. Sending commands...", flush=True)
 
     # Step 3: Interactive command loop
-    commands = []
-    if len(sys.argv) > 1:
-        commands = sys.argv[1:]
-    else:
-        commands = ["halt", "regs", "step 1", "regs", "run 5", "halt", "regs", "quit"]
-
-    for cmd in commands:
-        if cmd == "quit":
+    def send_cmd(cmd):
+        """Send one command and print response. Returns False if should exit."""
+        if cmd in ("quit", "exit"):
             os.write(fifo_fd, b"quit\n")
-            print("quit → VVP should exit", flush=True)
-            break
-
+            print("quit")
+            return False
         os.write(fifo_fd, (cmd + "\n").encode())
-        print(f"> {cmd}", flush=True)
-
         rsp = wait_rsp(timeout=15)
         if rsp is None:
-            print(f"  [TIMEOUT] no response for '{cmd}'", flush=True)
-            break
-
-        print(f"  ({len(rsp)} bytes)", flush=True)
+            print(f"  [TIMEOUT] no response for '{cmd}'")
+            return False
         for l in rsp.strip().split('\n'):
             if '=' in l or 'halted' in l or 'state' in l:
                 print(f"  {l}")
+        return True
+
+    if len(sys.argv) > 1:
+        # Batch mode: comma-separated or space-separated arguments
+        for arg in sys.argv[1:]:
+            for cmd in arg.split(','):
+                cmd = cmd.strip()
+                if cmd:
+                    print(f"> {cmd}", flush=True)
+                    if not send_cmd(cmd):
+                        break
+    else:
+        # Interactive mode
+        print("\nMyRISC-32 Debug CLI. Type 'help' or '?' for commands, 'quit' to exit.")
+        try:
+            import readline
+        except ImportError:
+            pass
+        while True:
+            try:
+                cmd = input("> ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                break
+            if not cmd:
+                continue
+            if cmd in ("help", "?"):
+                print("  halt       — 暂停, 显示状态")
+                print("  regs       — 显示所有寄存器")
+                print("  s [n]      — 执行 n 条指令后暂停 (默认1)")
+                print("  step [n]   — 同上")
+                print("  run [n]    — 连续运行 n 条指令")
+                print("  go         — 连续运行")
+                print("  cycle [n]  — 执行 n 个时钟周期")
+                print("  mem addr   — 显示内存")
+                print("  break addr — 设置断点")
+                print("  reset      — 复位")
+                print("  quit/exit  — 退出")
+                continue
+            if cmd == "quit" or cmd == "exit":
+                if not send_cmd(cmd):
+                    break
+                break
+            print(f"> {cmd}", flush=True)
+            if not send_cmd(cmd):
+                break
 
     # Cleanup
     os.close(fifo_fd)

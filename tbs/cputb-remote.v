@@ -168,10 +168,25 @@ module cputb_remote();
    endtask
 
    task read_cmd;
+      reg [255:0] rev;
+      reg [7:0] i, len;
       begin
          cmd_buf = 0;
          if (cmd_fd) begin
             void'($fgets(cmd_buf, cmd_fd));
+            // $fgets stores bytes reversed (last char at bit 0).
+            // Reverse and LSB-align so first char is at bit 0.
+            if (cmd_buf != 0) begin
+               rev = cmd_buf;
+               cmd_buf = 0;
+               // Find string length (non-zero bytes from bit 0 upward)
+               len = 0;
+               for (i = 0; i < 32; i = i + 1)
+                  if (rev[8*i +: 8] != 0) len = i + 1;
+               // Reverse bytes into correct order at bit 0
+               for (i = 0; i < len; i = i + 1)
+                  cmd_buf[8*i +: 8] = rev[8*(len-1-i) +: 8];
+            end
          end
       end
    endtask

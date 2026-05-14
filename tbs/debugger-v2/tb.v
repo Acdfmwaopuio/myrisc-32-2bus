@@ -1,0 +1,411 @@
+// ============================================================
+//  cputb-dbgr-v2 — 许可驱动的 MyRISC-32 调试器
+//
+//  基于 testclk 设计模式：
+//    1. 时钟由许可驱动（cycle=N / exec=N）
+//    2. initial 块串行执行（无状态机）
+//    3. $fgets 阻塞 → $sscanf 解析 → 吐时钟 → $display 输出
+//    4. $feof 检测写端断开 → 自动重连
+//
+//  用户只需要:
+//    $ cat > /tmp/debugger.fifo
+//    > cycle=5
+//    > exec=3
+//    > dump reg
+//    > ^D (断连)
+//
+//  所有输出走 $display 到 stdout。
+// ============================================================
+
+`timescale 1ns/1ns
+
+module cputb_dbgr;
+
+   // ===== 配置参数 =====
+   parameter MAX_INST_TIMEOUT = 100000;   // 单条指令最大时钟周期
+
+   // ===== 信号 =====
+   reg clk = 0, rst = 0;
+   reg [31:0] cycle_count = 0;
+
+   integer fd;
+   integer val, addr_val, data_val, cnt_val;
+   integer i, ret;
+   reg [8*256:1] line;
+   reg [8*64:1]  tok1, tok2;
+
+   // 指令完成标志
+   wire prtf = soc.cu.req_ready &&
+        soc.cu.mc.step == 0 && soc.cu.mc.opcode != 0;
+
+   // 断点阵列 (最多 8 个)
+   reg [31:0] bp [0:7];
+   reg [2:0]  bp_cnt = 0;
+
+   // ===== SoC 实例化 =====
+   myrisc32_soc soc(.clk(clk), .rst(rst), .exti(5'b0));
+
+   // ========================================================
+   //  时钟原语
+   // ========================================================
+
+   // 吐一个完整时钟周期（正沿 + 负沿 + delta 让 NBA 传播）
+   task tick;
+      begin
+         #5 clk = 1;
+         #0;                      // ← 必须！让 @(posedge clk) 的 NBA 生效
+         #5 clk = 0;
+         #0;
+         cycle_count = cycle_count + 1;
+      end
+   endtask
+
+   // 吐 N 个时钟周期
+   task tick_n;
+      input integer n;
+      integer i;
+      begin
+         for (i = 0; i < n; i = i + 1) tick();
+      end
+   endtask
+
+   // ========================================================
+   //  指令执行
+   // ========================================================
+
+   // 等待一条指令完成（prtf 上升沿）
+   task exec_one_inst;
+      reg prtf_prev, prtf_cur;
+      reg done;
+      integer timeout;
+      begin
+         prtf_prev = prtf;
+         timeout = 0;
+         done = 0;
+         while (!done) begin
+            tick();
+            prtf_cur = prtf;
+            if (prtf_cur && !prtf_prev) done = 1;  // prtf↑ = 指令完成
+            prtf_prev = prtf_cur;
+            timeout = timeout + 1;
+            if (timeout > MAX_INST_TIMEOUT) begin
+               $display(">> [WARN] instruction timeout (%0d cycles, PC=0x%h)",
+                        MAX_INST_TIMEOUT, soc.cu.pc.pointing);
+               done = 1;
+            end
+         end
+      end
+   endtask
+
+   // ========================================================
+   //  导出任务
+   // ========================================================
+
+   task dump_regs;
+      integer ri;
+      begin
+         $display("===== Registers =====");
+         $display("  PC      = 0x%08h", soc.cu.pc.pointing);
+         $display("  next_instr = 0x%08h", soc.cu.id.instruct);
+         $display("  r0 (zero) = 0x%08h", 32'h0);
+         for (ri = 1; ri <= 15; ri = ri + 1)
+            $display("  r%-2d       = 0x%08h", ri, soc.cu.rf.regs[ri]);
+         $display("  cycles    = %0d", cycle_count);
+      end
+   endtask
+
+   task dump_one_reg;
+      input integer idx;
+      begin
+         if (idx == 0)
+            $display("  r0 (zero) = 0x%08h", 32'h0);
+         else if (idx >= 1 && idx <= 15)
+            $display("  r%d = 0x%08h", idx, soc.cu.rf.regs[idx]);
+         else
+            $display("  [ERROR] r%d out of range (0-15)", idx);
+      end
+   endtask
+
+   task dump_mem;
+      input integer start_addr;
+      input integer word_count;
+      integer mi;
+      reg [31:0] addr, dword;
+      begin
+         $display("===== Memory (addr:word) =====");
+         for (mi = 0; mi < word_count; mi = mi + 1) begin
+            addr = start_addr + (mi << 2);
+            dword[7:0]   = soc.nb.mem.sram.data[addr];
+            dword[15:8]  = soc.nb.mem.sram.data[addr+1];
+            dword[23:16] = soc.nb.mem.sram.data[addr+2];
+            dword[31:24] = soc.nb.mem.sram.data[addr+3];
+            $display("  0x%08h: 0x%08h", addr, dword);
+         end
+      end
+   endtask
+
+   // ========================================================
+   //  写任务（时钟停摆时直接赋值）
+   // ========================================================
+
+   task write_reg;
+      input integer idx;
+      input [31:0] val;
+      begin
+         if (idx >= 1 && idx <= 15) begin
+            soc.cu.rf.regs[idx] = val;
+            $display(">> reg[%0d] <= 0x%08h", idx, val);
+         end else
+            $display("  [ERROR] r%d is read-only", idx);
+      end
+   endtask
+
+   task write_mem;
+      input integer addr;
+      input [31:0] val;
+      begin
+         soc.nb.mem.sram.data[addr]   = val[7:0];
+         soc.nb.mem.sram.data[addr+1] = val[15:8];
+         soc.nb.mem.sram.data[addr+2] = val[23:16];
+         soc.nb.mem.sram.data[addr+3] = val[31:24];
+         $display(">> mem[0x%h] <= 0x%08h", addr, val);
+      end
+   endtask
+
+   // ========================================================
+   //  帮助
+   // ========================================================
+
+   task print_help;
+      begin
+         $display("================================================");
+         $display("  cputb-dbgr-v2 — MyRISC-32 Debugger");
+         $display("");
+         $display("  Clock control:");
+         $display("    cycle=N           Run clk for N cycles");
+         $display("");
+         $display("  Instruction execution:");
+         $display("    exec=N            Execute N instructions");
+         $display("    jmp to=N          Execute until PC == N (dec)");
+         $display("    jmp to=0xN        Execute until PC == N (hex)");
+         $display("");
+         $display("  Dump:");
+         $display("    dump reg          Dump all registers");
+         $display("    dump reg idx=N    Dump one register");
+         $display("    dump mem addr=N   Dump 1 word at addr N");
+         $display("    dump mem addr=N cnt=M   Dump M words");
+         $display("");
+         $display("  Write:");
+         $display("    write reg idx=N val=M   Write M to rN");
+         $display("    write mem addr=N val=M  Write M to mem[N]");
+         $display("");
+         $display("  Breakpoints:");
+         $display("    break set N       Set breakpoint at PC=N");
+         $display("    break list        List breakpoints");
+         $display("    break del N       Delete breakpoint N");
+         $display("");
+         $display("  Misc:");
+         $display("    reset             Reset CPU");
+         $display("    help              This help");
+         $display("    quit              $finish");
+         $display("================================================");
+      end
+   endtask
+
+   // ========================================================
+   //  FIFO 主循环
+   //
+   //  三层阻塞，零轮询：
+   //    1. $fopen  → 阻塞等写端连接
+   //    2. $fgets  → 阻塞等命令到达
+   //    3. $feof   → 写端断开后返回 1，自动重连
+   // ========================================================
+
+   initial begin
+      // 上电复位
+      $display("--- CPU reset ---");
+      rst = 1;
+      tick_n(5);
+      rst = 0;
+      $display("--- Ready (PC=0x%h, instr=0x%08h) ---",
+               soc.cu.pc.pointing, soc.cu.id.instruct);
+
+      while (1) begin
+         $display("--- Opening FIFO: /tmp/debugger.fifo ---");
+         fd = $fopen("/tmp/debugger.fifo", "r");
+
+         if (fd == 0) begin
+            $display("FIFO open failed, retrying in 1000ns...");
+            #1000;
+         end else begin
+            $display("--- Writer connected ---");
+
+            while (!$feof(fd)) begin
+               ret = $fgets(line, fd);
+               if (ret) begin
+
+                  // ============ 简单单令牌命令 ============
+
+                  // cycle=N
+                  if ($sscanf(line, "cycle=%d", val) == 1) begin
+                     $display(">> cycle=%0d", val);
+                     tick_n(val);
+                     $display(">> done: %0d cycles (total %0d)", val, cycle_count);
+                  end
+
+                  // exec=N
+                  else if ($sscanf(line, "exec=%d", val) == 1) begin
+                     $display(">> exec=%0d inst (PC=0x%h)", val, soc.cu.pc.pointing);
+                     for (i = 0; i < val; i = i + 1) begin
+                        exec_one_inst();
+                     end
+                     $display(">> done: %0d inst, PC=0x%h", val, soc.cu.pc.pointing);
+                  end
+
+                  // jmp to=0xN (十六进制)
+                  else if ($sscanf(line, "jmp to=0x%h", val) == 1) begin
+                     if (soc.cu.pc.pointing >= val) begin
+                        $display(">> PC already >= 0x%h (current=0x%h)", val, soc.cu.pc.pointing);
+                     end else begin
+                        $display(">> jmp to=0x%h from PC=0x%h (%0d inst)",
+                                 val, soc.cu.pc.pointing, val - soc.cu.pc.pointing);
+                        while (soc.cu.pc.pointing < val) exec_one_inst();
+                        $display(">> done: reached PC=0x%h", soc.cu.pc.pointing);
+                     end
+                  end
+
+                  // jmp to=N (十进制)
+                  else if ($sscanf(line, "jmp to=%d", val) == 1) begin
+                     if (soc.cu.pc.pointing >= val) begin
+                        $display(">> PC already >= %0d (current=0x%h)", val, soc.cu.pc.pointing);
+                     end else begin
+                        $display(">> jmp to=%0d from PC=0x%h (%0d inst)",
+                                 val, soc.cu.pc.pointing, val - soc.cu.pc.pointing);
+                        while (soc.cu.pc.pointing < val) exec_one_inst();
+                        $display(">> done: reached PC=%0d (0x%h)", soc.cu.pc.pointing, soc.cu.pc.pointing);
+                     end
+                  end
+
+                  // ============ 多令牌命令 ============
+
+                  else begin
+                     tok1 = ""; tok2 = "";
+                     ret = $sscanf(line, "%s %s", tok1, tok2);
+
+                     case (tok1)
+
+                       "dump": begin
+                          case (tok2)
+                            "reg": begin
+                               if ($sscanf(line, "dump reg idx=%d", val) == 1)
+                                  dump_one_reg(val);
+                               else
+                                  dump_regs();
+                            end
+                            "mem": begin
+                               ret = $sscanf(line, "dump mem addr=%d cnt=%d", addr_val, cnt_val);
+                               if (ret >= 2)
+                                  dump_mem(addr_val, cnt_val);
+                               else if ($sscanf(line, "dump mem addr=%d", addr_val) == 1)
+                                  dump_mem(addr_val, 1);
+                               else
+                                  $display("  [ERROR] usage: dump mem addr=N [cnt=M]");
+                            end
+                            default: $display("  [ERROR] unknown dump target: %s", tok2);
+                          endcase
+                       end
+
+                       "write": begin
+                          case (tok2)
+                            "reg": begin
+                               if ($sscanf(line, "write reg idx=%d val=%d", addr_val, data_val) == 2)
+                                  write_reg(addr_val, data_val);
+                               else
+                                  $display("  [ERROR] usage: write reg idx=N val=M");
+                            end
+                            "mem": begin
+                               if ($sscanf(line, "write mem addr=%d val=%d", addr_val, data_val) == 2)
+                                  write_mem(addr_val, data_val);
+                               else
+                                  $display("  [ERROR] usage: write mem addr=N val=M");
+                            end
+                            default: $display("  [ERROR] unknown write target: %s", tok2);
+                          endcase
+                       end
+
+                       "break": begin
+                          case (tok2)
+                            "set": begin
+                               if ($sscanf(line, "break set %d", val) == 1) begin
+                                  if (bp_cnt < 8) begin
+                                     bp[bp_cnt] = val;
+                                     $display(">> breakpoint %0d set at PC=0x%h", bp_cnt, val);
+                                     bp_cnt = bp_cnt + 1;
+                                  end else
+                                     $display("  [ERROR] max 8 breakpoints");
+                               end else
+                                  $display("  [ERROR] usage: break set N");
+                            end
+                            "list": begin
+                               if (bp_cnt == 0)
+                                  $display(">> No breakpoints");
+                               else begin
+                                  integer bi;
+                                  for (bi = 0; bi < bp_cnt; bi = bi + 1)
+                                     $display("  bp[%0d] = 0x%h", bi, bp[bi]);
+                               end
+                            end
+                            "del": begin
+                               if ($sscanf(line, "break del %d", val) == 1) begin
+                                  if (val >= 0 && val < bp_cnt) begin
+                                     for (i = val; i < bp_cnt - 1; i = i + 1)
+                                        bp[i] = bp[i+1];
+                                     bp_cnt = bp_cnt - 1;
+                                     $display(">> breakpoint %0d deleted", val);
+                                  end else
+                                     $display("  [ERROR] breakpoint %0d not found", val);
+                               end else
+                                  $display("  [ERROR] usage: break del N");
+                            end
+                            default: $display("  [ERROR] usage: break set|list|del");
+                          endcase
+                       end
+
+                       "reset": begin
+                          $display(">> Reset CPU");
+                          rst = 1;
+                          tick_n(5);
+                          rst = 0;
+                          cycle_count = 0;
+                          bp_cnt = 0;
+                          $display(">> Reset complete (PC=0x%h)", soc.cu.pc.pointing);
+                       end
+
+                       "help": print_help();
+
+                       "quit": begin
+                          $display(">> Quit");
+                          $finish;
+                       end
+
+                       default: $display("  [ERROR] unknown command: %s", tok1);
+                     endcase
+                  end
+               end
+            end
+
+            $display("--- Writer disconnected, reconnecting ---");
+            $fclose(fd);
+         end
+      end
+   end
+
+   // ===== 波形（可选） =====
+   initial begin
+`ifdef WAVE
+      $dumpfile("/tmp/wave-v2.vcd");
+      $dumpvars(0, cputb_dbgr);
+`endif
+   end
+
+endmodule
