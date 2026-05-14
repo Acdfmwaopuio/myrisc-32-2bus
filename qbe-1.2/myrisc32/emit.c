@@ -25,8 +25,8 @@ static struct {
 
 	{ Ocopy,   Ki, "mv %=, %0" },
 	{ Oswap,   Ki, "mv %?, %0\n\tmv %0, %1\n\tmv %1, %?" },
-	{ Oreqz,   Ki, "cmpu %=, %0, r0" },
 	{ Ornez,   Ki, "cmpu %=, %0, r0" },
+	/* Oreqz uses subi+addi (invert cmpu) — handled in emitins() */
 	{ Ocall,   Kw, "jalr %0" },
 	{ NOp, 0, 0 }
 };
@@ -299,12 +299,10 @@ emitins(Ins *i, Fn *fn, FILE *f)
 				rname[i->to.val],
 				rname[addr.val]);
 		} else if (rtype(addr) == RSlot) {
-			/* Address spilled to stack — load into t0 first */
 			int off = slot(addr, fn);
-			fprintf(f, "\tlw t0, sp, %d\n", off);
-			fprintf(f, "\t%s %s, t0, 0\n",
+			fprintf(f, "\t%s %s, sp, %d\n",
 				i->op == Oloadsb || i->op == Oloadub ? "lb" : "lw",
-				rname[i->to.val]);
+				rname[i->to.val], off);
 		} else {
 			Con *pc = &fn->con[addr.val];
 			if (pc->type == CAddr) {
@@ -423,6 +421,52 @@ emitins(Ins *i, Fn *fn, FILE *f)
 			}
 			if (!req(i->to, R))
 				emitf("mv %=, sp", i, fn, f);
+			break;
+		}
+	case Oreqz:
+		{
+			/* reqz rd, rs: rd = (rs == 0) ? 1 : 0
+			 * MyRISC-32 cmpu tests != 0, not == 0.  Use sub+addi
+			 * to invert:  rd = 0 - cmpu(rs, r0) + 1
+			 *   cmpu(rs, r0) = (rs != 0) ? 1 : 0
+			 *   sub t, r0, t   → (rs==0) ? 0 : -1
+			 *   addi rd, t, 1  → (rs==0) ? 1 : 0
+			 */
+			Ref rs = i->arg[0];
+			assert(isreg(rs));
+			fprintf(f, "\tcmpu %s, %s, r0\n", rname[T0], rname[rs.val]);
+			fprintf(f, "\tsub %s, r0, %s\n", rname[T0], rname[T0]);
+			fprintf(f, "\taddi %s, %s, 1\n",
+				rname[i->to.val], rname[T0]);
+			break;
+		}
+	case Ovastart:
+		{
+			/* Compute entry_sp = sp + frame, store to *ap.
+			 * Must use final fn->slot (may have grown after spills).
+			 */
+			int vsave = fn->vararg ? 16 : 0;
+			int frame = vsave + 8 + 4 * fn->slot;
+			for (int *pr = myrisc32_rclob; *pr >= 0; pr++)
+				if (fn->reg & BIT(*pr))
+					frame += 4;
+			frame = (frame + 3) & ~3;
+
+			Ref ap = i->arg[0];
+			fprintf(f, "\taddi %s, sp, %d\n", rname[T0], frame);
+			if (rtype(ap) == RTmp) {
+				/* ap in register: *(ap) = entry_sp */
+				fprintf(f, "\tsw %s, %s, 0\n",
+					rname[ap.val], rname[T0]);
+			} else if (rtype(ap) == RSlot) {
+				/* ap on stack: load address, then store */
+				int off = slot(ap, fn);
+				fprintf(f, "\tlw %s, sp, %d\n", rname[T1], off);
+				fprintf(f, "\tsw %s, %s, 0\n",
+					rname[T1], rname[T0]);
+			} else {
+				die("invalid Ovastart argument");
+			}
 			break;
 		}
 	case Obarrier:

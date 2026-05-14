@@ -190,7 +190,28 @@ selpar(Fn *fn, Ins *i0, Ins *i1)
 	ca = alloc((i1 - i0) * sizeof ca[0]);
 	curi = &insb[NIns];
 
-	cty = argsclass(i0, i1, ca, fn->vararg);
+	if (fn->vararg) {
+		/* Vararg: prologue saves a0-a3 at sp+0..sp+15. */
+		cty = argsclass(i0, i1, ca, 1);
+		fn->reg = myrisc32_argregs(CALL(cty), 0);
+		int param_ofs = 0;
+		for (i = i0, c = ca; i < i1; i++, c++) {
+			if (c->stk) {
+				Ref tmp = newtmp("abi", Kl, fn);
+				emit(Oload, c->cls, i->to, tmp, R);
+				emit(Oadd, Kl, tmp, TMP(SP), getcon(param_ofs, fn));
+				param_ofs += 4;
+			} else {
+				emit(Ocopy, c->cls, i->to, TMP(c->reg), R);
+			}
+		}
+		return (Params){
+			.stk = 0,
+			.ngp = (cty >> 4) & 15,
+		};
+	}
+
+	cty = argsclass(i0, i1, ca, 0);
 	fn->reg = myrisc32_argregs(CALL(cty), 0);
 
 	s = 2;  /* saved S0 (fp) and RA */
@@ -222,17 +243,6 @@ selvaarg(Fn *fn, Ins *i)
 	emit(Oload, Kl, loc, i->arg[0], R);
 }
 
-static void
-selvastart(Fn *fn, Params p, Ref ap)
-{
-	Ref rsave;
-
-	(void)fn;
-	rsave = newtmp("abi", Kl, fn);
-	emit(Ostorel, Kw, R, rsave, ap);
-	emit(Oaddr, Kl, rsave, SLOT(-p.stk), R);
-}
-
 void
 myrisc32_abi(Fn *fn)
 {
@@ -240,7 +250,6 @@ myrisc32_abi(Fn *fn)
 	Ins *i, *i0, *ip;
 	Insl *il;
 	int n;
-	Params p;
 
 	for (b = fn->start; b; b = b->link)
 		b->visit = 0;
@@ -249,7 +258,7 @@ myrisc32_abi(Fn *fn)
 	for (b = fn->start, i = b->ins; i < &b->ins[b->nins]; i++)
 		if (!ispar(i->op))
 			break;
-	p = selpar(fn, b->ins, i);
+	selpar(fn, b->ins, i);
 	n = b->nins - (i - b->ins) + (&insb[NIns] - curi);
 	i0 = alloc(n * sizeof(Ins));
 	ip = icpy(ip = i0, curi, &insb[NIns] - curi);
@@ -280,7 +289,8 @@ myrisc32_abi(Fn *fn)
 				i = i0;
 				break;
 			case Ovastart:
-				selvastart(fn, p, i->arg[0]);
+				/* Preserve for emit-time handling (final fn->slot needed). */
+				emiti(*i);
 				break;
 			case Ovaarg:
 				selvaarg(fn, i);
