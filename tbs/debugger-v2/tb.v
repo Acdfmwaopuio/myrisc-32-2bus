@@ -196,16 +196,16 @@ module cputb_dbgr;
          $display("  Instruction execution:");
          $display("    exec N / n [N]    Execute N instructions (default 1)");
          $display("    jmp 0xN / j 0xN    Set PC to N (hex/dec)");
-         $display("    run               Run until breakpoint");
+         $display("    run / r           Run until breakpoint");
          $display("");
          $display("  Dump:");
-         $display("    dump reg          Dump all registers");
-         $display("    dump reg N        Dump one register");
-         $display("    dump mem N [M]    Dump M words at addr N");
+         $display("    dump reg / d r    Dump all registers");
+         $display("    dump reg N / d r N  Dump one register");
+         $display("    dump mem N [M] / d m N [M]  Dump M words at addr N");
          $display("");
          $display("  Write:");
-         $display("    write reg idx val  Write val to rN");
-         $display("    write mem addr val Write val to mem[addr]");
+         $display("    write reg / w r     Write val to rN");
+         $display("    write mem / w m     Write val to mem[addr]");
          $display("");
          $display("  Breakpoints:");
          $display("    break set N / b s N   Set breakpoint at PC=N");
@@ -215,7 +215,7 @@ module cputb_dbgr;
          $display("  Misc:");
          $display("    reset / rs        Reset CPU");
          $display("    help / h          This help");
-         $display("    quit              $finish");
+         $display("    quit / q          $finish");
          $display("================================================");
       end
    endtask
@@ -306,16 +306,16 @@ module cputb_dbgr;
                        $display(">> run stopped (PC=0x%h)", soc.cu.pc.pointing);
                     end
 
-                    "dump": begin
+                    "dump", "d": begin  // d = dump
                        if ($sscanf(line, "%s %s", tok1, tok2) >= 2) begin
                           case (tok2)
-                            "reg": begin
+                            "reg", "r": begin  // r = register
                                if ($sscanf(line, "%s %s %d", tok1, tok2, val) >= 3)
                                   dump_one_reg(val);
                                else
                                   dump_regs();
                             end
-                            "mem": begin
+                            "mem", "m": begin  // m = memory
                                addr_val = 0; cnt_val = 1;
                                ret = $sscanf(line, "%s %s %d %d", tok1, tok2, addr_val, cnt_val);
                                if (ret >= 3)
@@ -329,10 +329,10 @@ module cputb_dbgr;
                           $display("  [ERROR] usage: dump reg|mem ...");
                     end
 
-                    "write": begin
+                    "write", "w": begin  // w = write
                        if ($sscanf(line, "%s %s", tok1, tok2) >= 2) begin
                           case (tok2)
-                            "reg": begin
+                            "reg", "r": begin  // r = register
                                // 支持 hex（0xdead）和 decimal（57005）
                                addr_val = 0; data_val = 0;
                                ret = $sscanf(line, "%s %s %d 0x%h", tok1, tok2, addr_val, data_val);
@@ -342,9 +342,10 @@ module cputb_dbgr;
                                else
                                   $display("  [ERROR] usage: write reg idx val");
                             end
-                            "mem": begin
+                            "mem", "m": begin  // m = memory
                                addr_val = 0; data_val = 0;
                                ret = $sscanf(line, "%s %s 0x%h 0x%h", tok1, tok2, addr_val, data_val);
+                               if (ret < 4) ret = $sscanf(line, "%s %s %d 0x%h", tok1, tok2, addr_val, data_val);
                                if (ret < 4) ret = $sscanf(line, "%s %s %d %d", tok1, tok2, addr_val, data_val);
                                if (ret >= 4)
                                   write_mem(addr_val, data_val);
