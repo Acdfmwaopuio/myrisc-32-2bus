@@ -18,6 +18,13 @@ build:
 	iverilog $(srcs) $(base_tb) $(flags)
 run:
 	$(cputb)
+
+# 远程调试测试平台（文件 IPC，配合 debug_cli.py 使用）
+cputb-remote:
+	iverilog -g 2012 -s cputb_remote -o /tmp/a_remote.vvp $(srcs) tbs/cputb-remote.v
+	@echo "编译成功：/tmp/a_remote.vvp"
+	@echo "运行：vvp /tmp/a_remote.vvp"
+
 test_intr:
 	iverilog $(srcs) tbs/cputb-exti.v \
 	-s cputb_exti -D test -D usart1_tty_rx -o "/tmp/a.out"
