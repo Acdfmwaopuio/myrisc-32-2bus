@@ -195,7 +195,7 @@ module cputb_dbgr;
          $display("");
          $display("  Instruction execution:");
          $display("    exec N / n [N]    Execute N instructions (default 1)");
-         $display("    jmp 0xN / jmp N   Set PC to N (hex/dec)");
+         $display("    jmp 0xN / j 0xN    Set PC to N (hex/dec)");
          $display("    run               Run until breakpoint");
          $display("");
          $display("  Dump:");
@@ -259,7 +259,7 @@ module cputb_dbgr;
                   case (tok1)
                     "cycle", "s": begin  // s = step(cycle)
                        val = 1;
-                       $sscanf(line, "%s %d", tok1, val);
+                       ret = $sscanf(line, "%s %d", tok1, val);
                        $display(">> cycle %0d", val);
                        tick_n(val);
                        $display(">> done: %0d cycles (total %0d)", val, cycle_count);
@@ -267,13 +267,13 @@ module cputb_dbgr;
 
                     "exec", "n": begin  // n = next(instruction)
                        val = 1;
-                       $sscanf(line, "%s %d", tok1, val);
+                       ret = $sscanf(line, "%s %d", tok1, val);
                        $display(">> exec %0d inst (PC=0x%h)", val, soc.cu.pc.pointing);
                        for (i = 0; i < val; i = i + 1) exec_one_inst();
                        $display(">> done: %0d inst, PC=0x%h", val, soc.cu.pc.pointing);
                     end
 
-                    "jmp": begin
+                    "jmp", "j": begin  // j = jump
                        val = 0;
                        if ($sscanf(line, "%s 0x%h", tok1, val) >= 2) begin
                           soc.cu.pc.data = val;
