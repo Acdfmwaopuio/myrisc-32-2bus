@@ -195,7 +195,7 @@ module cputb_dbgr;
          $display("");
          $display("  Instruction execution:");
          $display("    exec N / n [N]    Execute N instructions (default 1)");
-         $display("    jmp 0xN / jmp N   Execute until PC == N (hex/dec)");
+         $display("    jmp 0xN / jmp N   Set PC to N (hex/dec)");
          $display("    run               Run until breakpoint");
          $display("");
          $display("  Dump:");
@@ -208,9 +208,9 @@ module cputb_dbgr;
          $display("    write mem addr val Write val to mem[addr]");
          $display("");
          $display("  Breakpoints:");
-         $display("    break set N       Set breakpoint at PC=N");
-         $display("    break list        List breakpoints");
-         $display("    break del N       Delete breakpoint N");
+         $display("    break set N / b s N   Set breakpoint at PC=N");
+         $display("    break list / b l      List breakpoints");
+         $display("    break del N / b d N   Delete breakpoint N");
          $display("");
          $display("  Misc:");
          $display("    reset / rs        Reset CPU");
@@ -275,20 +275,14 @@ module cputb_dbgr;
 
                     "jmp": begin
                        val = 0;
-                       // 优先尝试十六进制（匹配 "jmp 0xN"）
                        if ($sscanf(line, "%s 0x%h", tok1, val) >= 2) begin
-                          // val 来自 0x 前缀 hex
+                          soc.cu.pc.data = val;
+                          $display(">> PC set to 0x%h", soc.cu.pc.pointing);
                        end else if ($sscanf(line, "%s %d", tok1, val) >= 2) begin
-                          // val 来自 decimal
+                          soc.cu.pc.data = val;
+                          $display(">> PC set to 0x%h", soc.cu.pc.pointing);
                        end else
-                          $display("  [ERROR] usage: jmp N  or  jmp 0xN");
-                       if (soc.cu.pc.pointing >= val) begin
-                          $display(">> PC already >= 0x%h (current=0x%h)", val, soc.cu.pc.pointing);
-                       end else begin
-                          $display(">> jmp to 0x%h from PC=0x%h", val, soc.cu.pc.pointing);
-                          while (soc.cu.pc.pointing < val) exec_one_inst();
-                          $display(">> done: reached PC=0x%h", soc.cu.pc.pointing);
-                       end
+                          $display("  [ERROR] usage: jmp 0xN  or  jmp N");
                     end
 
                     "run", "r": begin  // r = run
@@ -363,10 +357,10 @@ module cputb_dbgr;
                           $display("  [ERROR] usage: write reg|mem ...");
                     end
 
-                    "break": begin
+                    "break", "b": begin  // b = break
                        if ($sscanf(line, "%s %s", tok1, tok2) >= 2) begin
                           case (tok2)
-                            "set": begin
+                            "set", "s": begin  // s = set
                                if ($sscanf(line, "%s %s %d", tok1, tok2, val) >= 3) begin
                                   if (bp_cnt < 8) begin
                                      bp[bp_cnt] = val;
@@ -377,7 +371,7 @@ module cputb_dbgr;
                                end else
                                   $display("  [ERROR] usage: break set PC");
                             end
-                            "list": begin
+                            "list", "l": begin  // l = list
                                if (bp_cnt == 0)
                                   $display(">> No breakpoints");
                                else begin
@@ -386,7 +380,7 @@ module cputb_dbgr;
                                      $display("  bp[%0d] = 0x%h", bi, bp[bi]);
                                end
                             end
-                            "del": begin
+                            "del", "d": begin  // d = del
                                if ($sscanf(line, "%s %s %d", tok1, tok2, val) >= 3) begin
                                   if (val >= 0 && val < bp_cnt) begin
                                      for (i = val; i < bp_cnt - 1; i = i + 1)
