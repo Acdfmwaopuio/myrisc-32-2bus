@@ -191,10 +191,10 @@ module cputb_dbgr;
          $display("  cputb-dbgr-v2 — MyRISC-32 Debugger");
          $display("");
          $display("  Clock control:");
-         $display("    cycle N           Run clk for N cycles");
+         $display("    cycle N / s [N]   Run clk for N cycles (default 1)");
          $display("");
          $display("  Instruction execution:");
-         $display("    exec N            Execute N instructions");
+         $display("    exec N / n [N]    Execute N instructions (default 1)");
          $display("    jmp 0xN / jmp N   Execute until PC == N (hex/dec)");
          $display("    run               Run until breakpoint");
          $display("");
@@ -258,21 +258,19 @@ module cputb_dbgr;
 
                   case (tok1)
                     "cycle", "s": begin  // s = step(cycle)
-                       if ($sscanf(line, "%s %d", tok1, val) >= 2) begin
-                          $display(">> cycle %0d", val);
-                          tick_n(val);
-                          $display(">> done: %0d cycles (total %0d)", val, cycle_count);
-                       end else
-                          $display("  [ERROR] usage: cycle N");
+                       val = 1;
+                       $sscanf(line, "%s %d", tok1, val);
+                       $display(">> cycle %0d", val);
+                       tick_n(val);
+                       $display(">> done: %0d cycles (total %0d)", val, cycle_count);
                     end
 
                     "exec", "n": begin  // n = next(instruction)
-                       if ($sscanf(line, "%s %d", tok1, val) >= 2) begin
-                          $display(">> exec %0d inst (PC=0x%h)", val, soc.cu.pc.pointing);
-                          for (i = 0; i < val; i = i + 1) exec_one_inst();
-                          $display(">> done: %0d inst, PC=0x%h", val, soc.cu.pc.pointing);
-                       end else
-                          $display("  [ERROR] usage: exec N");
+                       val = 1;
+                       $sscanf(line, "%s %d", tok1, val);
+                       $display(">> exec %0d inst (PC=0x%h)", val, soc.cu.pc.pointing);
+                       for (i = 0; i < val; i = i + 1) exec_one_inst();
+                       $display(">> done: %0d inst, PC=0x%h", val, soc.cu.pc.pointing);
                     end
 
                     "jmp": begin
