@@ -120,7 +120,7 @@ module cputb_dbgr;
          if (idx == 0)
             $display("  r0 (zero) = 0x%08h", 32'h0);
          else if (idx >= 1 && idx <= 15)
-            $display("  r%d = 0x%08h", idx, soc.cu.rf.regs[idx]);
+            $display("  r%0d = 0x%08h", idx, soc.cu.rf.regs[idx]);
          else
             $display("  [ERROR] r%d out of range (0-15)", idx);
       end
@@ -182,22 +182,20 @@ module cputb_dbgr;
          $display("  cputb-dbgr-v2 — MyRISC-32 Debugger");
          $display("");
          $display("  Clock control:");
-         $display("    cycle=N           Run clk for N cycles");
+         $display("    cycle N           Run clk for N cycles");
          $display("");
          $display("  Instruction execution:");
-         $display("    exec=N            Execute N instructions");
-         $display("    jmp to=N          Execute until PC == N (dec)");
-         $display("    jmp to=0xN        Execute until PC == N (hex)");
+         $display("    exec N            Execute N instructions");
+         $display("    jmp 0xN / jmp N   Execute until PC == N (hex/dec)");
          $display("");
          $display("  Dump:");
          $display("    dump reg          Dump all registers");
-         $display("    dump reg idx=N    Dump one register");
-         $display("    dump mem addr=N   Dump 1 word at addr N");
-         $display("    dump mem addr=N cnt=M   Dump M words");
+         $display("    dump reg N        Dump one register");
+         $display("    dump mem N [M]    Dump M words at addr N");
          $display("");
          $display("  Write:");
-         $display("    write reg idx=N val=M   Write M to rN");
-         $display("    write mem addr=N val=M  Write M to mem[N]");
+         $display("    write reg idx val  Write val to rN");
+         $display("    write mem addr val Write val to mem[addr]");
          $display("");
          $display("  Breakpoints:");
          $display("    break set N       Set breakpoint at PC=N");
@@ -225,7 +223,7 @@ module cputb_dbgr;
       // 上电复位
       $display("--- CPU reset ---");
       rst = 1;
-      tick_n(5);
+      tick_n(1);
       rst = 0;
       $display("--- Ready (PC=0x%h, instr=0x%08h) ---",
                soc.cu.pc.pointing, soc.cu.id.instruct);
@@ -244,99 +242,103 @@ module cputb_dbgr;
                ret = $fgets(line, fd);
                if (ret) begin
 
-                  // ============ 简单单令牌命令 ============
+                  // ============ 统一多令牌解析 ============
+                  tok1 = ""; tok2 = "";
+                  ret = $sscanf(line, "%s", tok1);
 
-                  // cycle=N
-                  if ($sscanf(line, "cycle=%d", val) == 1) begin
-                     $display(">> cycle=%0d", val);
-                     tick_n(val);
-                     $display(">> done: %0d cycles (total %0d)", val, cycle_count);
-                  end
+                  case (tok1)
+                    "cycle": begin
+                       if ($sscanf(line, "%s %d", tok1, val) >= 2) begin
+                          $display(">> cycle %0d", val);
+                          tick_n(val);
+                          $display(">> done: %0d cycles (total %0d)", val, cycle_count);
+                       end else
+                          $display("  [ERROR] usage: cycle N");
+                    end
 
-                  // exec=N
-                  else if ($sscanf(line, "exec=%d", val) == 1) begin
-                     $display(">> exec=%0d inst (PC=0x%h)", val, soc.cu.pc.pointing);
-                     for (i = 0; i < val; i = i + 1) begin
-                        exec_one_inst();
-                     end
-                     $display(">> done: %0d inst, PC=0x%h", val, soc.cu.pc.pointing);
-                  end
+                    "exec": begin
+                       if ($sscanf(line, "%s %d", tok1, val) >= 2) begin
+                          $display(">> exec %0d inst (PC=0x%h)", val, soc.cu.pc.pointing);
+                          for (i = 0; i < val; i = i + 1) exec_one_inst();
+                          $display(">> done: %0d inst, PC=0x%h", val, soc.cu.pc.pointing);
+                       end else
+                          $display("  [ERROR] usage: exec N");
+                    end
 
-                  // jmp to=0xN (十六进制)
-                  else if ($sscanf(line, "jmp to=0x%h", val) == 1) begin
-                     if (soc.cu.pc.pointing >= val) begin
-                        $display(">> PC already >= 0x%h (current=0x%h)", val, soc.cu.pc.pointing);
-                     end else begin
-                        $display(">> jmp to=0x%h from PC=0x%h (%0d inst)",
-                                 val, soc.cu.pc.pointing, val - soc.cu.pc.pointing);
-                        while (soc.cu.pc.pointing < val) exec_one_inst();
-                        $display(">> done: reached PC=0x%h", soc.cu.pc.pointing);
-                     end
-                  end
+                    "jmp": begin
+                       val = 0;
+                       // 优先尝试十六进制（匹配 "jmp 0xN"）
+                       if ($sscanf(line, "%s 0x%h", tok1, val) >= 2) begin
+                          // val 来自 0x 前缀 hex
+                       end else if ($sscanf(line, "%s %d", tok1, val) >= 2) begin
+                          // val 来自 decimal
+                       end else
+                          $display("  [ERROR] usage: jmp N  or  jmp 0xN");
+                       if (soc.cu.pc.pointing >= val) begin
+                          $display(">> PC already >= 0x%h (current=0x%h)", val, soc.cu.pc.pointing);
+                       end else begin
+                          $display(">> jmp to 0x%h from PC=0x%h", val, soc.cu.pc.pointing);
+                          while (soc.cu.pc.pointing < val) exec_one_inst();
+                          $display(">> done: reached PC=0x%h", soc.cu.pc.pointing);
+                       end
+                    end
 
-                  // jmp to=N (十进制)
-                  else if ($sscanf(line, "jmp to=%d", val) == 1) begin
-                     if (soc.cu.pc.pointing >= val) begin
-                        $display(">> PC already >= %0d (current=0x%h)", val, soc.cu.pc.pointing);
-                     end else begin
-                        $display(">> jmp to=%0d from PC=0x%h (%0d inst)",
-                                 val, soc.cu.pc.pointing, val - soc.cu.pc.pointing);
-                        while (soc.cu.pc.pointing < val) exec_one_inst();
-                        $display(">> done: reached PC=%0d (0x%h)", soc.cu.pc.pointing, soc.cu.pc.pointing);
-                     end
-                  end
-
-                  // ============ 多令牌命令 ============
-
-                  else begin
-                     tok1 = ""; tok2 = "";
-                     ret = $sscanf(line, "%s %s", tok1, tok2);
-
-                     case (tok1)
-
-                       "dump": begin
+                    "dump": begin
+                       if ($sscanf(line, "%s %s", tok1, tok2) >= 2) begin
                           case (tok2)
                             "reg": begin
-                               if ($sscanf(line, "dump reg idx=%d", val) == 1)
+                               if ($sscanf(line, "%s %s %d", tok1, tok2, val) >= 3)
                                   dump_one_reg(val);
                                else
                                   dump_regs();
                             end
                             "mem": begin
-                               ret = $sscanf(line, "dump mem addr=%d cnt=%d", addr_val, cnt_val);
-                               if (ret >= 2)
+                               addr_val = 0; cnt_val = 1;
+                               ret = $sscanf(line, "%s %s %d %d", tok1, tok2, addr_val, cnt_val);
+                               if (ret >= 3)
                                   dump_mem(addr_val, cnt_val);
-                               else if ($sscanf(line, "dump mem addr=%d", addr_val) == 1)
-                                  dump_mem(addr_val, 1);
                                else
-                                  $display("  [ERROR] usage: dump mem addr=N [cnt=M]");
+                                  $display("  [ERROR] usage: dump mem addr [cnt]");
                             end
                             default: $display("  [ERROR] unknown dump target: %s", tok2);
                           endcase
-                       end
+                       end else
+                          $display("  [ERROR] usage: dump reg|mem ...");
+                    end
 
-                       "write": begin
+                    "write": begin
+                       if ($sscanf(line, "%s %s", tok1, tok2) >= 2) begin
                           case (tok2)
                             "reg": begin
-                               if ($sscanf(line, "write reg idx=%d val=%d", addr_val, data_val) == 2)
+                               // 支持 hex（0xdead）和 decimal（57005）
+                               addr_val = 0; data_val = 0;
+                               ret = $sscanf(line, "%s %s %d 0x%h", tok1, tok2, addr_val, data_val);
+                               if (ret < 4) ret = $sscanf(line, "%s %s %d %d", tok1, tok2, addr_val, data_val);
+                               if (ret >= 4) 
                                   write_reg(addr_val, data_val);
                                else
-                                  $display("  [ERROR] usage: write reg idx=N val=M");
+                                  $display("  [ERROR] usage: write reg idx val");
                             end
                             "mem": begin
-                               if ($sscanf(line, "write mem addr=%d val=%d", addr_val, data_val) == 2)
+                               addr_val = 0; data_val = 0;
+                               ret = $sscanf(line, "%s %s 0x%h 0x%h", tok1, tok2, addr_val, data_val);
+                               if (ret < 4) ret = $sscanf(line, "%s %s %d %d", tok1, tok2, addr_val, data_val);
+                               if (ret >= 4)
                                   write_mem(addr_val, data_val);
                                else
-                                  $display("  [ERROR] usage: write mem addr=N val=M");
+                                  $display("  [ERROR] usage: write mem addr val");
                             end
                             default: $display("  [ERROR] unknown write target: %s", tok2);
                           endcase
-                       end
+                       end else
+                          $display("  [ERROR] usage: write reg|mem ...");
+                    end
 
-                       "break": begin
+                    "break": begin
+                       if ($sscanf(line, "%s %s", tok1, tok2) >= 2) begin
                           case (tok2)
                             "set": begin
-                               if ($sscanf(line, "break set %d", val) == 1) begin
+                               if ($sscanf(line, "%s %s %d", tok1, tok2, val) >= 3) begin
                                   if (bp_cnt < 8) begin
                                      bp[bp_cnt] = val;
                                      $display(">> breakpoint %0d set at PC=0x%h", bp_cnt, val);
@@ -344,7 +346,7 @@ module cputb_dbgr;
                                   end else
                                      $display("  [ERROR] max 8 breakpoints");
                                end else
-                                  $display("  [ERROR] usage: break set N");
+                                  $display("  [ERROR] usage: break set PC");
                             end
                             "list": begin
                                if (bp_cnt == 0)
@@ -356,7 +358,7 @@ module cputb_dbgr;
                                end
                             end
                             "del": begin
-                               if ($sscanf(line, "break del %d", val) == 1) begin
+                               if ($sscanf(line, "%s %s %d", tok1, tok2, val) >= 3) begin
                                   if (val >= 0 && val < bp_cnt) begin
                                      for (i = val; i < bp_cnt - 1; i = i + 1)
                                         bp[i] = bp[i+1];
@@ -365,32 +367,33 @@ module cputb_dbgr;
                                   end else
                                      $display("  [ERROR] breakpoint %0d not found", val);
                                end else
-                                  $display("  [ERROR] usage: break del N");
+                                  $display("  [ERROR] usage: break del idx");
                             end
                             default: $display("  [ERROR] usage: break set|list|del");
                           endcase
-                       end
+                       end else
+                          $display("  [ERROR] usage: break ...");
+                    end
 
-                       "reset": begin
-                          $display(">> Reset CPU");
-                          rst = 1;
-                          tick_n(5);
-                          rst = 0;
-                          cycle_count = 0;
-                          bp_cnt = 0;
-                          $display(">> Reset complete (PC=0x%h)", soc.cu.pc.pointing);
-                       end
+                    "reset": begin
+                       $display(">> Reset CPU");
+                       rst = 1;
+                       tick_n(5);
+                       rst = 0;
+                       cycle_count = 0;
+                       bp_cnt = 0;
+                       $display(">> Reset complete (PC=0x%h)", soc.cu.pc.pointing);
+                    end
 
-                       "help": print_help();
+                    "help": print_help();
 
-                       "quit": begin
-                          $display(">> Quit");
-                          $finish;
-                       end
+                    "quit": begin
+                       $display(">> Quit");
+                       $finish;
+                    end
 
-                       default: $display("  [ERROR] unknown command: %s", tok1);
-                     endcase
-                  end
+                    default: $display("  [ERROR] unknown command: %s", tok1);
+                  endcase
                end
             end
 
