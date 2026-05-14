@@ -213,8 +213,8 @@ module cputb_dbgr;
          $display("    break del N       Delete breakpoint N");
          $display("");
          $display("  Misc:");
-         $display("    reset             Reset CPU");
-         $display("    help              This help");
+         $display("    reset / rs        Reset CPU");
+         $display("    help / h          This help");
          $display("    quit              $finish");
          $display("================================================");
       end
@@ -257,7 +257,7 @@ module cputb_dbgr;
                   ret = $sscanf(line, "%s", tok1);
 
                   case (tok1)
-                    "cycle": begin
+                    "cycle", "s": begin  // s = step(cycle)
                        if ($sscanf(line, "%s %d", tok1, val) >= 2) begin
                           $display(">> cycle %0d", val);
                           tick_n(val);
@@ -266,7 +266,7 @@ module cputb_dbgr;
                           $display("  [ERROR] usage: cycle N");
                     end
 
-                    "exec": begin
+                    "exec", "n": begin  // n = next(instruction)
                        if ($sscanf(line, "%s %d", tok1, val) >= 2) begin
                           $display(">> exec %0d inst (PC=0x%h)", val, soc.cu.pc.pointing);
                           for (i = 0; i < val; i = i + 1) exec_one_inst();
@@ -293,7 +293,7 @@ module cputb_dbgr;
                        end
                     end
 
-                    "run": begin
+                    "run", "r": begin  // r = run
                        reg hit;
                        integer bi;
                        hit = 0;
@@ -406,7 +406,7 @@ module cputb_dbgr;
                           $display("  [ERROR] usage: break ...");
                     end
 
-                    "reset": begin
+                    "reset", "rs": begin  // rs = reset
                        $display(">> Reset CPU");
                        rst = 1;
                        tick_n(5);
@@ -416,9 +416,9 @@ module cputb_dbgr;
                        $display(">> Reset complete (PC=0x%h)", soc.cu.pc.pointing);
                     end
 
-                    "help": print_help();
+                    "help", "h": print_help();  // h = help
 
-                    "quit": begin
+                    "quit", "q": begin  // q = quit
                        $display(">> Quit");
                        $finish;
                     end
