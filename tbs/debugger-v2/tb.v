@@ -274,9 +274,15 @@ module cputb_dbgr;
                     end
 
                     "jmp", "j": begin  // j = jump
-                       val = 0;
+                       reg do_jmp;
+                       val = 0; do_jmp = 0;
                        if ($sscanf(line, "%s 0x%h", tok1, val) >= 2) begin
-                          val = val & (~32'h3);  // 4字节对齐
+                          val = val & (~32'h3); do_jmp = 1;
+                       end else if ($sscanf(line, "%s %d", tok1, val) >= 2) begin
+                          val = val & (~32'h3); do_jmp = 1;
+                       end else
+                          $display("  [ERROR] usage: jmp 0xN  or  jmp N");
+                       if (do_jmp) begin
                           force soc.cu.pc.fw_en = 1;
                           force soc.cu.pc.abs_addr = 1;
                           force soc.cu.pc.branch_sign = 1;
@@ -286,21 +292,12 @@ module cputb_dbgr;
                           release soc.cu.pc.abs_addr;
                           release soc.cu.pc.branch_sign;
                           release soc.cu.pc.branch_offset;
+                          // 重置微码状态机 + 指令寄存器，重新 fetch
+                          soc.cu.mc.step = 0;
+                          soc.cu.mc.opcode = 0;
+                          soc.cu.ir.instruct_out = 0;
                           $display(">> PC set to 0x%h", soc.cu.pc.pointing);
-                       end else if ($sscanf(line, "%s %d", tok1, val) >= 2) begin
-                          val = val & (~32'h3);
-                          force soc.cu.pc.fw_en = 1;
-                          force soc.cu.pc.abs_addr = 1;
-                          force soc.cu.pc.branch_sign = 1;
-                          force soc.cu.pc.branch_offset = val;
-                          #5 clk = 1; #0; #5 clk = 0; #0;
-                          release soc.cu.pc.fw_en;
-                          release soc.cu.pc.abs_addr;
-                          release soc.cu.pc.branch_sign;
-                          release soc.cu.pc.branch_offset;
-                          $display(">> PC set to 0x%h", soc.cu.pc.pointing);
-                       end else
-                          $display("  [ERROR] usage: jmp 0xN  or  jmp N");
+                       end
                     end
 
                     "run", "r": begin  // r = run

@@ -53,7 +53,7 @@ $display 到 stdout                ← 用户终端看到输出
 
 `cycle/s` 和 `exec/n` 不带参数时默认 N=1，与标准调试器习惯一致（`s` 单步时钟，`n` 步过指令）。
 
-`jmp` 用于跳到任意地址。通过 `force` 驱动 pcptr 的 `fw_en/abs_addr/branch_sign/branch_offset` 信号，借 CPU 自身的 PC 更新路径完成跳转，然后 `release` 恢复。**只消耗一个时钟周期，不改变指令流状态。**
+`jmp` 用于跳到任意地址。通过 `force` 驱动 pcptr 的 `fw_en/abs_addr/branch_sign/branch_offset` 信号，借 CPU 自身的 PC 更新路径完成跳转，然后 `release` 恢复。跳转后同步重置微码状态机（`mc.step=0, mc.opcode=0`）和指令寄存器（`ir.instruct_out=0`），迫使 CPU 从新 PC 重新 fetch 指令。
 
 ### 寄存器 / 内存
 
