@@ -9,8 +9,7 @@ asm_src ?= data/test-instr/example.asm
 
 cputb = "/tmp/a.out"
 append_flags=""
-flags = -s cputb -D test $(append_flags) -o $(cputb) #\
-	 #-D usart1_tty
+flags = -s cputb -D test $(append_flags) -o $(cputb)
 
 base_tb ?= tbs/cputb.v
 
@@ -21,7 +20,8 @@ run:
 
 # 远程调试测试平台（文件 IPC，配合 debug_cli.py 使用）
 cputb-remote:
-	iverilog -g 2012 -s cputb_remote -o /tmp/a_remote.vvp $(srcs) tbs/cputb-remote.v
+	iverilog -g 2012 -s cputb_remote -o /tmp/a_remote.vvp \
+	$(srcs) tbs/cputb-remote.v
 	@echo "编译成功：/tmp/a_remote.vvp"
 	@echo "运行：vvp /tmp/a_remote.vvp"
 
@@ -55,23 +55,28 @@ test_c_language:
 CPROC = /home/user/srcs/cproc-qbe-cc/cproc/cproc
 QBE   = /home/user/srcs/cproc-qbe-cc/qbe-1.2/qbe
 
+ssa="/tmp/main.ssa"
+asm="/tmp/main.asm"
+dias="/tmp/main.dias.asm"
+hex="data/ram_init.hex"
+
 full_c_compile:
-	@echo "=== 1/4 cproc : $(main_src) → $(basename $(main_src)).ssa ==="
-	$(CPROC) -emit-qbe $(main_src) -o $(basename $(main_src)).ssa
+	@echo "=== 1/4 cproc : $(main_src) → $(ssa) ==="
+	$(CPROC) -emit-qbe $(main_src) -o $(ssa)
 	@echo ""
-	@echo "=== 2/4 qbe : $(basename $(main_src)).ssa → $(basename $(main_src)).asm ==="
-	$(QBE) -o $(basename $(main_src)).asm $(basename $(main_src)).ssa
+	@echo "=== 2/4 qbe : $(ssa) → $(asm) ==="
+	$(QBE) -o $(asm) $(ssa)
 	@echo ""
-	@echo "=== 3/4 as : $(basename $(main_src)).asm → data/ram_init.hex ==="
+	@echo "=== 3/4 as : $(asm) → $(hex) ==="
 	./tools/assembler/bin/myrisc32-none-abi-as \
-		-i $(basename $(main_src)).asm \
-		-o data/ram_init.hex -f hex
+		-i $(asm) \
+		-o $(hex) -f hex
 	@echo ""
-	@echo "=== 4/4 disasm : data/ram_init.hex → $(basename $(main_src)).dias.asm ==="
-	./tools/assembler/bin/myrisc32-none-abi-as -d data/ram_init.hex \
-		-o $(basename $(main_src)).dias.asm
+	@echo "=== 4/4 disasm : $(hex) → $(dias) ==="
+	./tools/assembler/bin/myrisc32-none-abi-as -d $(hex) \
+		-o $(dias)
 	@echo ""
-	@echo " 完成：$(main_src) → data/ram_init.hex"
+	@echo " 完成：$(main_src) → $(hex)"
 
 # 许可驱动调试测试平台（FIFO 输入 + $display 输出，配合 cat > fifo 使用）
 # 注意：vvp 需从项目目录运行，否则 $readmemh 找不到 data/ 下的文件

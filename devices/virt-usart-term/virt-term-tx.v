@@ -58,11 +58,9 @@ module virt_term_tx
 	       1:begin // 成功读取到一个字符,设置标志
 		  fifo_valid = 1;
 		  rd_cnt = rd_cnt + 1;
-		  $write("%c", data_buffer);
 	       end 
-	       -1:begin // 可能是读到文件末尾，但是不应该因此结束仿真
-	       end
-	       default:;
+	       -1:; // 可能是读到文件末尾，但是不应该因此结束仿真
+	       	  default:;
 	     endcase // case (rd_res)
 	  end // case: st_ready
 
