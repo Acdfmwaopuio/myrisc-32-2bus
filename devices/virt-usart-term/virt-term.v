@@ -5,7 +5,7 @@ module virt_term
  output	rx
 );
 
-   //virt_term_tx vtt(.clk(clk), .rst(rst), .tx(rx));
+   virt_term_tx vtt(.clk(clk), .rst(rst), .tx(rx));
    virt_term_rx vtr(.clk(clk), .rst(rst), .rx(tx));
 
    initial begin
