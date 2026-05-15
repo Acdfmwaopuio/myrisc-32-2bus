@@ -13,7 +13,7 @@ module virt_term_tx
    wire	      is_txd = status > st_start && status < st_done;
    
    reg [7:0]  data_buffer;
-   reg [31:0] rd_ch;
+   integer    rd_ch;
 
    wire [2:0] pos = status - st_d0;
    

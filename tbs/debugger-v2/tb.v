@@ -42,6 +42,10 @@ module cputb_dbgr;
    reg [31:0] bp [0:7];
    reg [2:0]  bp_cnt = 0;
 
+   // ===== 波形导出 =====
+   reg        wave_enabled = 0;
+   reg [8*256:1] wave_path = "/tmp/dbgr_wave.vcd";
+
    // ===== SoC 实例化 =====
    myrisc32_soc soc(.clk(clk), .rst(rst), .exti(5'b0));
 
@@ -154,6 +158,42 @@ module cputb_dbgr;
    endtask
 
    // ========================================================
+   //  波形导出任务
+   // ========================================================
+
+   task wave_start;
+      begin
+         $dumpfile(wave_path);
+         $dumpvars(0, soc);  // SoC 全部信号
+         $dumpvars(0, vt);   // 虚拟终端全部信号
+         wave_enabled = 1;
+         $display(">>> 波形导出已启动: %s (soc + vt)", wave_path);
+      end
+   endtask
+
+   task wave_on;
+      begin
+         if (wave_enabled) begin
+            $display(">>> 波形已在导出中: %s", wave_path);
+         end else begin
+            wave_start();
+         end
+      end
+   endtask
+
+   task wave_off;
+      begin
+         if (!wave_enabled) begin
+            $display(">>> 波形不在导出中");
+         end else begin
+            $dumpoff;
+            wave_enabled = 0;
+            $display(">>> 波形导出已停止");
+         end
+      end
+   endtask
+
+   // ========================================================
    //  写任务（时钟停摆时直接赋值）
    // ========================================================
 
@@ -211,6 +251,14 @@ module cputb_dbgr;
          $display("    break set N / b s N   Set breakpoint at PC=N");
          $display("    break list / b l      List breakpoints");
          $display("    break del N / b d N   Delete breakpoint N");
+         $display("");
+         $display("  Wave (VCD):");
+         $display("    wave on / wv on       Start VCD dump (soc + vt)");
+         $display("    wave off / wv off     Stop VCD dump");
+         $display("    wave status / wv st   Show wave status");
+         $display("    wave file / wv file   Set VCD path");
+         $display("    wave restart / wv rst Restart VCD dump");
+         $display("    wave once / wv oc     Snapshot current state");
          $display("");
          $display("  Misc:");
          $display("    reset / rs        Reset CPU");
@@ -424,6 +472,37 @@ module cputb_dbgr;
                        $display(">> Reset complete (PC=0x%h)", soc.cu.pc.pointing);
                     end
 
+                    "wave", "wv": begin  // wv = wave
+                       if ($sscanf(line, "%s %s", tok1, tok2) >= 2) begin
+                          case (tok2)
+                            "on", "start": wave_on();
+                            "off", "stop": wave_off();
+                            "status", "st": begin
+                               $display(">>> Wave: %s | file=%s",
+                                        wave_enabled ? "ON" : "OFF", wave_path);
+                            end
+                            "file": begin
+                               reg [8*256:1] fpath;
+                               if ($sscanf(line, "%s %s %s", tok1, tok2, fpath) >= 3) begin
+                                  wave_path = fpath;
+                                  $display(">>> 波形路径: %s", wave_path);
+                               end else
+                                  $display("  [ERROR] usage: wave file <path>");
+                            end
+                            "restart", "rst": begin
+                               wave_off();
+                               wave_on();
+                            end
+                            "once", "oc": begin
+                               $dumpall;
+                               $display(">>> 快照已写入: %s", wave_path);
+                            end
+                            default: $display("  [ERROR] usage: wave on|off|status|file|restart|once");
+                          endcase
+                       end else
+                          $display("  [ERROR] usage: wave <subcmd> [args]");
+                    end
+
                     "help", "h": print_help();  // h = help
 
                     "quit", "q": begin  // q = quit
@@ -440,14 +519,6 @@ module cputb_dbgr;
             $fclose(fd);
          end
       end
-   end
-
-   // ===== 波形（可选） =====
-   initial begin
-`ifdef WAVE
-      $dumpfile("/tmp/wave-v2.vcd");
-      $dumpvars(0, cputb_dbgr);
-`endif
    end
 
 endmodule
