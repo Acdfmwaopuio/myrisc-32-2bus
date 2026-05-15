@@ -9,9 +9,8 @@ module virt_term
    virt_term_rx vtr(.clk(clk), .rst(rst), .rx(tx));
 
    initial begin
-      $display("必须在启动前按照下面的操作才能工作");
-      $display("Terminal 1:  cat - > input_pipe");
-      $display("Terminal 2:  cat output_pipe");
-      $display("Echo TB 已启动");
+      $display("虚拟终端已启动（VPI 非阻塞模式）");
+      $display("  输入: echo 'text' >> /tmp/virt_term_in");
+      $display("  输出: tail -f /tmp/virt_term_out");
    end
 endmodule

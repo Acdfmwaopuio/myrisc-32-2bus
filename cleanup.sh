@@ -19,4 +19,8 @@ echo "[2/5] 终止 USART 相关的 cat 进程..."
 pkill -f "cat.*virt-usart-term" 2>/dev/null && echo "  ✓ 已终止 virt-usart-term cat" || echo "  - 无 USART cat"
 pkill -f "cat.*debugger.fifo" 2>/dev/null && echo "  ✓ 已终止 debugger FIFO cat" || echo "  - 无 debugger cat"
 
-echo "=== 清理完成 ==="
+# 3. 清理 VPI FIFO
+rm -f /tmp/virt_term_in /tmp/virt_term_out 2>/dev/null || true
+echo "[3/5] 已清理 VPI FIFO"
+
+echo "=== 清理完成 ===

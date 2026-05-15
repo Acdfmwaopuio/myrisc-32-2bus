@@ -79,6 +79,17 @@ full_c_compile:
 	@echo " 完成：$(main_src) → $(hex)"
 makefifo:
 	cd devices/virt-usart-term/ && rm in out && mkfifo in out
+# VPI 模块编译
+VPIDIR  = devices/virt-usart-term
+VPI_SRC = $(VPIDIR)/vpi_fifo.c
+VPI_OUT = /tmp/vpi_fifo.vpi
+
+$(VPI_OUT): $(VPI_SRC)
+	iverilog-vpi $< -o $@
+
+vpi_clean:
+	rm -f $(VPI_OUT) $(VPIDIR)/vpi_fifo.o
+
 # 许可驱动调试测试平台（FIFO 输入 + $display 输出，配合 cat > fifo 使用）
 # 注意：vvp 需从项目目录运行，否则 $readmemh 找不到 data/ 下的文件
 cputb-dbgr-v2:
@@ -90,8 +101,25 @@ cputb-dbgr-v2:
 cputb-dbgr-v2-fastrun:
 	/tmp/dbgr_v2.vvp & cat >/tmp/debugger.fifo 
 
+fifos=/tmp/debugger.fifo /tmp/virt_term_in /tmp/virt_term_out
+# VPI 非阻塞模式（推荐）—— 编译 + 运行一步到位
+cputb-dbgr-v2-vpi: $(VPI_OUT)
+	iverilog -D test -g 2012 -s cputb_dbgr -o /tmp/dbgr_v2.vvp $(srcs) tbs/debugger-v2/tb.v
+	@echo "编译成功：/tmp/dbgr_v2.vvp"
+	rm -f $(fifos)
+	mkfifo $(fifos)
+	@echo "运行 VPI 模式：cd $(CURDIR) && vvp -m $(VPI_OUT) /tmp/dbgr_v2.vvp"
+
+cputb-dbgr-v2-vpi-run: cputb-dbgr-v2-vpi
+	cd $(CURDIR) && vvp -m $(VPI_OUT) /tmp/dbgr_v2.vvp & cat >/tmp/debugger.fifo
+
 usart1_tty_use:
-	cat devices/virt-usart-term/out & cat > devices/virt-usart-term/in
+	@echo "=== USART TTY (VPI 模式) ==="
+	@echo "  CPU 输出 <- 屏幕: cat /tmp/virt_term_out"
+	@echo "  键盘输入 -> CPU: cat > /tmp/virt_term_in"
+	@echo "  Ctrl+C 退出"
+	@echo "=============================="
+	cat /tmp/virt_term_out & cat > /tmp/virt_term_in
 
 # 清理残留 VVP 进程和 FIFO
 clean-vvp:

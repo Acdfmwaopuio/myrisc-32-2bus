@@ -1,3 +1,7 @@
+// 虚拟终端 TX：从 /tmp/virt_term_in 非阻塞读取输入数据，通过串行协议发送给 CPU
+// 使用 VPI 模块 $try_read_fifo 实现非阻塞 FIFO/文件读取（O_NONBLOCK + poll）
+// 外部输入：echo "text" >> /tmp/virt_term_in
+
 module virt_term_tx
   (
     input      clk, rst,
@@ -9,10 +13,11 @@ module virt_term_tx
    wire	      is_txd = status > st_start && status < st_done;
    
    reg [7:0]  data_buffer;
+   reg [31:0] rd_ch;
 
    wire [2:0] pos = status - st_d0;
    
-   reg	fifo_valid;//fifo还有数据被读出
+   reg	fifo_valid;//读到的数据标志
 
    //tx赋值逻辑
    always@(*)
@@ -40,11 +45,8 @@ module virt_term_tx
    end
 
    wire is_ready = status == st_ready;
-   
-   localparam fifo_file = "devices/virt-usart-term/in";
-   integer    fd = 0, rd_res = 0, rd_cnt = 0;
 
-   //数据逻辑
+   //数据逻辑 — 使用 VPI $try_read_fifo 非阻塞读取
    always@(negedge clk)begin
       if(rst)begin
 	 fifo_valid = 0;
@@ -53,16 +55,12 @@ module virt_term_tx
 	case(status)
 	  
 	  st_ready:begin
-	     rd_res = $fscanf(fd, "%c", data_buffer);
-	     case(rd_res)
-	       1:begin // 成功读取到一个字符,设置标志
-		  fifo_valid = 1;
-		  rd_cnt = rd_cnt + 1;
-	       end 
-	       -1:; // 可能是读到文件末尾，但是不应该因此结束仿真
-	       	  default:;
-	     endcase // case (rd_res)
-	  end // case: st_ready
+	     rd_ch = $try_read_fifo;  // VPI: 有数据返回 byte (0-255), 无数据返回 -1
+	     if (rd_ch >= 0) begin
+		data_buffer = rd_ch[7:0];
+		fifo_valid = 1;
+	     end
+	  end
 
 	  st_done: data_buffer = 0;
 	  default:begin
@@ -71,14 +69,4 @@ module virt_term_tx
 	endcase // case (status)
    end
 
-   always@(posedge rst) begin
-      $display("等待虚拟终端发送...");
-      fd = $fopen(fifo_file, "r");
-      if (!fd) begin
-         $display("错误：无法打开 %s，请先运行 mkfifo %s", 
-		  fifo_file, fifo_file);
-         $finish;
-      end
-   end
-   
 endmodule

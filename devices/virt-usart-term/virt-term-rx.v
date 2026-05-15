@@ -31,10 +31,9 @@ module virt_term_rx
    end
 
    
-   localparam fifo_file = "devices/virt-usart-term/out";
-   integer    fd, wr_res, wr_cnt = 0;
+   localparam out_file = "/tmp/virt_term_out";
+   integer    fd, wr_cnt = 0;
    always@(posedge is_done)begin
-      //桥接到fifo输出而不是立即输出
       if(fd)begin
 	 $fwrite(fd, "%c", data_buffer);        
 	 $fflush(fd);
@@ -43,13 +42,8 @@ module virt_term_rx
    end
 
    initial begin
-      $display("等待虚拟USART接收...");
-      fd = $fopen(fifo_file, "w");
-      if (!fd) begin
-         $display("错误：无法打开 %s，请先运行 mkfifo %s", 
-		  fifo_file, fifo_file);
-         $finish;
-      end
+      $display("USART 输出 -> %s", out_file);
+      fd = $fopen(out_file, "w");
    end
       
 endmodule
