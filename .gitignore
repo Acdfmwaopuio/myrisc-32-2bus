@@ -3,3 +3,5 @@
 *.hex
 !data/**.hex
 .\#*
+devices/virt-usart-term/in
+devices/virt-usart-term/out
