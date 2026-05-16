@@ -20,8 +20,8 @@ static struct {
 	{ Oxor,    Ki, "xor %=, %0, %1" },
 	{ Oshr,    Ki, "shri %=, %0, %1" },
 	{ Oshl,    Ki, "shl %=, %0, %1" },
-	{ Ocsltl,  Ki, "cmp %=, %0, %1" },
-	{ Ocultl,  Ki, "cmpu %=, %0, %1" },
+	{ Ocsltl,  Ki, "cmp %=, %0, %1\n\tshri %=, %=, 31" },
+	{ Ocultl,  Ki, "cmpu %=, %0, %1\n\tshri %=, %=, 31" },
 
 	{ Ocopy,   Ki, "mv %=, %0" },
 	{ Oswap,   Ki, "mv %?, %0\n\tmv %0, %1\n\tmv %1, %?" },
@@ -265,12 +265,11 @@ emitins(Ins *i, Fn *fn, FILE *f)
 				rname[addr.val],
 				rname[data.val]);
 		} else if (rtype(addr) == RSlot) {
-			/* Address spilled to stack — load into t0 first */
+			/* Direct store to stack slot (no double indirection) */
 			int off = slot(addr, fn);
-			fprintf(f, "\tlw t0, sp, %d\n", off);
-			fprintf(f, "\t%s t0, %s, 0\n",
+			fprintf(f, "\t%s sp, %s, %d\n",
 				i->op == Ostoreb ? "sb" : "sw",
-				rname[data.val]);
+				rname[data.val], off);
 		} else {
 			Con *pc = &fn->con[addr.val];
 			if (pc->type == CAddr) {
@@ -441,34 +440,8 @@ emitins(Ins *i, Fn *fn, FILE *f)
 			break;
 		}
 	case Ovastart:
-		{
-			/* Compute entry_sp = sp + frame, store to *ap.
-			 * Must use final fn->slot (may have grown after spills).
-			 */
-			int vsave = fn->vararg ? 16 : 0;
-			int frame = vsave + 8 + 4 * fn->slot;
-			for (int *pr = myrisc32_rclob; *pr >= 0; pr++)
-				if (fn->reg & BIT(*pr))
-					frame += 4;
-			frame = (frame + 3) & ~3;
-
-			Ref ap = i->arg[0];
-			fprintf(f, "\taddi %s, sp, %d\n", rname[T0], frame);
-			if (rtype(ap) == RTmp) {
-				/* ap in register: *(ap) = entry_sp */
-				fprintf(f, "\tsw %s, %s, 0\n",
-					rname[ap.val], rname[T0]);
-			} else if (rtype(ap) == RSlot) {
-				/* ap on stack: load address, then store */
-				int off = slot(ap, fn);
-				fprintf(f, "\tlw %s, sp, %d\n", rname[T1], off);
-				fprintf(f, "\tsw %s, %s, 0\n",
-					rname[T1], rname[T0]);
-			} else {
-				die("invalid Ovastart argument");
-			}
-			break;
-		}
+		/* Lowered in abi.c — never reached. */
+		break;
 	case Obarrier:
 		break;
 	case Odbgloc:

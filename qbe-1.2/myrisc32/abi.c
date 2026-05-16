@@ -83,7 +83,7 @@ argsclass(Ins *i0, Ins *i1, Class *carg, int is_vararg)
 		switch (i->op) {
 		case Opar:
 		case Oarg:
-			if (ngp > 0 && !vararg) {
+			if (ngp > 0) {
 				ngp--;
 				c->reg = *gp++;
 			} else {
@@ -258,7 +258,7 @@ myrisc32_abi(Fn *fn)
 	for (b = fn->start, i = b->ins; i < &b->ins[b->nins]; i++)
 		if (!ispar(i->op))
 			break;
-	selpar(fn, b->ins, i);
+	Params fn_params = selpar(fn, b->ins, i);
 	n = b->nins - (i - b->ins) + (&insb[NIns] - curi);
 	i0 = alloc(n * sizeof(Ins));
 	ip = icpy(ip = i0, curi, &insb[NIns] - curi);
@@ -288,10 +288,17 @@ myrisc32_abi(Fn *fn)
 				selcall(fn, i0, i, &il);
 				i = i0;
 				break;
-			case Ovastart:
-				/* Preserve for emit-time handling (final fn->slot needed). */
-				emiti(*i);
+			case Ovastart: {
+				/* Lower: ap = sp + nfixed * 4.
+				 * nfixed = number of GP registers consumed by fixed params.
+				 * The first variadic arg is at sp + nfixed * 4. */
+				Ref rsave = newtmp("abi", Kl, fn);
+				Ref ap = i->arg[0];
+				emit(Ostorel, Kw, R, rsave, ap);
+				emit(Oadd, Kl, rsave, TMP(SP),
+					getcon(fn_params.ngp * 4, fn));
 				break;
+			}
 			case Ovaarg:
 				selvaarg(fn, i);
 				break;
