@@ -65,9 +65,9 @@ module cputb_dbgr;
    // 吐一个完整时钟周期（正沿 + 负沿 + delta 让 NBA 传播）
    task tick;
       begin
-         #5 clk = 1;
-         #0;                      // ← 必须！让 @(posedge clk) 的 NBA 生效
-         #5 clk = 0;
+         #5 clk = ~clk;
+         #0;
+         #5 clk = ~clk;
          #0;
          cycle_count = cycle_count + 1;
       end
@@ -465,7 +465,7 @@ module cputb_dbgr;
                     "reset", "rs": begin  // rs = reset
                        $display(">> Reset CPU");
                        rst = 1;
-                       tick_n(5);
+                       tick_n(1);
                        rst = 0;
                        cycle_count = 0;
                        bp_cnt = 0;

@@ -11,17 +11,49 @@ uint32_t print(char* str)
   
 }
 
+void strdel(char *buf)
+{
+     char *p = buf;
+     while(*p)*p++ = 0;
+}
+
 uint32_t scan(char *buf)
 {
+     //清理残留
+     strdel(buf);
      char t = 0, *p = buf;
      while(t = usart1_data)
 	  *p++ = t;
+     *p = 0;
      return p - buf;
+}
+
+char* __itoa(unsigned int num)
+{     
+    char *buf = (char*)0xE000, *buf2 = (char*)0xE100,
+	 *p = buf, *p2 = buf2;
+    
+	 do
+	 {
+	      *p++ = '0' + (num % 10);
+	      num /= 10;
+	 }
+	 while(num);
+    *p = 0;
+    p--;
+    while(*p)*p2++ = *p--;
+    *p2 = 0;
+    
+    return buf2;
 }
 
 void main()
 {
   usart1_cfg = 0;
-  char* msg = "hello world\n";
-  while(1)print(msg);
+  char* buf = (char*)0x2000;
+  while(1)
+  {
+       scan(buf);
+       print(buf);
+  }
 }
