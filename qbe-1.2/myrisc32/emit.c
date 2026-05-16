@@ -512,9 +512,14 @@ myrisc32_emitfn(Fn *fn, FILE *f)
 		fputs(".text\n", f);
 		fputs("\t.align 4\n", f);
 		fprintf(f, "_start:\n");
-		fprintf(f, "\tlui sp, 4\n");        /* sp = 0x4000 (16K stack top) */
-		fprintf(f, "\taddi sp, sp, 0\n");
-		fprintf(f, "\tjal ra, r0, @main\n");
+		fprintf(f, "\tlui sp, 0x10\n"); /* sp = 0x10000 (64K stack top) */
+		//fprintf(f, "\taddi sp, sp, 0\n");
+
+		
+		fprintf(f, "\tlui ra, main\n");
+		fprintf(f, "\taddi ra, ra, main\n");
+		
+		fprintf(f, "\tjalr zero, ra, 0\n");
 		fprintf(f, "\n");
 	}
 
