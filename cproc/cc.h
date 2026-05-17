@@ -465,6 +465,7 @@ void funcret(struct func *, struct value *);
 void funchlt(struct func *);
 struct gotolabel *funcgoto(struct func *, char *);
 void funcswitch(struct func *, struct value *, struct switchcases *, struct block *);
+void funclineasm(struct func *, const char *);
 void funcinit(struct func *, struct decl *, struct init *, bool);
 
 void emitfunc(struct func *, bool);

@@ -172,7 +172,7 @@ copy(Fn *fn)
 			}
 		}
 		for (i=b->ins; i<&b->ins[b->nins]; i++) {
-			if (i->op == Obarrier)
+			if (i->op == Obarrier || i->op == Oinlineasm)
 				continue;
 			assert(rtype(i->to) <= RTmp);
 			if (!req(cpy[i->to.val], R))
@@ -199,7 +199,7 @@ copy(Fn *fn)
 			pp=&p->link;
 		}
 		for (i=b->ins; i<&b->ins[b->nins]; i++) {
-			if (i->op == Obarrier)
+			if (i->op == Obarrier || i->op == Oinlineasm)
 				continue;
 			r = cpy[i->to.val];
 			if (!req(r, i->to)) {

@@ -42,6 +42,7 @@ ins(Ins **pi, int *new, Blk *b, Fn *fn)
 	 * bit rotations, ... */
 	switch (i->op) {
 	case Obarrier:
+	case Oinlineasm:
 		if (*new)
 			emiti(*i);
 		break;

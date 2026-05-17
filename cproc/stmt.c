@@ -302,7 +302,19 @@ stmt(struct func *f, struct scope *s)
 		expect(TSEMICOLON, "after 'return' statement");
 		break;
 
-	case T__ASM__:
-		error(&tok.loc, "inline assembly is not yet supported");
+	case T__ASM__: {
+		struct stringlit lit;
+
+		next();
+		expect(TLPAREN, "after '__asm__'");
+		tokencheck(&tok, TSTRINGLIT, "after '('");
+		stringconcat(&lit, true);
+		expect(TRPAREN, "after string literal");
+		expect(TSEMICOLON, "after ')'");
+
+		funclineasm(f, lit.data);
+		free(lit.data);
+		break;
+	}
 	}
 }

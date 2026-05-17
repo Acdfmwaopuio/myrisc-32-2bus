@@ -245,7 +245,7 @@ def(Slice sl, bits msk, Blk *b, Ins *i, Loc *il)
 			sz = storesz(i);
 			r1 = i->arg[1];
 			r = i->arg[0];
-		} else if (i->op == Obarrier)
+		} else if (i->op == Obarrier || i->op == Oinlineasm)
 		goto Load;
 	else if (i->op == Oblit1) {
 			assert(rtype(i->arg[0]) == RInt);

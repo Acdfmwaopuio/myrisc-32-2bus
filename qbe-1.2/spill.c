@@ -350,6 +350,7 @@ spill(Fn *fn)
 			k = 1;
 		if (t >= Tmp0)
 			k = KBASE(tmp[t].cls);
+		if (k >= 0)
 		bsset(mask[k], t);
 	}
 

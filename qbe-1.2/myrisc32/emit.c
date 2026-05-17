@@ -444,6 +444,22 @@ emitins(Ins *i, Fn *fn, FILE *f)
 		break;
 	case Obarrier:
 		break;
+	case Oinlineasm: {
+		Ref r = i->arg[0];
+		Con *c = &fn->con[r.val];
+		char *p;
+		assert(c->type == CStr);
+		for (p = c->bits.str; *p; p++) {
+			if (*p == '\\' && *(p+1) == 'n') {
+				fputc('\n', f);
+				p++;
+			} else {
+				fputc(*p, f);
+			}
+		}
+		fputc('\n', f);
+		break;
+	}
 	case Odbgloc:
 		emitdbgloc(i->arg[0].val, i->arg[1].val, f);
 		break;

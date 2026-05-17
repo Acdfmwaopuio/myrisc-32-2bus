@@ -291,7 +291,7 @@ fold(Fn *fn)
 			}
 		brflag = 0;
 		for (i=b->ins; i<&b->ins[b->nins]; i++) {
-			if (i->op == Obarrier) {
+			if (i->op == Obarrier || i->op == Oinlineasm) {
 				brflag = 1;
 				continue;
 			}

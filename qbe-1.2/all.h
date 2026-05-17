@@ -342,12 +342,14 @@ struct Con {
 		CUndef,
 		CBits,
 		CAddr,
+	CStr,
 	} type;
 	Sym sym;
 	union {
 		int64_t i;
 		double d;
 		float s;
+		char *str;
 	} bits;
 	char flt; /* 1 to print as s, 2 to print as d */
 };

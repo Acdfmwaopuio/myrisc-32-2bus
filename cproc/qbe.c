@@ -641,6 +641,17 @@ funchlt(struct func *f)
 		b->jump.kind = JUMP_HLT;
 }
 
+void
+funclineasm(struct func *f, const char *template)
+{
+	struct value *v;
+
+	v = xmalloc(sizeof(*v));
+	v->kind = VALUE_GLOBAL;
+	v->u.name = strdup(template);
+	funcinst(f, IINLINEASM, 0, v, NULL);
+}
+
 struct gotolabel *
 funcgoto(struct func *f, char *name)
 {
@@ -1278,6 +1289,21 @@ emitinst(struct inst **instp, struct inst **instend)
 			emitvalue(inst->arg[0]);
 		}
 		putchar('\n');
+		return instp + 1;
+	}
+	if (inst->kind == IINLINEASM) {
+		fputs(" $\"", stdout);
+		if (inst->arg[0]) {
+			for (char *p = inst->arg[0]->u.name; *p; p++) {
+				switch (*p) {
+				case '\\': fputs("\\\\", stdout); break;
+				case '\"':  fputs("\\\"", stdout); break;
+				case '\n': fputs("\\n", stdout); break;
+				default:   putchar(*p); break;
+				}
+			}
+		}
+		puts("\"");
 		return instp + 1;
 	}
 	putchar(' ');

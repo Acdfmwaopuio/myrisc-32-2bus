@@ -99,6 +99,9 @@ OP(ICOPY,    "copy")
 /* barrier */
 OP(IBARRIER, "barrier")
 
+/* inline assembly */
+OP(IINLINEASM, "inlineasm")
+
 /* call */
 OP(ICALL,    "call")
 

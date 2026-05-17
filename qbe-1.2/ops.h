@@ -127,6 +127,9 @@ O(dbgloc,  T(w,e,e,e, w,e,e,e), 0) X(0, 0, 1) V(0)
 /* Memory barrier */
 O(barrier, T(w,l,s,d, x,x,x,x), 0) X(0, 0, 1) V(0)
 
+/* Inline assembly (raw text, no result) */
+O(inlineasm, T(x,x,x,x, x,x,x,x), 0) X(0, 0, 1) V(0)
+
 /****************************************/
 /* INTERNAL OPERATIONS (keep nop first) */
 /****************************************/

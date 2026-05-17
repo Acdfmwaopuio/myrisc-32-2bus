@@ -132,7 +132,7 @@ enum {
 	TMask = 16383, /* for temps hash */
 	BMask = 8191, /* for blocks hash */
 
-	K = 11183273, /* found using tools/lexh.c */
+	K = 24020321, /* found using tools/lexh.c */
 	M = 23,
 };
 
@@ -662,6 +662,32 @@ parseline(PState ps)
 		expect(Tnl);
 		closeblk();
 		return PLbl;
+	case Oinlineasm: {
+		int nt, slen, cidx;
+		char *cpy;
+		op = t;
+		k = Kw;
+		r = R;
+		arg[0] = R;
+		arg[1] = R;
+		nt = next();
+		if (nt != Tstr && nt != Tglo)
+			err("expected string literal after inlineasm");
+		slen = strlen(tokval.str);
+		if (slen < 2 || tokval.str[0] != '"' || tokval.str[slen-1] != '"')
+			err("malformed string in inlineasm");
+		cpy = malloc(slen - 1);
+		memcpy(cpy, tokval.str + 1, slen - 2);
+		cpy[slen - 2] = 0;
+		if (!*cpy)
+			err("empty inline assembly string");
+		cidx = curf->ncon++;
+		vgrow(&curf->con, curf->ncon);
+		curf->con[cidx] = (Con){.type = CStr, .bits.str = cpy};
+		arg[0] = CON(cidx);
+		expect(Tnl);
+		goto Ins;
+	}
 	case Odbgloc:
 		op = t;
 		k = Kw;
@@ -828,7 +854,9 @@ typecheck(Fn *fn)
 			if (!bsequal(pb, ppb))
 				err("predecessors not matched in phi %%%s", t->name);
 		}
-		for (i=b->ins; i<&b->ins[b->nins]; i++)
+		for (i=b->ins; i<&b->ins[b->nins]; i++) {
+			if (i->op == Oinlineasm)
+				continue;
 			for (n=0; n<2; n++) {
 				k = optab[i->op].argcls[n][i->cls];
 				r = i->arg[n];
@@ -851,6 +879,7 @@ typecheck(Fn *fn)
 						n == 1 ? "second" : "first",
 						t->name, optab[i->op].name);
 			}
+		}
 		r = b->jmp.arg;
 		if (isret(b->jmp.type)) {
 			if (b->jmp.type == Jretc)
@@ -1223,6 +1252,7 @@ printcon(Con *c, FILE *f)
 {
 	switch (c->type) {
 	case CUndef:
+	case CStr:
 		break;
 	case CAddr:
 		if (c->sym.type == SThr)

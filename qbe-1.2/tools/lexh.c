@@ -25,8 +25,9 @@ char *tok[] = {
 	"cgtd", "cged", "cned", "ceqd", "cod", "cuod",
 	"vaarg", "vastart", "...", "env", "dbgloc",
 	"barrier",
+	"inlineasm",
 
-	"call", "phi", "jmp", "jnz", "ret", "hlt", "export",
+	"call", "phi", "jmp", "jnz", "ret", "hlt", "export", "thread",
 	"function", "type", "data", "section", "align", "dbgfile",
 	"blit", "l", "w", "sh", "uh", "h", "sb", "ub", "b",
 	"d", "s", "z", "loadw", "loadl", "loads", "loadd",
