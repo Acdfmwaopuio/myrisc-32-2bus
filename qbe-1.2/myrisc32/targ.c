@@ -11,8 +11,7 @@ Myrisc32Op myrisc32_op[NOp] = {
 	/* [Ocultl].imm = 0, — redundant, default is 0 */
 	/* [Oreqz].imm = 0,  — redundant, default is 0 */
 	/* [Ornez].imm = 0,  — redundant, default is 0 */
-	/* salloc: emit supports subi for constants */
-	[Osalloc].imm = 1,
+	/* salloc: default imm=1 set via ops.h QBE_TARG_MYRISC32 */
 };
 
 int myrisc32_rsave[] = {

@@ -1,3 +1,4 @@
+#define QBE_TARG_MYRISC32
 #include "../all.h"
 
 typedef struct Myrisc32Op Myrisc32Op;
