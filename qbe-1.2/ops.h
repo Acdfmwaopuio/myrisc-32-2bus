@@ -50,11 +50,19 @@ O(cnel,    T(l,l,e,e, l,l,e,e), 1) X(0, 1, 0) V(0)
 O(csgel,   T(l,l,e,e, l,l,e,e), 1) X(0, 1, 0) V(0)
 O(csgtl,   T(l,l,e,e, l,l,e,e), 1) X(0, 1, 0) V(0)
 O(cslel,   T(l,l,e,e, l,l,e,e), 1) X(0, 1, 0) V(0)
+#ifdef QBE_TARG_MYRISC32
+O(csltl,   T(l,l,e,e, l,l,e,e), 1) X(0, 1, 0) V(0)
+#else
 O(csltl,   T(l,l,e,e, l,l,e,e), 1) X(0, 1, 0) V(1)
+#endif
 O(cugel,   T(l,l,e,e, l,l,e,e), 1) X(0, 1, 0) V(0)
 O(cugtl,   T(l,l,e,e, l,l,e,e), 1) X(0, 1, 0) V(0)
 O(culel,   T(l,l,e,e, l,l,e,e), 1) X(0, 1, 0) V(0)
+#ifdef QBE_TARG_MYRISC32
+O(cultl,   T(l,l,e,e, l,l,e,e), 1) X(0, 1, 0) V(0)
+#else
 O(cultl,   T(l,l,e,e, l,l,e,e), 1) X(0, 1, 0) V(1)
+#endif
 
 O(ceqs,    T(s,s,e,e, s,s,e,e), 1) X(0, 1, 0) V(0)
 O(cges,    T(s,s,e,e, s,s,e,e), 1) X(0, 1, 0) V(0)

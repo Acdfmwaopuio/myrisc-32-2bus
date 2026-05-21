@@ -7,10 +7,9 @@ Myrisc32Op myrisc32_op[NOp] = {
 #undef O
 #undef V
 	/* override: MyRISC-32 cmp/cmpu are R-type only, no I-type variant */
-	/* [Ocsltl].imm = 0, — redundant, default is 0 */
-	/* [Ocultl].imm = 0, — redundant, default is 0 */
-	/* [Oreqz].imm = 0,  — redundant, default is 0 */
-	/* [Ornez].imm = 0,  — redundant, default is 0 */
+	/* — imm=0 set via ops.h QBE_TARG_MYRISC32 */
+	/* [Oreqz].imm = 0, — redundant, ops.h default is V(0) */
+	/* [Ornez].imm = 0, — redundant, ops.h default is V(0) */
 	/* salloc: default imm=1 set via ops.h QBE_TARG_MYRISC32 */
 };
 
