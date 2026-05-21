@@ -7,10 +7,10 @@ Myrisc32Op myrisc32_op[NOp] = {
 #undef O
 #undef V
 	/* override: MyRISC-32 cmp/cmpu are R-type only, no I-type variant */
-	[Ocsltl].imm = 0,
-	[Ocultl].imm = 0,
-	[Oreqz].imm = 0,
-	[Ornez].imm = 0,
+	/* [Ocsltl].imm = 0, — redundant, default is 0 */
+	/* [Ocultl].imm = 0, — redundant, default is 0 */
+	/* [Oreqz].imm = 0,  — redundant, default is 0 */
+	/* [Ornez].imm = 0,  — redundant, default is 0 */
 	/* salloc: emit supports subi for constants */
 	[Osalloc].imm = 1,
 };
