@@ -23,7 +23,18 @@ module usart_tx
          
    wire is_data_tx = status > stat_start && status < stat_fin;
    wire [2:0] pos = status - stat_d0;
-         
+
+   //todo:引入 tx fifo 解决usart/主机 时钟域不同的问题
+   wire	      ff_we, ff_rd;
+   
+   fifo_32B ff(.clk(~clk),
+	       .rst(rst),
+	       .wdata(req_wdata),
+	       .rdata(),
+	       .wr_en(ff_we),
+	       .rd_en(ff_rd)
+	       );
+
    assign req_ready = status == stat_ready;
    assign req_done = status == stat_done;
    
@@ -38,7 +49,7 @@ module usart_tx
      endcase
    assign clk_out = ~clk;
          
-   //状态逻辑
+   //usart状态逻辑
    always@(posedge clk)begin
       if(rst)status = 0;
       case(status)

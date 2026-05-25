@@ -31,7 +31,14 @@ module usart_rx
       
    wire	      ff_we = status == stat_rx_fin;
 
-   reg	      ff_rd;
+   //内存接口逻辑
+   reg[1:0] mem_stat;
+   localparam mstat_ready = 0,
+	      mstat_rd_waitdone = mstat_ready + 1,
+	      mstat_rd_consume = mstat_rd_waitdone + 1,
+	      mstat_rd_fin = mstat_rd_consume + 1;
+   
+   wire	      ff_rd = mem_stat == mstat_rd_fin;
    
    fifo_32B ff(.clk(~clk),
 	       .rst(rst),
@@ -43,43 +50,29 @@ module usart_rx
    assign req_rdata = ff.empty ? 0 : ff.rdata;
    
    //注意： 因为usart规定了上升沿采样，所以我使用和其他组件相反的更新边沿
-   //内存接口逻辑
-   reg[1:0] mem_stat;
-   localparam mstat_ready = 0,
-	      mstat_rd_waitdone = mstat_ready + 1,
-	      mstat_rd_consume = mstat_rd_waitdone + 1,
-	      mstat_rd_fin = mstat_rd_consume + 1;
-   
+      
    assign req_done = mem_stat >= mstat_rd_waitdone;
    
    always@(posedge internal_clk)begin      
-      if(rst)begin
-	 ff_rd = 0;
+      if(rst)
 	 mem_stat = 0;
-      end
       else
 	case(mem_stat)
 	  mstat_ready:
-	    if(req_ready && req_valid && !req_we)begin
-	       ff_rd = 0;
-	       mem_stat = mstat_rd_waitdone;
-	    end
+	    if(req_ready && req_valid && !req_we)
+	      mem_stat = mstat_rd_waitdone;
+	    	  
+	  mstat_rd_waitdone://读取一个字符，但是不消耗
+	    if(!req_valid)
+	      mem_stat = mstat_rd_consume;
 	  
-	  mstat_rd_waitdone:begin//读取一个字符，但是不消耗
-	     ff_rd = 0;
-	     if(!req_valid)
-	       mem_stat = mstat_rd_consume;
-	  end
-	  mstat_rd_consume:begin
-	     ff_rd = 1;//真正消耗一个字符发生在这里
-	     mem_stat = mstat_rd_fin;
-	  end
-	  
-	  mstat_rd_fin:begin
-	     ff_rd = 0;
-	     mem_stat = mstat_ready;
-	  end
-	  
+	  mstat_rd_consume:
+	    //真正消耗一个字符发生在这里
+	    mem_stat = mstat_rd_fin;
+	     
+	  mstat_rd_fin:
+	    mem_stat = mstat_ready;
+	  	  
 	  default: mem_stat = mstat_ready;
 	endcase
    end
@@ -89,16 +82,18 @@ module usart_rx
      if(status == stat_ready)rx_req = 1;
      else rx_req = 0;
 
-   //状态更新逻辑,下降沿，防止时钟竞争
+   //usart侧状态更新逻辑,下降沿，防止时钟竞争
    always@(negedge clk)begin
       if(rst)status = 0;
       case(status)
-	stat_ready: begin
-	   if(rx_req && !req_valid)status = stat_d0; //start rx
-	end
-	stat_rx_fin:begin
-	   if(req_valid == 0)status = stat_ready;
-	end
+	stat_ready: 
+	  if(rx_req && !req_valid)
+	     status = stat_d0; //start rx
+	
+	stat_rx_fin:
+	  if(req_valid == 0)
+	     status = stat_ready;
+	
 	default: 
 	  if(is_rx_stat)status++;
 	  else status = stat_ready;
@@ -110,9 +105,12 @@ module usart_rx
       if(rst)data_buffer = 0;
       else
 	case(status)
+	  
 	  //有新请求且未被读取则清空
-	  stat_ready: if(rx_req && !req_valid)
-	    data_buffer = 0;
+	  stat_ready: 
+	    if(rx_req && !req_valid)
+	      data_buffer = 0;
+	  
 	  default:
 	    if(is_rx_stat)
 	      data_buffer[status - stat_d0] = rx;

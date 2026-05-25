@@ -24,7 +24,6 @@ void __sprintf(char* dst, char* fmt, ...)
 	       case '%': { *op++ = '%'; break; }
 	       case 's':
 	       {
-		    //出问题
 		    char *s = va_arg(ap, char*);
 		    while(*s) *op++ = *s++;
 		    break;

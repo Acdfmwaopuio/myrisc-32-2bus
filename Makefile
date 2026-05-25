@@ -58,7 +58,7 @@ QBE   = /home/user/srcs/cproc-qbe-cc/qbe-1.2/qbe
 ssa="/tmp/main.ssa"
 asm="/tmp/main.asm"
 dias="/tmp/main.dias.asm"
-hex="data/ram_init.hex"
+hex="/tmp/main.hex"
 
 full_c_compile:
 	@echo "=== 1/4 cproc : $(main_src) → $(ssa) ==="
@@ -78,7 +78,7 @@ full_c_compile:
 	@echo ""
 	@echo " 完成：$(main_src) → $(hex)"
 makefifo:
-	cd devices/virt-usart-term/ && rm in out && mkfifo in out
+	cd devices/virt-usart-term/ && rm in out -f && mkfifo in out
 
 # 许可驱动调试测试平台（FIFO 输入 + $display 输出，配合 cat > fifo 使用）
 # 注意：vvp 需从项目目录运行，否则 $readmemh 找不到 data/ 下的文件
