@@ -1,362 +1,417 @@
-# MyRISC-32 ABI 规范 (v1.0)
+# MyRISC-32 ABI 规范 (v1.1)
+
+> 本文档描述 **当前 QBE 编译器后端实际生成的代码规范**，非设计草案。
+
+---
 
 ## 目录
 
-1. [寄存器约定](#寄存器约定)
-2. [调用约定](#调用约定)
+1. [指令格式](#指令格式)
+2. [寄存器约定](#寄存器约定)
 3. [栈帧布局](#栈帧布局)
 4. [参数传递](#参数传递)
-5. [返回值](#返回值)
-6. [示例](#示例)
+5. [变参函数](#变参函数)
+6. [返回值](#返回值)
+7. [函数示例](#函数示例)
+8. [快速参考](#快速参考)
+
+---
+
+## 指令格式
+
+```
+lw rd, rs1, imm16    ; rd = MEM[rs1 + imm16]
+sw rs1, rs2, imm16   ; MEM[rs1 + imm16] = rs2
+lb rd, rs1, imm16    ; rd = sign_ext(MEM[rs1 + imm16])
+sb rs1, rs2, imm16   ; MEM[rs1 + imm16] = rs2 (低 8 位)
+li rd, imm           ; rd = sign_ext(imm16) (汇编器伪指令)
+mv rd, rs            ; rd = rs
+addi rd, rs, imm12   ; rd = rs + imm12
+subi rd, rs, imm12   ; rd = rs - imm12
+jalr rd, rs, imm12   ; rd = PC+4; PC = rs + imm12
+```
 
 ---
 
 ## 寄存器约定
 
-MyRISC-32 有 16 个 32 位通用寄存器 (`r0` - `r15`)：
-
-| 寄存器 | 名称 | 用途 | 调用者保存 | 被调用者保存 |
-|--------|------|------|-----------|-------------|
-| `r0`   | `zero` | 硬连线零 (读始终为 0) | - | - |
-| `r1`   | `ra`   | 返回地址 (Return Address) | ✓ | - |
-| `r2`   | `sp`   | 栈指针 (Stack Pointer) | - | ✓ |
-| `r3`   | `gp`   | 全局指针 (Global Pointer) | - | ✓ |
-| `r4`   | `tp/t3` | 线程指针 (Thread Pointer) | ✓ | - |
-| `r5-r8`| `a0-a3`| 函数参数/返回值 | ✓ | - |
-| `r9-r12`| `s0-s3`| 被调用者保存寄存器 | - | ✓ |
-| `r13-r15`| `t0-t2`| 临时寄存器 | ✓ | - |
-
-### 寄存器分类
-
-#### 调用者保存 (Caller-Saved)
-- `ra`, `a0-a3`, `t0-t2`, `tp/t3`
-- 调用者需要在调用前保存这些寄存器的值（如果需要）
-
-#### 被调用者保存 (Callee-Saved)
-- `sp`, `gp`, `s0-s3`
-- 被调用函数必须在返回前恢复这些寄存器的值
-
-#### 特殊寄存器
-- `r0 (zero)`: 硬连线零，写入无效
-- `r1 (ra)`: 由 `jalr` 等指令自动设置
-
----
-
-## 调用约定
-
-### 函数调用流程
-
-```asm
-; 调用者 (Caller)
-addi t0, t0, 1          ; 使用临时寄存器
-addi a0, a0, 10         ; 设置参数
-jal(r) ra, func, 0      ; 调用函数，ra = pc + 4
-
-; 被调用者 (Callee)
-func:
-    addi sp, sp, -16    ; 分配栈帧
-    sw s0, sp, 0        ; 保存被调用者保存寄存器
-    ; ... 函数体 ...
-    lw s0, sp, 0        ; 恢复寄存器
-    addi sp, sp, 16     ; 释放栈帧
-    jalr zero, ra, 0    ; 返回 (pc = ra)
-```
-
-### 函数序言 (Prologue)
-
-> **注意**：`sw rs1, rs2, imm` 的语义是 `mem[rs1 + imm] = rs2`，即第一个寄存器是基址，第二个寄存器是数据。`sb` 同理。
-
-```asm
-function_name:
-    addi sp, sp, -N     ; N = 栈帧大小 (16 字节对齐)
-    sw ra, sp, 0        ; 保存返回地址（如果需要）
-    sw s0, sp, 4        ; 保存被调用者保存寄存器
-    sw s1, sp, 8
-    ; ...
-```
-
-### 函数尾声 (Epilogue)
-
-```asm
-    lw ra, sp, 0        ; 恢复返回地址
-    lw s0, sp, 4        ; 恢复被调用者保存寄存器
-    ; ...
-    addi sp, sp, N      ; 释放栈帧
-    jalr zero, ra, 0    ; 返回
-```
+| #  | 符号名 | 用途 | 调用方保存 | 被调方保存 |
+|----|-------|------|-----------|-----------|
+| 0  | `zero` | 硬连线零 | - | - |
+| 1  | `ra`   | 返回地址 | — | ✓ (按需存到 sp[4]) |
+| 2  | `sp`   | 栈指针 | — | ✓ |
+| 3  | `gp`   | 全局指针 | — | ✓ |
+| 4  | `a0`   | 参数 1 / 返回值 1 | ✓ | — |
+| 5  | `a1`   | 参数 2 / 返回值 2 | ✓ | — |
+| 6  | `a2`   | 参数 3 | ✓ | — |
+| 7  | `a3`   | 参数 4 | ✓ | — |
+| 8  | `t0`   | 临时 | ✓ | — |
+| 9  | `t1`   | 临时 | ✓ | — |
+| 10 | `t2`   | 临时 | ✓ | — |
+| 11 | `t3`   | 临时 | ✓ | — |
+| 12 | `s0`   | 帧指针 / 被调方保存 | — | ✓ |
+| 13 | `s1`   | 被调方保存 | — | ✓ |
+| 14 | `s2`   | 被调方保存 | — | ✓ |
+| 15 | `s3`   | 被调方保存 | — | ✓ |
 
 ---
 
 ## 栈帧布局
 
-栈向下增长（高地址 → 低地址），`sp` 始终指向已分配栈帧的底部。
+### 核心结构
+
+**栈向下生长**（高地址 → 低地址），`sp` 指向已分配帧的**底部**（最低地址）。
+
+### 非变参函数
 
 ```
 高地址
-+------------------+
-|  调用者栈帧       |
-+------------------+
-|  参数 (溢出)      | ← sp + N + 8
-+------------------+
-|  返回地址 (ra)    | ← sp + N + 4
-+------------------+
-|  s0 (保存)        | ← sp + N
-+------------------+
-|  s1 (保存)        |
-+------------------+
-|  局部变量         |
-+------------------+
-|  临时空间         |
-+------------------+ ← sp (当前栈顶)
++----------------------------------+
+|  调用者栈帧                        |
++----------------------------------+ ← 入口 sp
+|  s0 (帧指针，被调方保存)           | ← sp + 0
++----------------------------------+
+|  ra (返回地址)                    | ← sp + 4
++----------------------------------+
+|  局部变量 / spill slots           | ← sp + 8+
++----------------------------------+ ← sp = 入口 sp - frame
 低地址
+
+s0 = sp  (addi s0, sp, 0)
 ```
 
-### 栈帧大小
+### 变参函数
 
-- 必须是 **16 字节对齐**
-- 最小栈帧：16 字节（即使不需要局部变量）
+```
+高地址
++----------------------------------+
+|  调用者栈帧                        |
++----------------------------------+ ← 入口 sp
+|  a0 副本                           | ← sp + 0
++----------------------------------+
+|  a1 副本                           | ← sp + 4
++----------------------------------+
+|  a2 副本                           | ← sp + 8
++----------------------------------+
+|  a3 副本                           | ← sp + 12
++----------------------------------+
+|  s0 (帧指针，被调方保存)            | ← sp + 16 (= vsave)
++----------------------------------+
+|  ra (返回地址)                     | ← sp + 20
++----------------------------------+
+|  callee-saves / 局部变量           | ← sp + 24+
++----------------------------------+
+|  a2 spill (从 sp+8 复制)          | ← sp + frame - 8
++----------------------------------+
+|  a3 spill (从 sp+12 复制)         | ← sp + frame - 4
++----------------------------------+ ← sp + frame
+|  调用者溢出参数 (arg3, arg4, ...)   | ← 在帧外，入口 sp 正方向
++----------------------------------+
+
+s0 = sp + 16  (addi s0, sp, 16)
+```
+
+**vsave**：变参函数为 `16`（a0..a3 的 register save 区），非变参为 `0`。
+
+### 帧尺寸计算（emitfn）
+
+```c
+vsave = fn->vararg ? 16 : 0;
+
+frame = vsave + 8;           // +8: s0 + ra
+frame += 4 * fn->slot;       // 局部变量和 spill slots
+if (fn->vararg)
+    frame += 8;              // a2/a3 spill 副本
+for each callee-save reg:
+    frame += 4;
+frame = (frame + 3) & ~3;    // 4 字节对齐
+```
 
 ---
 
 ## 参数传递
 
-### 寄存器传递 (前 4 个参数)
+### 寄存器参数（前 4 个）
 
-| 参数位置 | 寄存器 |
-|---------|--------|
-| 第 1 个参数 | `a0` (r5) |
-| 第 2 个参数 | `a1` (r6) |
-| 第 3 个参数 | `a2` (r7) |
-| 第 4 个参数 | `a3` (r8) |
+| 参数 | 寄存器 | 说明 |
+|------|--------|------|
+| 第 1 个 | `a0` | 整数或指针 |
+| 第 2 个 | `a1` | 整数或指针 |
+| 第 3 个 | `a2` | 整数或指针 |
+| 第 4 个 | `a3` | 整数或指针 |
 
-### 栈传递 (第 5 个及以后)
+### 栈参数（第 5 个起）
 
-超过 4 个参数时，额外参数通过栈传递：
-
-```asm
-; 调用 func(a, b, c, d, e, f)
-addi a0, a0, val_a      ; 第 1 个参数
-addi a1, a1, val_b      ; 第 2 个参数
-addi a2, a2, val_c      ; 第 3 个参数
-addi a3, a3, val_d      ; 第 4 个参数
-addi t0, t0, val_e      ; 第 5 个参数 → 压栈
-sw t0, sp, 16           ; sp + 16
-addi t0, t0, val_f      ; 第 6 个参数 → 压栈
-sw t0, sp, 20           ; sp + 20
-jalr ra, func, 0
-```
-
-### 被调用者访问栈参数
+**调用方**在 `jal` 前在入口 `sp` 正方向分配空间并填入参数：
 
 ```asm
-func:
-    addi sp, sp, -16    ; 分配栈帧
-    sw ra, sp, 0
-    
-    ; 访问栈参数
-    lw t0, sp, 32       ; 第 5 个参数 (sp + 16 + 16)
-    lw t1, sp, 36       ; 第 6 个参数 (sp + 20 + 16)
+; 实现 func(a, b, c, d, e, f)
+    addi a0, x0, 1    ; a0 = a
+    addi a1, x0, 2    ; a1 = b
+    addi a2, x0, 3    ; a2 = c
+    addi a3, x0, 4    ; a3 = d
+
+    subi sp, sp, 8    ; 预留 2 个参数位
+    sw   sp, t0, 0    ; arg5 (e) 在 sp+0
+    sw   sp, t1, 4    ; arg6 (f) 在 sp+4
+
+    jalr ra, func, 0  ; 调用 func
+
+    subi sp, sp, -8   ; 释放参数区 (SP += 8)
 ```
 
-### 变参函数的参数访问
-
-变参函数（如 `__sprintf(buf, fmt, ...)`）的参数传递遵循以下约定：
-
-**调用方：**
-1. 固定参数依次占用 `a0-a3`
-2. 变参与固定参数相同对待，使用剩余寄存器
-3. 寄存器用完后溢出到栈
-
-**被调用方：**
-- 变参函数的序言保存全部 4 个参数寄存器 `a0-a3` 到栈
-- `va_list` 初始化为 `sp + nfixed * 4`，其中 `nfixed` 是固定参数个数，`va_list` 指向第一个变参的保存槽位
-- `va_arg` 从 `va_list` 读取指针，每次 `+= 4`
-
-**栈上参数保存布局示例：**
+**被调方**通过 `s0` 正偏移访问栈参数。`selpar()` 使用 `SLOT(-s)` 引用参数：
 
 ```
-高地址
-+------------------+
-|  调用者栈帧       |
-+------------------+
-|  溢出参数 (第 5+) |
-+------------------+ ← sp + frame + 16
-|  saved a3        | ← sp + 12
-+------------------+
-|  saved a2        | ← sp + 8  ← va_list (= sp + nfixed*4)
-+------------------+
-|  saved a1        | ← sp + 4
-+------------------+
-|  saved a0        | ← sp + 0
-+------------------+ ← sp (序言后)
-低地址
+对于第 5 个参数: SLOT(-1) → slot(-1) = 4 * 1 = 4 → 在 s0 + 4
+对于第 6 个参数: SLOT(-2) → slot(-2) = 4 * 2 = 8 → 在 s0 + 8
 ```
 
-对于 `__sprintf(buf, fmt, "world")`（2 个固定参数），`nfixed = 2`，所以：
+### slot() 地址映射
 
-```asm
-; Ovastart: va_list = sp + 2*4 = sp + 8
-addi a2, sp, 8        ; a2 = sp + 8 (指向 saved a2 的位置)
-sw sp, a2, -4          ; [sp-4] = va_list
-
-; va_arg: 读入保存的 
-
-## 返回值
-
-### 整数/指针返回值
-
-| 返回值 | 寄存器 |
-|-------|--------|
-| 第 1 个返回值 | `a0` (r4) |
-| 第 2 个返回值 | `a1` (r5) |
-
-### 返回值示例
-
-```asm
-; int add(int a, int b)
-add:
-    add a0, a0, a1      ; 返回值 = a + b (直接在 a0 中)
-    jalr zero, ra, 0    ; 返回
-
-; 调用
-addi a0, a0, 10         ; 参数 a = 10
-addi a1, a1, 20         ; 参数 b = 20
-jalr ra, add, 0
-; 返回值在 a0 中
+```c
+slot(s)  =  4 * -s      // s < 0: 调用者参数，s0 正偏移
+slot(s)  = -4 * (fn->slot - s)  // s > 0: 局部变量，s0 负偏移
 ```
 
-### 结构体返回值
-
-- 小结构体 (≤8 字节)：通过 `a0` (和 `a1`) 返回
-- 大结构体：调用者分配空间，传递指针作为隐藏的第一个参数
+`s0` 是基址寄存器。非变参时 `s0 = sp`；变参时 `s0 = sp + 16`。
 
 ---
 
-## 示例
+## 变参函数
 
-### 示例 1：简单函数调用
+### 整体流程
 
-```asm
-; C 代码:
-; int add(int a, int b) { return a + b; }
-; int main() { return add(10, 20); }
+1. **Prologue**（emitfn）：
+   - 分配完整帧 `addi sp, sp, -frame`
+   - 保存 `a0..a3` 到 `sp[0..15]`（register save 区）
+   - 保存 `s0` 到 `sp[vsave]`，`ra` 到 `sp[vsave+4]`
+   - 设置 `s0 = sp + vsave`（对变参 `vsave=16`）
+   - 保存 callee-saved 寄存器
+   - **复制 `sp[8]`(a2) 到 `sp[frame-8]`，`sp[12]`(a3) 到 `sp[frame-4]`**
 
-.text
-.org 0x00000000
+2. **Ovastart 下降**（abi.c）：
+   - 估算 `va_list` 偏移（`sp + vsave + 8 + 4*est_slot + callee_sz`）
+   - 构建：`ap = sp + offset`
 
-main:
-    addi sp, sp, -16        ; 分配栈帧
-    sw ra, sp, 0            ; 保存 ra
-    
-    addi a0, a0, 10         ; 参数 a = 10
-    addi a1, a1, 20         ; 参数 b = 20
-    jalr ra, add, 0         ; 调用 add
-    
-    lw ra, sp, 0            ; 恢复 ra
-    addi sp, sp, 16         ; 释放栈帧
-    jalr zero, ra, 0        ; 返回
+3. **va_arg**（selvaarg）：
+   - `val = MEM[ap]`, `ap += 4`
 
-add:
-    add a0, a0, a1          ; 返回值 = a + b
-    jalr zero, ra, 0        ; 返回
+### 具体例子：`__sprintf(char *dst, char *fmt, ...)`
+
+编译器输出 `frame=36`（a0-a3 保存 + s0 + ra + 1 slot + 8 spill 区）：
+
+```
+帧布局 (sp → after addi sp, sp, -36):
+  sp+0:  a0 (dst)
+  sp+4:  a1 (fmt)
+  sp+8:  a2 ("arg1")
+  sp+12: a3 ("arg2")
+  sp+16: s0 (旧值)
+  sp+20: ra
+  sp+24: va_list 变量 (1 slot)
+  sp+28: a2 spill ← va_list 起点
+  sp+32: a3 spill
+  sp+36: arg3 ("arg3") ← 调用者栈参数
+  sp+40: arg4 ("arg4")
+  sp+44: arg5 ("arg5")
+
+va_arg 遍历路径:
+  sp+28 → "arg1"    ✓ (原 a2 寄存器)
+  sp+32 → "arg2"    ✓ (原 a3 寄存器)
+  sp+36 → "arg3"    ✓ (调用者栈)
+  sp+40 → "arg4"    ✓
+  sp+44 → "arg5"    ✓
+
+ 连续！无缝隙！
 ```
 
-### 示例 2：使用局部变量
+关键洞察：`a2`/`a3` 从底部的 register save 区（`sp[8..15]`）复制到帧顶的 spill 区（`sp[frame-8..frame-1]`），**跳过**了中间的 `s0`/`ra`/`slots`，使 `va_list` 能连续遍历。
+
+---
+
+## 返回值
+
+| 类型 | 寄存器 |
+|------|--------|
+| 32 位整数/指针 | `a0` |
+| 64 位 (`long long`) | `a0` (低 32 位), `a1` (高 32 位) |
+| 小结构体 (≤ 4B) | `a0` |
+| 小结构体 (5-8B) | `a0` (低), `a1` (高) |
+| 大结构体 (> 8B) | 隐藏指针参数（额外的第 0 个参数） |
+
+---
+
+## 函数示例
+
+### 叶子函数（无嵌套调用，不保存 ra）
 
 ```asm
-; C 代码:
-; int sum(int n) {
-;     int s = 0;
-;     for (int i = 0; i < n; i++) {
-;         s += i;
-;     }
-;     return s;
-; }
-
-sum:
-    addi sp, sp, -32        ; 分配栈帧 (32 字节)
-    sw ra, sp, 0            ; 保存 ra
-    sw s0, sp, 4            ; 保存 s0 (用作 s)
-    sw s1, sp, 8            ; 保存 s1 (用作 i)
-    
-    addi s0, zero, 0        ; s = 0
-    addi s1, zero, 0        ; i = 0
-    
-loop:
-    beq s1, a0, @end        ; if (i == n) goto end
-    add s0, s0, s1          ; s += i
-    addi s1, s1, 1          ; i++
-    beq zero, zero, @loop   ; goto loop
-    
-end:
-    add a0, zero, s0        ; 返回值 = s
-    
-    lw ra, sp, 0            ; 恢复 ra
-    lw s0, sp, 4            ; 恢复 s0
-    lw s1, sp, 8            ; 恢复 s1
-    addi sp, sp, 32         ; 释放栈帧
-    jalr zero, ra, 0        ; 返回
+square:
+    mulu a0, a0, a0     ; a0 = x * x
+    jalr zero, ra, 0    ; 直接返回
 ```
 
-### 示例 3：多参数函数
+### 简单函数（有局部变量，无变参）
 
 ```asm
-; C 代码:
-; int sum5(int a, int b, int c, int d, int e) {
-;     return a + b + c + d + e;
-; }
+print:                 ; void print(char *str)
+    addi sp, sp, -8
+    sw   sp, s0, 0
+    sw   sp, ra, 4
+    addi s0, sp, 0     ; s0 = sp
 
-sum5:
-    addi sp, sp, -16
-    sw ra, sp, 0
-    
-    lw t0, sp, 32           ; 第 5 个参数 (e)
-    add a0, a0, a1          ; a + b
-    add a0, a0, a2          ; + c
-    add a0, a0, a3          ; + d
-    add a0, a0, t0          ; + e
-    
-    lw ra, sp, 0
-    addi sp, sp, 16
+_L1:
+    mv   a1, a0        ; a1 = p = str
+    addi a0, a0, 1     ; str++
+    lb   a1, a1, 0     ; a1 = *p
+    beq  a1, zero, @_L3
+    lui  a2, 0x10
+    addi a2, a2, 0x400 ; usart1_data addr
+    sb   a2, a1, 0     ; *usart1_data = a1
+    jal  zero, zero, @_L1
+
+_L3:
+    lw   ra, sp, 4
+    lw   s0, sp, 0
+    addi sp, sp, 8
     jalr zero, ra, 0
+```
+
+### 变参函数
+
+```asm
+__sprintf:             ; void __sprintf(char *dst, char *fmt, ...)
+    addi sp, sp, -36
+    sw   sp, a0, 0     ; sp[0]  = a0 (dst)
+    sw   sp, a1, 4     ; sp[4]  = a1 (fmt)
+    sw   sp, a2, 8     ; sp[8]  = a2 (arg1)
+    sw   sp, a3, 12    ; sp[12] = a3 (arg2)
+    sw   sp, s0, 16    ; sp[16] = s0
+    sw   sp, ra, 20    ; sp[20] = ra
+    addi s0, sp, 16    ; s0 = sp + 16
+
+    lw   t0, sp, 8     ; a2 spill: t0 = MEM[sp+8]
+    sw   sp, t0, 28    ; MEM[sp+28] = a2 (spill 副本)
+    lw   t0, sp, 12    ; a3 spill: t0 = MEM[sp+12]
+    sw   sp, t0, 32    ; MEM[sp+32] = a3 (spill 副本)
+
+    addi a2, sp, 28    ; va_list = sp + 28
+    sw   sp, a2, -4    ; MEM[sp-4] = va_list (存到局部变量)
+
+    ; 函数体 ...
+
+    ; 返回
+    lw   ra, sp, 20
+    lw   s0, sp, 16
+    addi sp, sp, 36
+    jalr zero, ra, 0
+```
+
+### 带栈参数的调用者
+
+```asm
+main:
+    addi sp, sp, -8
+    sw   sp, s0, 0
+    sw   sp, ra, 4
+    addi s0, sp, 0
+
+    subi sp, sp, 12      ; 分配 12B 放溢出的 3 个参数
+
+    ; arg5 at sp+8:
+    lui  t0, .Lstring.9
+    addi t0, t0, .Lstring.9
+    sw   sp, t0, 8
+
+    ; arg4 at sp+4:
+    lui  t0, .Lstring.8
+    addi t0, t0, .Lstring.8
+    sw   sp, t0, 4
+
+    ; arg3 at sp+0:
+    lui  t0, .Lstring.7
+    addi t0, t0, .Lstring.7
+    sw   sp, t0, 0
+
+    ; a0-a3:
+    lui  a3, .Lstring.6  ; arg2
+    addi a3, a3, .Lstring.6
+    lui  a2, .Lstring.5  ; arg1
+    addi a2, a2, .Lstring.5
+    lui  a1, .Lstring.4  ; format
+    addi a1, a1, .Lstring.4
+    li   a0, 0x2000      ; dst buffer
+
+    jal  ra, zero, @__sprintf
+
+    subi sp, sp, -12     ; 释放参数区
+    ...
 ```
 
 ---
 
 ## 快速参考
 
-### 寄存器速查
+### 指令格式
 
 ```
-r0  = zero   (硬连线零)
-r1  = ra     (返回地址，调用者保存)
-r2  = sp     (栈指针，被调用者保存)
-r3  = gp     (全局指针，被调用者保存)
-r4  = tp/t3  (线程指针，调用者保存)
-r5  = a0     (参数 1/返回值，调用者保存)
-r6  = a1     (参数 2/返回值，调用者保存)
-r7  = a2     (参数 3，调用者保存)
-r8  = a3     (参数 4，调用者保存)
-r9  = s0     (被调用者保存)
-r10 = s1     (被调用者保存)
-r11 = s2     (被调用者保存)
-r12 = s3     (被调用者保存)
-r13 = t0     (临时寄存器，调用者保存)
-r14 = t1     (临时寄存器，调用者保存)
-r15 = t2     (临时寄存器，调用者保存)
+lw   rd, rs1, imm16     ; load word
+sw   rs1, rs2, imm16    ; store word
+lb   rd, rs1, imm16     ; load byte
+sb   rs1, rs2, imm16    ; store byte
+addi rd, rs1, imm12     ; add immediate
+subi rd, rs1, imm12     ; sub immediate
+jalr rd, rs1, imm12     ; jump-and-link register
 ```
 
-### 调用约定速查
+### 帧布局速查
 
-| 项目 | 约定 |
-|------|------|
-| 参数传递 | `a0-a3` (寄存器)，栈 (溢出)；变参共享寄存器 |
-| 返回值 | `a0` (第一值)，`a1` (第二值) |
-| 栈对齐 | 16 字节 |
-| 调用者保存 | `ra`, `a0-a3`, `t0-t2`, `tp/t3` |
-| 被调用者保存 | `sp`, `gp`, `s0-s3` |
+| 偏移 | 内容 | 说明 |
+|------|------|------|
+| `sp+0` | `a0` 副本 | 仅变参 (vsave=16) |
+| `sp+4` | `a1` 副本 | 仅变参 |
+| `sp+8` | `a2` 副本 | 仅变参 |
+| `sp+12` | `a3` 副本 | 仅变参 |
+| `sp+vsave` | `s0` (旧值) | vsave=0 或 16 |
+| `sp+vsave+4` | `ra` | 返回地址 |
+| `sp+vsave+8` | callee-saves / slots | |
+| `sp+frame-8` | a2 spill | 仅变参 (从 sp+8 复制) |
+| `sp+frame-4` | a3 spill | 仅变参 (从 sp+12 复制) |
+| `sp+frame+0` | 调用者溢出参数 | 帧外 |
+
+### 序言/尾声
+
+```asm
+; 非变参: s0 = sp
+    addi sp, sp, -frame
+    sw   sp, s0, 0
+    sw   sp, ra, 4
+    addi s0, sp, 0
+
+; 变参: s0 = sp + 16
+    addi sp, sp, -frame
+    sw   sp, a0, 0
+    sw   sp, a1, 4
+    sw   sp, a2, 8
+    sw   sp, a3, 12
+    sw   sp, s0, 16
+    sw   sp, ra, 20
+    addi s0, sp, 16
+    lw   t0, sp, 8
+    sw   sp, t0, frame-8
+    lw   t0, sp, 12
+    sw   sp, t0, frame-4
+
+; 尾声 (通用)
+    lw   ra, sp, vsave+4
+    lw   s0, sp, vsave
+    addi sp, sp, frame
+    jalr zero, ra, 0
+```
 
 ---
 
 **ABI 版本**: 1.1  
-**最后更新**: 2026-05-17
+**生成工具**: QBE + cproc (MyRISC-32 后端)  
+**最后更新**: 2026-05-28
