@@ -212,16 +212,18 @@ module cputb_dbgr;
    task write_mem;
       input integer addr;
       input [31:0]  val;
-      integer	    idx;
-      
       begin
 	 if(soc.nb.mem_sel)
 	   begin
-	      for(idx = 0; idx < 4; idx = idx + 1)
-		soc.nb.mem.sram.data[addr + idx] = val[(idx+1) * 8 - 1 : idx * 8];
-              $display(">> mem[0x%h] <= 0x%08h", addr, val);
+`define wrmem_debug(idx) soc.nb.mem.sram.data[addr + idx] = val[(idx+1) * 8 - 1 : idx * 8]
+	      `wrmem_debug(0);
+	      `wrmem_debug(1);
+	      `wrmem_debug(2);
+	      `wrmem_debug(3);
+`undef wrmem_debug(idx)
+	      $display(">> mem[0x%h] <= 0x%08h", addr, val);
 	   end
-	 else $display("addr not match ram, no operate");
+	 else $display("addr not match mem, no operate");
       end
       
    endtask

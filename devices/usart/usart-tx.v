@@ -17,16 +17,22 @@ module usart_tx
 	      stat_d0 = stat_start + 1,
 	      stat_fin = stat_d0 + 8,
 	      stat_done = stat_fin + 1;
+
+   reg [2:0] mstatus;
+   localparam mstat_ready = 0,
+	      mstat_work = mstat_ready + 1,
+	      mstat_done = mstat_work + 1;
+   
    reg [7:0]  data_buffer;
    wire	      clk = clk_sw ? exclk : inclk;
-   wire	      we = req_valid && req_we;
          
    wire is_data_tx = status > stat_start && status < stat_fin;
    wire [2:0] pos = status - stat_d0;
 
    //todo:引入 tx fifo 解决usart/主机 时钟域不同的问题
-   wire	      ff_we, ff_rd;
-      
+   wire	      ff_we = mstatus == mstat_work;
+   wire	      ff_rd = status == stat_start;
+         
    fifo_32B ff(.clk(~clk),
 	       .rst(rst),
 	       .wdata(req_wdata),
@@ -34,28 +40,25 @@ module usart_tx
 	       .wr_en(ff_we),
 	       .rd_en(ff_rd)
 	       );
-   wire ff_not_empty = !ff.empty;
-
-   assign req_ready = status == stat_ready;
-   assign req_done = status == stat_done;
-
-
-   reg [2:0] mstatus;
-   localparam mstat_ready = 0,
-	      mstat_work = mstat_ready + 1,
-	      mstat_done = mstat_work + 1;
+   
+   assign req_ready = mstatus == mstat_ready;
+   assign req_done = mstatus == mstat_done;
       
    //内存接口状态逻辑
-   always@(posedge inclk)begin
-      if(rst)status = 0;
+   always@(posedge inclk)
+      if(rst)mstatus = 0;
       else
 	case(mstatus)
 	  mstat_ready:
-	    if(req_valid);
-	  mstat_work:;
+	    if(req_valid && req_we)
+	      mstatus = mstat_work; 
+	  mstat_work:
+	    mstatus = mstat_done;
+	  mstat_done:
+	    if(!req_valid)
+	      mstatus = mstat_ready;
 	  
 	endcase
-   end
    
    always@(*) //tx状态机,实际上决定由状态逻辑
      case(status)
@@ -73,17 +76,14 @@ module usart_tx
       if(rst)status = 0;
       case(status)
 	stat_ready: 
-	  if(we)
+	  if(!ff.empty) //直到发完fifo
 	    status = stat_start;
 	
 	stat_start: status = stat_d0;
 	
-	stat_fin: status = stat_done;
-	
-	stat_done: 
-	  if(!req_valid)
-	    status = stat_ready;
-	
+	//回到预备态，因为使用fifo隔离所以不需要等待握手信号	
+	stat_fin: status = stat_ready;
+		
 	default:
 	   if(is_data_tx)
 	     status++;
@@ -98,7 +98,7 @@ module usart_tx
       else 
 	case(status) //在开始状态的下降沿采样防止漏采
 	  stat_start: 
-	    if(we)data_buffer = req_wdata;
+	    data_buffer = ff.rdata;
 	  stat_ready, stat_done: data_buffer = 0;
 	  default:;
 	endcase 

@@ -6,7 +6,7 @@ module usart_rx
 		req_valid,
    output [7:0]	req_rdata, 
    output	req_ready,
-   output reg	req_done,
+   output 	req_done,
    //usart interface
    input	external_clk,
 		clk_sw,

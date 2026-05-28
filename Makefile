@@ -50,6 +50,9 @@ test_c_language:
 	cp /tmp/main.hex ./data/ram_init.hex
 	$(cputb)
 
+usart_ctrl_tb:
+	iverilog tbs/usart-ctrl-tb.v devices/usart/usart-tx.v devices/usart/usart-rx.v devices/usart/usart-controller.v devices/usart/fifo_32B.v  -o /tmp/utb
+
 # === C 编译全流程（cproc → qbe → as → disasm）===
 # 用法：make full_c_compile main_src=path/to/file.c
 CPROC = /home/user/srcs/cproc-qbe-cc/cproc/cproc
