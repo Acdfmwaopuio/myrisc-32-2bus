@@ -26,7 +26,7 @@ module usart_tx
 
    //todo:引入 tx fifo 解决usart/主机 时钟域不同的问题
    wire	      ff_we, ff_rd;
-   
+      
    fifo_32B ff(.clk(~clk),
 	       .rst(rst),
 	       .wdata(req_wdata),
@@ -34,9 +34,28 @@ module usart_tx
 	       .wr_en(ff_we),
 	       .rd_en(ff_rd)
 	       );
+   wire ff_not_empty = !ff.empty;
 
    assign req_ready = status == stat_ready;
    assign req_done = status == stat_done;
+
+
+   reg [2:0] mstatus;
+   localparam mstat_ready = 0,
+	      mstat_work = mstat_ready + 1,
+	      mstat_done = mstat_work + 1;
+      
+   //内存接口状态逻辑
+   always@(posedge inclk)begin
+      if(rst)status = 0;
+      else
+	case(mstatus)
+	  mstat_ready:
+	    if(req_valid);
+	  mstat_work:;
+	  
+	endcase
+   end
    
    always@(*) //tx状态机,实际上决定由状态逻辑
      case(status)
@@ -53,14 +72,24 @@ module usart_tx
    always@(posedge clk)begin
       if(rst)status = 0;
       case(status)
-	stat_ready: if(we)status = stat_start;
+	stat_ready: 
+	  if(we)
+	    status = stat_start;
+	
 	stat_start: status = stat_d0;
+	
 	stat_fin: status = stat_done;
-	stat_done: if(!req_valid)status = stat_ready;
-	default:begin
-	   if(is_data_tx)status++;
-	   else status = 0;
-	end	  
+	
+	stat_done: 
+	  if(!req_valid)
+	    status = stat_ready;
+	
+	default:
+	   if(is_data_tx)
+	     status++;
+	   else 
+	     status = 0;
+ 
       endcase // case (status)
    end
    //数据逻辑
