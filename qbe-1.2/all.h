@@ -385,6 +385,7 @@ struct Fn {
 	Blk **rpo;
 	bits reg;
 	int slot;
+	int ngp;  /* number of GP regs for fixed params (vararg only) */
 	char vararg;
 	char dynalloc;
 	char name[NString];

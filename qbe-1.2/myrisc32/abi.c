@@ -194,6 +194,7 @@ selpar(Fn *fn, Ins *i0, Ins *i1)
 		/* Vararg: prologue saves a0-a3 at sp+0..sp+15. */
 		cty = argsclass(i0, i1, ca, 1);
 		fn->reg = myrisc32_argregs(CALL(cty), 0);
+		fn->ngp = (cty >> 4) & 15;
 		int param_ofs = 0;
 		for (i = i0, c = ca; i < i1; i++, c++) {
 			if (c->stk) {
@@ -289,14 +290,32 @@ myrisc32_abi(Fn *fn)
 				i = i0;
 				break;
 			case Ovastart: {
-				/* Lower: ap = sp + nfixed * 4.
-				 * nfixed = number of GP registers consumed by fixed params.
-				 * The first variadic arg is at sp + nfixed * 4. */
+				/* Lower: ap = sp + (vararg_spill_area_start).
+				 * The frame layout has the vararg spill area at the top
+				 * (caller's stack side), placed by emitfn copying saved
+				 * a2,a3 to sp[frame-8] and sp[frame-4].
+				 * The va_list must point to the first spill slot which is
+				 * at sp + (vsave + 8 + 4*est_slot + callee_sz).
+				 * Count alloc4/8 slots since isel hasn't run yet (fn->slot=0). */
+				int est_slot = 0;
+				Blk *b;
+				Ins *it;
+				for (b = fn->start; b; b = b->link)
+					for (it = b->ins; it < &b->ins[b->nins]; it++)
+						if (INRANGE(it->op, Oalloc, Oalloc1))
+							est_slot += (4 << (it->op - Oalloc)) / 4;
+				int vsave = 16;
+				int callee_sz = 0;
+				int *pr;
+				for (pr = myrisc32_rclob; *pr >= 0; pr++)
+					if (fn->reg & BIT(*pr))
+						callee_sz += 4;
+				int offset = vsave + 8 + 4 * est_slot + callee_sz;
 				Ref rsave = newtmp("abi", Kl, fn);
 				Ref ap = i->arg[0];
 				emit(Ostorel, Kw, R, rsave, ap);
 				emit(Oadd, Kl, rsave, TMP(SP),
-					getcon(fn_params.ngp * 4, fn));
+					getcon(offset, fn));
 				break;
 			}
 			case Ovaarg:

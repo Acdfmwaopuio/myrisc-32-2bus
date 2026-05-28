@@ -517,21 +517,24 @@ myrisc32_emitfn(Fn *fn, FILE *f)
 	fputs("\t.align 4\n", f);
 	fprintf(f, "%s:\n", fn->name);
 
-	/* frame layout (sp→sb after allocation):
-	 *   [sp+0..12]: vararg save a0-a3 (if vararg)
-	 *   [sp+vsave+0]: saved s0 (FP)
-	 *   [sp+vsave+4]: saved ra
-	 *   [sp+vsave+8..]: callee-save regs (s1..s3)
-	 *   [above]: spill slots
-	 *   s0 = sp + vsave  (fp points to saved s0 slot)
+	/* frame layout (sp→ after allocation):
+	 *   [sp+0..15]:   vararg save a0..a3 (if vararg)
+	 *   [sp+16..19]:  saved s0
+	 *   [sp+20..23]:  saved ra
+	 *   [sp+24..]:    callee-save regs (s1..s3) / spill slots
+	 *   [top-8..top-1]: a2,a3 spill copies (for va_list contiguity)
+	 *   [top+0..]:    caller's stack arguments
+	 *   s0 = sp + vsave
 	 */
 	vsave = fn->vararg ? 16 : 0;  /* vararg area at bottom */
 
-	frame = vsave + 8 + 4 * fn->slot;
+	frame = vsave + 8 + 4 * fn->slot;  /* s0, ra, spill slots */
+	if (fn->vararg)
+		frame += 8;  /* vararg spill area at top */
 	for (pr = myrisc32_rclob; *pr >= 0; pr++)
 		if (fn->reg & BIT(*pr))
 			frame += 4;
-	frame = (frame + 3) & ~3;  /* 4-byte align */
+	frame = (frame + 3) & ~3;
 
 	/* allocate full frame at once */
 	fprintf(f, "\taddi sp, sp, -%d\n", frame);
@@ -555,6 +558,18 @@ myrisc32_emitfn(Fn *fn, FILE *f)
 			off += 4;
 		}
 	}
+
+	/* vararg: copy saved a2,a3 to spill area at top of frame so that
+	 * they are contiguous with the caller's stack args, enabling a
+	 * simple single-pointer va_list walk. */
+	if (fn->vararg) {
+		fprintf(f, "\tlw t0, sp, %d\n", 8);  /* saved a2 */
+		fprintf(f, "\tsw sp, t0, %d\n", frame - 8);
+		fprintf(f, "\tlw t0, sp, %d\n", 12); /* saved a3 */
+		fprintf(f, "\tsw sp, t0, %d\n", frame - 4);
+	}
+
+
 
 	for (lbl = 0, b = fn->start; b; b = b->link) {
 		if (lbl || b->npred > 1)
