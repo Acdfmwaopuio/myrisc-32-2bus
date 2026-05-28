@@ -24,7 +24,7 @@ module virt_sram#
 	 data[i] = 0;
 `ifdef test
 //	if (!$value$plusargs("mem_init=%s", hex))
-	  hex = "./data/ram_init.hex";
+	  hex = "/tmp/main.hex";
 	$display("loading sram from %s ...", hex);
 	$readmemh(hex, data, 0, addr_msb);
 `endif

@@ -40,7 +40,7 @@ void main()
 {
      char *buf = (char*)0x2000;
   
-     __sprintf(buf, "%% hello %s %s\n", "world", "!");
+     __sprintf(buf, "%% format %s %s %s %s %s", "arg1", "arg2", "arg3", "arg4", "arg5");
      
      print(buf);
      while(1);

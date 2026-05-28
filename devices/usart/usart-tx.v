@@ -30,7 +30,7 @@ module usart_tx
    wire [2:0] pos = status - stat_d0;
 
    //todo:引入 tx fifo 解决usart/主机 时钟域不同的问题
-   wire	      ff_we = mstatus == mstat_work;
+   wire	      ff_we = mstatus == mstat_work && !ff.full;
    wire	      ff_rd = status == stat_start;
          
    fifo_32B ff(.clk(~clk),
@@ -52,33 +52,36 @@ module usart_tx
 	  mstat_ready:
 	    if(req_valid && req_we)
 	      mstatus = mstat_work; 
-	  mstat_work:
-	    mstatus = mstat_done;
+	  mstat_work://这个状态用于写入fifo
+	    if(!ff.full)
+	      mstatus = mstat_done;
 	  mstat_done:
 	    if(!req_valid)
 	      mstatus = mstat_ready;
 	  
 	endcase
    
-   always@(*) //tx状态机,实际上决定由状态逻辑
+   always@(*) //tx状态机,实际上决定由usart状态逻辑
      case(status)
        stat_ready: tx = 1;
        stat_start: tx = 0;
        stat_fin: tx = 1;
        default:
-	 if(is_data_tx)tx = data_buffer[pos];
-	 else tx = 1;
+	 if(is_data_tx)
+	   tx = data_buffer[pos];
+	 else 
+	   tx = 1;
      endcase
    assign clk_out = ~clk;
          
    //usart状态逻辑
+   
    always@(posedge clk)begin
       if(rst)status = 0;
       case(status)
 	stat_ready: 
 	  if(!ff.empty) //直到发完fifo
-	    status = stat_start;
-	
+	       status = stat_start;
 	stat_start: status = stat_d0;
 	
 	//回到预备态，因为使用fifo隔离所以不需要等待握手信号	
@@ -97,9 +100,10 @@ module usart_tx
       if(rst)data_buffer = 0;
       else 
 	case(status) //在开始状态的下降沿采样防止漏采
+	  stat_ready: 
+	    data_buffer = 0;
 	  stat_start: 
 	    data_buffer = ff.rdata;
-	  stat_ready, stat_done: data_buffer = 0;
 	  default:;
 	endcase 
    end // always@ (posedge clk)
