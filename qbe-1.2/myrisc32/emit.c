@@ -284,6 +284,8 @@ emitins(Ins *i, Fn *fn, FILE *f)
 		}
 		break;
 	}
+	case Oloadsw:
+	case Oloaduw:
 	case Oloadsb:
 	case Oloadub:
 	case Oload:
