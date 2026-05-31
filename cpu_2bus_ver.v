@@ -27,8 +27,8 @@ module cpu #
    // 状态更新和数据更新应该分别发生于时钟的上升和下降沿
 
    wire [31:0] abus, bbus, alu_res;
-   wire [3:0] abus_sel, bbus_sel
-   
+   wire [3:0]  abus_sel, bbus_sel;
+      
    reg [data_digits - 1:0] req_rdata;
    always@(*)begin
       req_rdata[7:0] = req_byte_en[0] ? req_rdata_in[7:0] : 0;
@@ -105,13 +105,14 @@ wire interrupt_pending = //取指令时进行中断检测
 			 {au.LQF, au.GQF, au.RZF, au.LTF, au.GTF, ~au.PQF, au.PQF, 1'b1};
    wire			 pc_branch = pc_branch_en && branch_signs[pc_branch_type];
 
+   //pc分支偏移由alu运算结果决定，现在pc本体设为只支持绝对偏移跳转
    //需要注意的是，pc指向会被强制对齐
    pcptr pc(.clk(clk),
 	    .rst(rst),
 	    .branch_sign(pc_branch),
-	    .branch_offset(abus),
+	    .branch_offset(alu_res),
 	    .fw_en(pc_fw_en),
-	    .abs_addr(pc_abs_addr)	    
+	    .abs_addr(1)	    
 	    );
 
    //instruction_register
@@ -129,7 +130,7 @@ wire interrupt_pending = //取指令时进行中断检测
    
    //EX stage
    
-   //regfile
+   //regfile 写入数据由alu运输结果决定
    regf rf(.clk(clk),
 	   .rst(rst),
 	   .ra1(id.rs1),
@@ -146,12 +147,13 @@ wire interrupt_pending = //取指令时进行中断检测
    alu au(.param_in_1(abus),
 	  .param_in_2(bbus),
 	  .clk(clk),
-	  .rst(rst)	  
+	  .rst(rst),
+	  .result(alu_res)	  
 	  );
 
    //MA stage
    
-   //内存总线的地址由alu决定
+   //内存总线的请求地址由alu决定
    assign req_addr = alu_res;
    
    // 内存总线的写数据由bbus决定
@@ -178,6 +180,5 @@ wire interrupt_pending = //取指令时进行中断检测
 
    assign abus = bus_mux(abus_sel);
    assign bbus = bus_mux(bbus_sel);
-   assign alu_res = au.result;
    
 endmodule
