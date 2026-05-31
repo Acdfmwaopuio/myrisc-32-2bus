@@ -1,0 +1,32 @@
+wire [data_digits - 1:0] mctrl_signal    = mc.ctrl_signal;
+
+// 总线选择 
+wire [3:0]               abus_sel        = mctrl_signal[3:0];
+wire [3:0]               bbus_sel        = mctrl_signal[7:4];
+
+// ALU 控制 
+assign                   au.operate      = mctrl_signal[11:8];
+
+// 分支控制 
+wire                     pc_fw_en        = mctrl_signal[12];
+wire                     pc_branch_en    = mctrl_signal[13];
+wire [2:0]               pc_branch_type  = mctrl_signal[16:14];
+
+// 存储器接口 
+assign                   req_valid       = mctrl_signal[17];
+assign                   req_we          = mctrl_signal[18];
+assign                   req_byte_en     = mctrl_signal[22:19];
+
+// 寄存器写回 
+wire                     rf_we           = mctrl_signal[23];
+wire		         imm_use_field   = mctrl_signal[24];
+
+// 指令寄存器 
+wire                     ir_we           = mctrl_signal[25];
+
+// 微码控制器
+wire			 mctl_nrst       = mctrl_signal[26];
+wire [2:0]		 mc_wait_signum  = mctrl_signal[29:27];
+
+// 预留 
+// mctrl_signal[30:31] — 空闲

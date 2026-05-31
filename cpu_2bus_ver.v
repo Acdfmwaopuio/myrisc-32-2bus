@@ -119,7 +119,7 @@ wire interrupt_pending = //取指令时进行中断检测
    instr_reg ir(.clk(clk),
 		.rst(rst),
 		.we(ir_we),
-		.din(bbus)
+		.din(req_rdata)
 		);
 
    //DE stage
