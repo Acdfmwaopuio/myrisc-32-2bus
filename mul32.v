@@ -18,9 +18,9 @@ module multiplier_32
 	     stat_d0    = stat_start + 1,
 	     stat_fin   = stat_d0 + 32,
 	     stat_done = stat_fin + 1;
-   wire	     is_compute = status >= stat_d0 && status < stat_fin;
+   wire	     is_compute = status > stat_start && status < stat_fin;
 
-   //todo :缓存上次运算的结果
+   //缓存上次运算的结果
    wire	     hit_cached = multiplicand_in == multiplicand && 
 	     multiplier_in == multiplier;
    
@@ -69,7 +69,8 @@ module multiplier_32
    reg [63:0]  pipline_add;
 
    always@(posedge clk)begin
-      if(is_compute)begin
+      if(is_compute || status == stat_start
+	 )begin
 	 // 当乘数最低位为 1 时，把被乘数加到高 32 位
 	 pipline_add = {prod_hi + multiplicand, prod_lo};
       end else begin
@@ -109,9 +110,9 @@ module multiplier_32
 		4 重复 32 次
 	      */
 	      if(product[0]) // LSB=1，加被乘数
-		product <= pipline_add >> 1;
+		product = pipline_add >> 1;
 	      else        // LSB=0，直接右移
-		product <= product >> 1;
+		product = product >> 1;
 	   end
 	   else reset_data;
        endcase // case (status)

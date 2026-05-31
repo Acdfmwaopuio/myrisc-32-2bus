@@ -33,7 +33,7 @@ module divider_32
    endtask
    
    //状态更新逻辑
-   //todo:经过缓存的请求：假如相邻的两次请求的两个参数完全相同，
+   //经过缓存的请求：假如相邻的两次请求的两个参数完全相同，
    //例如：1: c = a / b; 2: d = a % b; 则在第二次直接复用现有的结果
    always@(posedge clk)
      if(rst)reset;
