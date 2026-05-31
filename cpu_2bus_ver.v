@@ -5,28 +5,28 @@ module cpu #
    data_bytes = 4
    )
    (
-     input			     clk,rst,
+     input			    clk,rst,
 
-     input			     intr,
-     input [7:0]		     irq_lines,	  //中断接口
-     input [data_digits - 1:0]	     isr_entry,	  // 中断入口
+     input			    intr,
+     input [7:0]		    irq_lines,	  //中断接口
+     input [data_digits - 1:0]	    isr_entry,	  // 中断入口
 
     //handshake总线(自制),其中clk rst共用cpu本体的
     //对外接口
-     input wire			     req_done,  //外部请求传输完成脉冲
-				     req_ready, //外部总线设备就绪
-     input wire [data_digits - 1:0]  req_rdata_in, //读数据
+     input wire			    req_done,	  //外部请求传输完成脉冲
+				    req_ready, //外部总线设备就绪
+     input wire [data_digits - 1:0] req_rdata_in, //读数据
     //输出信号内外复用
-     output wire		     req_we,	  // 写使能，低电平为读取
-     output reg [data_digits - 1:0]  req_addr,	  // 请求地址
-     output wire [data_digits - 1:0] req_wdata,	  // 写数据
-     output wire		     req_valid,	  // 请求有效
-     output wire [data_bytes - 1:0]  req_byte_en  // 字节使能
+     output wire		    req_we,	  // 写使能，低电平为读取
+     output [data_digits - 1:0]	    req_addr,	  // 请求地址
+     output [data_digits - 1:0]	    req_wdata,	  // 写数据
+     output wire		    req_valid,	  // 请求有效
+     output wire [data_bytes - 1:0] req_byte_en	  // 字节使能
     );
    // 注意：为了防止发生时钟竞争，在设计带有寄存器的组件时候应该注意：
    // 状态更新和数据更新应该分别发生于时钟的上升和下降沿
 
-   wire [31:0] abus, bbus;
+   wire [31:0] abus, bbus, alu_res;
    wire [3:0] abus_sel, bbus_sel
    
    reg [data_digits - 1:0] req_rdata;
@@ -56,8 +56,8 @@ wire interrupt_pending = //取指令时进行中断检测
 	 req_addr = 0;
 	 iret_addr = 0;
       end
-      if(!interrupt_pending && !isr_running)
-	iret_addr <= pc.pointing + 4;
+      else if(!interrupt_pending && !isr_running)
+	iret_addr <= pc.pointing; //备份pc
    end
 
    localparam opcode_iret = 8'h50;
@@ -105,23 +105,11 @@ wire interrupt_pending = //取指令时进行中断检测
 			 {au.LQF, au.GQF, au.RZF, au.LTF, au.GTF, ~au.PQF, au.PQF, 1'b1};
    wire			 pc_branch = pc_branch_en && branch_signs[pc_branch_type];
 
-   localparam pds_simm32 = 0, pds_rd1_simm32 = 1,
-	      pds_iret = 2, pds_isr = 3;
-   
-   reg [31:0] pc_branch_offset;
-   always@(*)
-      case(pc_din_sel)
-	pds_simm32: pc_branch_offset = id.simm32; //立即数
-	pds_rd1_simm32: pc_branch_offset = rf.rd1 + id.simm32; //寄存器值
-	pds_iret: pc_branch_offset = iret_addr; //中断返回
-	pds_isr: pc_branch_offset = isr_entry; //ISR入口
-      endcase // case (pc_din_sel)
-
    //需要注意的是，pc指向会被强制对齐
    pcptr pc(.clk(clk),
 	    .rst(rst),
 	    .branch_sign(pc_branch),
-	    .branch_offset(pc_branch_offset),
+	    .branch_offset(abus),
 	    .fw_en(pc_fw_en),
 	    .abs_addr(pc_abs_addr)	    
 	    );
@@ -130,7 +118,7 @@ wire interrupt_pending = //取指令时进行中断检测
    instr_reg ir(.clk(clk),
 		.rst(rst),
 		.we(ir_we),
-		.din(req_rdata)
+		.din(bbus)
 		);
 
    //DE stage
@@ -140,18 +128,6 @@ wire interrupt_pending = //取指令时进行中断检测
 			  );
    
    //EX stage
-   //枚举寄存器堆数据来源
-   localparam rf_wd_sel_uimm32 = 0, rf_wd_sel_alu = 1, 
-	      rf_wd_sel_pc = 2, rf_wd_sel_rdmem = 3;   
-   //定义数据来源
-   reg [data_digits - 1:0] rf_wd;
-   always@(*)
-     case(rf_wd_src_sw)
-       rf_wd_sel_uimm32: rf_wd = id.uimm32;
-       rf_wd_sel_alu: rf_wd = au.result;
-       rf_wd_sel_pc:rf_wd = pc.pointing + 4; //jalr jal使用
-       rf_wd_sel_rdmem:rf_wd = req_rdata;
-     endcase // case (rf_wd_src_sw)
    
    //regfile
    regf rf(.clk(clk),
@@ -159,38 +135,27 @@ wire interrupt_pending = //取指令时进行中断检测
 	   .ra1(id.rs1),
 	   .ra2(id.rs2),
 	   .wa(id.rdr),
-	   .we(rf_we), //WB //rf_we to assign
+	   .we(rf_we), 
 	   .regA(4'b0),
-	   .wd(rf_wd)
+	   .wd(alu_res)
 	   );
    
    //alu
    wire [data_digits - 1:0] alup2 = alup2_sel ? id.simm32 : rf.rd2;
    
-   alu au(.param_in_1(rf.rd1),
-	  .param_in_2(alup2),
+   alu au(.param_in_1(abus),
+	  .param_in_2(bbus),
 	  .clk(clk),
 	  .rst(rst)	  
 	  );
 
    //MA stage
    
-   //枚举内存占用状态
-   localparam mstat_nop = 0, mstat_ifetch = 1, 
-	      mstat_load = 2, mstat_store = 3;  
+   //内存总线的地址由alu决定
+   assign req_addr = alu_res;
    
-   always@(*)
-     case(mem_using_stat)
-       //无占用状态
-       mstat_nop:               req_addr = 0;
-       //对应取指令阶段
-       mstat_ifetch:            req_addr = pc.pointing;
-       //对应load/store指令,指令的rs2/rdr字段作为simm32的低16位：imm16的高4位
-       mstat_load, mstat_store: req_addr = rf.rd1 + id.simm32;
-     endcase
-   
-   // 内置ram片选信号
-   assign req_wdata = mem_using_stat == mstat_store ? rf.rd2 : 0;
+   // 内存总线的写数据由bbus决定
+   assign req_wdata = bbus;
 
    function [31:0] bus_mux;
       input [3:0] sel;
@@ -213,5 +178,6 @@ wire interrupt_pending = //取指令时进行中断检测
 
    assign abus = bus_mux(abus_sel);
    assign bbus = bus_mux(bbus_sel);
+   assign alu_res = au.result;
    
 endmodule
