@@ -22,6 +22,8 @@ module divider_32
    
    wire	     is_compute = status >= stat_d0 && status < stat_fin;
    
+   wire hit_cached = divident_in == divident && divisor_in == divisor;
+   
    assign done = status == stat_done;
    
    task reset;
@@ -30,13 +32,19 @@ module divider_32
       end
    endtask
    
-   //下一个状态
+   //状态更新逻辑
+   //todo:经过缓存的请求：假如相邻的两次请求的两个参数完全相同，
+   //例如：1: c = a / b; 2: d = a % b; 则在第二次直接复用现有的结果
    always@(posedge clk)
      if(rst)reset;
      else
        case(status)
-	 stat_ready: if(!div_by_zero && start) 
-	      status = stat_start;
+	 stat_ready:
+	   if(start)
+	     if(hit_cached)
+	       status = stat_done;
+	     else if(!div_by_zero) 
+	       status = stat_start;
 	 
 	 stat_start: status = stat_d0;
 	 stat_fin: status++;
@@ -74,14 +82,15 @@ module divider_32
 	 pipline_temp2 = 0;
       end 
    end
-   
+      
    //数据更新逻辑
    always@(negedge clk)
      if(rst) reset_data;
      else
        case(status)
 	 stat_ready:
-	   if(start)reset_data;
+	   if(start)
+	     if(!hit_cached) reset_data;
 	 stat_start:	   
 	   begin
 	      rem_quot_temp = {32'h0, divident_in};
@@ -93,8 +102,8 @@ module divider_32
 	      remainder = rem_quot_temp[63:32];
 	      quotient  = rem_quot_temp[31: 0];
 	   end
-	 stat_done: 
-	   if(!start) reset_data;
+	 stat_done: ;
+	 //if(!start) reset_data;
 	 default:
 	   if(is_compute)begin //判断工作区域
 	      /*

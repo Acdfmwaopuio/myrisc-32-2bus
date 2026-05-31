@@ -11,7 +11,7 @@ module multiplier_32
 );
    
    reg [5:0 ] status;
-   reg [31:0] multiplicand;
+   reg [31:0] multiplicand, multiplier;
    reg [63:0] product;
    parameter stat_ready = 0,
 	     stat_start = stat_ready + 1,
@@ -19,6 +19,10 @@ module multiplier_32
 	     stat_fin   = stat_d0 + 32,
 	     stat_done = stat_fin + 1;
    wire	     is_compute = status >= stat_d0 && status < stat_fin;
+
+   //todo :缓存上次运算的结果
+   wire	     hit_cached = multiplicand_in == multiplicand && 
+	     multiplier_in == multiplier;
    
    assign done = status == stat_done;
    
@@ -33,11 +37,13 @@ module multiplier_32
      if(rst)reset;
      else
        case(status)
-	 stat_ready: if(start) 
-	   status = stat_start;
+	 stat_ready: 
+	   if(start)
+	     if(hit_cached) status = stat_done;
+	     else status = stat_start;
 	 
 	 stat_start: status = stat_d0;
-	 stat_fin: status++;
+	 stat_fin: status = stat_done;
 	 
 	 stat_done: if(!start) status = stat_ready;
 	 
@@ -48,10 +54,11 @@ module multiplier_32
 
    task reset_data;
       begin
-	 multiplicand = 0;
 	 product = 0;
 	 product_low = 0;
 	 product_high = 0;
+	 multiplicand = 0;
+	 multiplier = 0;
       end
    endtask // reset_data
 
@@ -69,26 +76,29 @@ module multiplier_32
 	 pipline_add = 0;
       end 
    end
-   
+
+   //数据逻辑
    always@(negedge clk)
-     if(rst) reset_data;
+     if(rst) 
+       reset_data();
      else
        case(status)
 	 stat_ready:
-	   if(start)reset_data;
-	 stat_start:	   
-	   begin
-	      multiplicand = multiplicand_in;
-	      product = {32'h0, multiplier_in};
-	   end
+	   if(start)
+	     if(!hit_cached)	
+	       reset_data();
+	 stat_start:begin
+	    multiplier = multiplier_in;
+	    multiplicand = multiplicand_in;
+	    product = {32'h0, multiplier_in};
+	 end
 	 stat_fin:
 	   begin
 	      product_low  = product[31: 0];
 	      product_high = product[63:32];
 	   end
-	 stat_done: 
-	   if(!start) reset_data;
-	 
+	 stat_done:;
+	 	 
 	 default:
 	   if(is_compute)begin
 	      /*
