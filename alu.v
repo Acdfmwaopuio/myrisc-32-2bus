@@ -79,7 +79,8 @@ module alu
    
    always@(*) 
       case (operate)
-        OP_ADD:             get_result = p1 + p2;
+	OP_NOP:             get_result = p1; //直通
+	OP_ADD:             get_result = p1 + p2;
         OP_SUB:             get_result = p1 - p2;
         OP_AND:             get_result = p1 & p2;
         OP_OR:              get_result = p1 | p2;

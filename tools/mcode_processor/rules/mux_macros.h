@@ -1,70 +1,93 @@
-// mux_macros.txt - MUX 控制信号逻辑表达式宏定义
+// mux_macros.h — 双总线架构 (v2 bitmap) 控制信号逻辑表达式宏定义
+// 对应 mctrl_signal_bitmap_v2.vh
+// A/B 总线 MUX 选择值 (bus_mux 函数编码):
+//   0: 0             1: req_rdata     2: iret_addr      3: isr_entry
+//   4: pc.pointing   5: 4             6: id.simm32      7: id.uimm32
+//   8: rf.rd1        9: rf.rd2       10: au.result
+
+// A 总线选择
+#define abus_sel_0         ""
+#define abus_sel_req_rdata "abus_sel[0]"
+#define abus_sel_iret_addr "abus_sel[1]"
+#define abus_sel_isr_entry "abus_sel[1] & abus_sel[0]"
+#define abus_sel_pc        "abus_sel[2]"
+#define abus_sel_4         "abus_sel[2] & abus_sel[0]"
+#define abus_sel_simm32    "abus_sel[2] & abus_sel[1]"
+#define abus_sel_uimm32    "abus_sel[2] & abus_sel[1] & abus_sel[0]"
+#define abus_sel_rd1       "abus_sel[3]"
+#define abus_sel_rd2       "abus_sel[3] & abus_sel[0]"
+#define abus_sel_alu_res   "abus_sel[3] & abus_sel[1]"
+
+// B 总线选择
+#define bbus_sel_0         ""
+#define bbus_sel_req_rdata "bbus_sel[0]"
+#define bbus_sel_iret_addr "bbus_sel[1]"
+#define bbus_sel_isr_entry "bbus_sel[1] & bbus_sel[0]"
+#define bbus_sel_pc        "bbus_sel[2]"
+#define bbus_sel_4         "bbus_sel[2] & bbus_sel[0]"
+#define bbus_sel_simm32    "bbus_sel[2] & bbus_sel[1]"
+#define bbus_sel_uimm32    "bbus_sel[2] & bbus_sel[1] & bbus_sel[0]"
+#define bbus_sel_rd1       "bbus_sel[3]"
+#define bbus_sel_rd2       "bbus_sel[3] & bbus_sel[0]"
+#define bbus_sel_alu_res   "bbus_sel[3] & bbus_sel[1]"
+
+// ALU 操作 (au.operate[3:0], bits 11:8)
+#define alu_op_nop   ""
+#define alu_op_add   "au.operate[0]"
+#define alu_op_sub   "au.operate[1]"
+#define alu_op_and   "au.operate[1] & au.operate[0]"
+#define alu_op_or    "au.operate[2]"
+#define alu_op_xor   "au.operate[2] & au.operate[0]"
+#define alu_op_not   "au.operate[2] & au.operate[1]"
+#define alu_op_rol   "au.operate[2] & au.operate[1] & au.operate[0]"
+#define alu_op_ror   "au.operate[3]"
+#define alu_op_shl   "au.operate[3] & au.operate[0]"
+#define alu_op_shr   "au.operate[3] & au.operate[1]"
+#define alu_op_gshl  "au.operate[2] & au.operate[1] & au.operate[0]"   // 与旧版 rol 相同，占用
+#define alu_op_grol  "au.operate[3]"                                    // 与旧版 ror 相同，占用
+#define alu_op_cmp   "au.operate[3] & au.operate[0]"
+#define alu_op_cmpu  "au.operate[3] & au.operate[1]"
+#define alu_op_mulul "au.operate[3] & au.operate[2]"
+#define alu_op_muluh "au.operate[3] & au.operate[2] & au.operate[0]"
+#define alu_op_divu  "au.operate[3] & au.operate[2] & au.operate[1]"
+#define alu_op_remu  "au.operate[3] & au.operate[2] & au.operate[1] & au.operate[0]"
+
+// 立即数使用位域 (imm_use_field, bit 24)
 #define imm_use_rs2 ""
 #define imm_use_rdr "imm_use_field"
 
-#define pc_branch_j ""
-#define pc_branch_beq "pc_branch_type[0]"
-#define pc_branch_bne "pc_branch_type[1]"
-#define pc_branch_bgt "pc_branch_type[1] & pc_branch_type[0]"
-#define pc_branch_blt "pc_branch_type[2]"
-#define pc_branch_bz "pc_branch_type[2] & pc_branch_type[0]"
+// pc_fw_en (bit 12)
+#define pc_fw_en     "pc_fw_en"
+
+// pc_branch_en (bit 13)
+#define pc_branch_en "pc_branch_en"
+
+// pc_branch_type[2:0] (bits 16:14)
+#define pc_branch_j    ""
+#define pc_branch_beq  "pc_branch_type[0]"
+#define pc_branch_bne  "pc_branch_type[1]"
+#define pc_branch_bgt  "pc_branch_type[1] & pc_branch_type[0]"
+#define pc_branch_blt  "pc_branch_type[2]"
+#define pc_branch_bz   "pc_branch_type[2] & pc_branch_type[0]"
 #define pc_branch_bgez "pc_branch_type[2] & pc_branch_type[1]"
 #define pc_branch_blez "pc_branch_type[2] & pc_branch_type[1] & pc_branch_type[0]"
-#define pc_branch_bge "pc_branch_type[2] & pc_branch_type[1]"
-#define pc_branch_ble "pc_branch_type[2] & pc_branch_type[1] & pc_branch_type[0]"
+#define pc_branch_bge  "pc_branch_type[2] & pc_branch_type[1]"
+#define pc_branch_ble  "pc_branch_type[2] & pc_branch_type[1] & pc_branch_type[0]"
 
-#define pc_din_sel_simm32 ""
-#define pc_din_sel_rd1 "pc_din_sel[0]"
-#define pc_din_sel_iret "pc_din_sel[1]"
-#define pc_din_sel_isr "pc_din_sel[0] & pc_din_sel[1]"
-#define pc_din_sel_alu "pc_din_sel[2]"
-
-#define rf_wd_sel_nop ""
-#define rf_wd_sel_alu "rf_wd_src_sw[0]"
-#define rf_wd_sel_pc "rf_wd_src_sw[1]"
-#define rf_wd_sel_rdmem "rf_wd_src_sw[0] & rf_wd_src_sw[1]"
-
-#define mem_ustat_nop ""
-#define mem_ustat_if "mem_using_stat[0]"
-#define mem_ustat_load "mem_using_stat[1]"
-#define mem_ustat_store "mem_using_stat[1] & mem_using_stat[0]"
-
-#define req_rd ""
-#define req_byen_byte "req_byte_en[0]"
-#define req_byen_word "req_byte_en[1] & req_byte_en[0]"
+// 内存接口
+#define req_byen_byte  "req_byte_en[0]"
+#define req_byen_word  "req_byte_en[1] & req_byte_en[0]"
 #define req_byen_dword "req_byte_en[3] & req_byte_en[2] & req_byte_en[1] & req_byte_en[0]"
 
-#define alup2_sel_rd2 ""
-#define alup2_sel_sximm16 "alup2_sel"
+#define mem_load  ""
+#define mem_store "req_we"
 
-#define alu_op_nop  ""
-#define alu_op_add  "alu_op[0]"
-#define alu_op_sub  "alu_op[1]"
-#define alu_op_and  "alu_op[1] & alu_op[0]"
-#define alu_op_or   "alu_op[2]"
-#define alu_op_xor  "alu_op[2] & alu_op[0]"
-#define alu_op_not  "alu_op[2] & alu_op[1]"
-#define alu_op_rol  "alu_op[2] & alu_op[1] & alu_op[0]"
-#define alu_op_ror  "alu_op[3]"
-#define alu_op_gshl "alu_op[2] & alu_op[1] & alu_op[0]"
-#define alu_op_grol "alu_op[3]"
-#define alu_op_cmp  "alu_op[3] & alu_op[0]"
-#define alu_op_cmpu "alu_op[3] & alu_op[1]"
-
-#define alu_op_mulul "alu_op[3] & alu_op[2]"
-#define alu_op_muluh "alu_op[3] & alu_op[2] & alu_op[0]"
-#define alu_op_divu  "alu_op[3] & alu_op[2] & alu_op[1]"
-#define alu_op_remu  "alu_op[3] & alu_op[2] & alu_op[1] & alu_op[0]"
-
-
-#define mc_wait_none ""
+// 微码控制器
+#define mc_wait_none     ""
 #define mc_wait_req_ready "mc_wait_signum[0]"
-#define mc_wait_req_done "mc_wait_signum[1]"
-#define mc_wait_alu_done "mc_wait_signum[1] & mc_wait_signum[0]"
-#define mc_wait_stop "mc_wait_signum[2] & mc_wait_signum[1] & mc_wait_signum[0]"
+#define mc_wait_req_done  "mc_wait_signum[1]"
+#define mc_wait_alu_done  "mc_wait_signum[1] & mc_wait_signum[0]"
+#define mc_wait_stop      "mc_wait_signum[2] & mc_wait_signum[1] & mc_wait_signum[0]"
 
 #define mc_op_sel_rst ""
-#define mc_op_sel_id "mc_op_nrst"
-
-#define mem_load ""
-#define mem_store "req_we"
+#define mc_op_sel_id  "mctl_nrst"

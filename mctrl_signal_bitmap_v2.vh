@@ -1,8 +1,8 @@
 wire [data_digits - 1:0] mctrl_signal    = mc.ctrl_signal;
 
 // 总线选择 
-wire [3:0]               abus_sel        = mctrl_signal[3:0];
-wire [3:0]               bbus_sel        = mctrl_signal[7:4];
+assign                   abus_sel        = mctrl_signal[3:0];
+assign                   bbus_sel        = mctrl_signal[7:4];
 
 // ALU 控制 
 assign                   au.operate      = mctrl_signal[11:8];

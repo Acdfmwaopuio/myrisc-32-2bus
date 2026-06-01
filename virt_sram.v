@@ -17,14 +17,14 @@ module virt_sram#
    assign dout = sel ? dout_reg : 0;
       
    integer i;
-   string  hex;
+   
+   localparam hex = "/tmp/main.hex";
    always@(posedge clk)
      if(rst)begin 
 	for(i = 0; i < capacity; i=i+1)
 	 data[i] = 0;
 `ifdef test
 //	if (!$value$plusargs("mem_init=%s", hex))
-	  hex = "/tmp/main.hex";
 	$display("loading sram from %s ...", hex);
 	$readmemh(hex, data, 0, addr_msb);
 `endif

@@ -1,51 +1,45 @@
-"pc_din_sel[0]" 0
-"pc_din_sel[1]" 1
-"pc_din_sel[2]" 2
+"abus_sel[0]" 0
+"abus_sel[1]" 1
+"abus_sel[2]" 2
+"abus_sel[3]" 3
 
-"pc_abs_addr" 30
+"bbus_sel[0]" 4
+"bbus_sel[1]" 5
+"bbus_sel[2]" 6
+"bbus_sel[3]" 7
 
-"imm_use_field" 3
+"au.operate[0]" 8
+"au.operate[1]" 9
+"au.operate[2]" 10
+"au.operate[3]" 11
 
-"pc_branch_en" 4
+"pc_fw_en" 12
 
-"pc_branch_type[0]" 5
-"pc_branch_type[1]" 6
-"pc_branch_type[2]" 7
+"pc_branch_en" 13
 
-"rf_wd_src_sw[0]" 8
-"rf_wd_src_sw[1]" 9
+"pc_branch_type[0]" 14
+"pc_branch_type[1]" 15
+"pc_branch_type[2]" 16
 
-"mctl_nrst" 10
+"req_valid" 17
 
-"alup2_sel" 11
+"req_we" 18
 
-"mem_using_stat[0]" 12
-"mem_using_stat[1]" 13
+"req_byte_en[0]" 19
+"req_byte_en[1]" 20
+"req_byte_en[2]" 21
+"req_byte_en[3]" 22
 
-"req_valid" 14
+"rf_we" 23
 
-"req_byte_en[0]" 15
-"req_byte_en[1]" 16
-"req_byte_en[2]" 17
-"req_byte_en[3]" 18
+"imm_use_field" 24
 
-"rf_we" 19
+"ir_we" 25
 
-"alu_op[0]" 20
-"alu_op[1]" 21
-"alu_op[2]" 22
-"alu_op[3]" 23
+"mctl_nrst" 26
 
-"mc_wait_signum[0]" 24
-"mc_wait_signum[1]" 25
-"mc_wait_signum[2]" 26
+"mc_wait_signum[0]" 27
+"mc_wait_signum[1]" 28
+"mc_wait_signum[2]" 29
 
-"mc_op_nrst" 27
-
-"req_we" 28
-
-"pc_fw_en" 29
-
-"ir_rst" 30
-
-"ir_we" 31
+// 31:30 保留

@@ -70,7 +70,7 @@ wire interrupt_pending = //取指令时进行中断检测
    //IF-DE-EX-MA-WB
    
    //微码控制信号定义文件
-`include "mctrl_signal_bitmap.vh"
+`include "mctrl_signal_bitmap_v2.vh"
    
    //micro prgram controller
    wire [7:0]	    mc_wait_signals = {          
@@ -139,7 +139,6 @@ wire interrupt_pending = //取指令时进行中断检测
 	   );
    
    //alu
-   wire [data_digits - 1:0] alup2 = alup2_sel ? id.simm32 : rf.rd2;
    
    alu au(.param_in_1(abus),
 	  .param_in_2(bbus),

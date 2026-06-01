@@ -80,13 +80,13 @@ full_c_compile:
 		-o $(dias)
 	@echo ""
 	@echo " 完成：$(main_src) → $(hex)"
-makefifo:
+fifo:
 	cd devices/virt-usart-term/ && rm in out -f && mkfifo in out
 
 # 许可驱动调试测试平台（FIFO 输入 + $display 输出，配合 cat > fifo 使用）
 # 注意：vvp 需从项目目录运行，否则 $readmemh 找不到 data/ 下的文件
 
-build_vpi:
+vpi:
 	iverilog-vpi devices/virt-usart-term/vpi_fifo.c
 	cp vpi_fifo.vpi /tmp/
 	rm vpi_fifo.*
