@@ -1,4 +1,2 @@
-// muliu rd rs1 simm16 时序逻辑，需要两个逻辑步
-mctl_nrst & `alup2_sel_sximm16` & `alu_op_mulul` & `mc_wait_alu_done`;
-//收尾工作
-`alu_op_mulul` & `rf_wd_sel_alu` & rf_we & pc_fw_en;
+`i_exec` & `alu_op_mulul` & `mc_wait_alu_done`;
+`end_instruct`

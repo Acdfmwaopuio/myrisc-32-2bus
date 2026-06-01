@@ -1,4 +1,2 @@
-// 1D-remu rd rs1 rs2 时序逻辑，两个逻辑步
-mctl_nrst & `alup2_sel_rd2` & `alu_op_remu` & `mc_wait_alu_done`;
-//收尾工作
-`alu_op_remu` & `rf_wd_sel_alu` & rf_we & pc_fw_en;
+`r_exec` & `alu_op_remu` & `mc_wait_alu_done`;
+`end_instruct`
