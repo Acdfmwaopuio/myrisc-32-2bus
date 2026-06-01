@@ -1,4 +1,4 @@
-双总线微码迁移状态 — 2026-06-01 11:49
+双总线微码迁移状态 — 2026-06-01 12:35
 =======================================
 
 已改写（✅ 直接可用）
@@ -9,6 +9,9 @@ tools/mcode_processor/mcode_srcs/
   ✅ 03-roli   — 组合逻辑 I 型
   ✅ 04-subi   — 组合逻辑 I 型
   ✅ 05-lui    — 特殊（abus_sel_uimm32）
+  ✅ 06-muliu  — 时序 I 型乘
+  ✅ 07-diviu  — 时序 I 型除
+  ✅ 08-remiu  — 时序 I 型余
   ✅ 11-add    — 组合逻辑 R 型
   ✅ 12-cmp    — 组合逻辑 R 型
   ✅ 13-and    — 组合逻辑 R 型
@@ -18,17 +21,12 @@ tools/mcode_processor/mcode_srcs/
   ✅ 17-sub    — 组合逻辑 R 型
   ✅ 18-xor    — 组合逻辑 R 型
   ✅ 1A-cmpu   — 组合逻辑 R 型
+  ✅ 1B-mulu   — 时序 R 型乘
+  ✅ 1C-divu   — 时序 R 型除
+  ✅ 1D-remu   — 时序 R 型余
   ✅ 1F-not    — 组合逻辑 R 型
 
 未改写（需自行迁移）
-
-📁 乘除（时序，有 mc_wait_alu_done）
-  ⬜ 06-muliu  — I 型乘
-  ⬜ 07-diviu  — I 型除
-  ⬜ 08-remiu  — I 型余
-  ⬜ 1B-mulu   — R 型乘
-  ⬜ 1C-divu   — R 型除
-  ⬜ 1D-remu   — R 型余
 
 📁 跳转（写 PC + 写 rd）
   ⬜ 20-jalr   — I 型跳转

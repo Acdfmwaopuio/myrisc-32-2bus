@@ -1,3 +1,3 @@
 //保存返回的地址
-mctl_nrst & `rf_wd_sel_pc` & rf_we;
-pc_fw_en & `imm_use_rs2` & pc_branch_en & `pc_branch_j` & `pc_din_sel_rd1`;
+mctl_nrst & `alu_op_add` & `abus_sel_pc` & `bbus_sel_4` & rf_we;
+pc_fw_en & `alu_op_add` & `abus_sel_pc` & `bbus_sel_simm32` & `imm_use_rs2` & pc_branch_en & `pc_branch_j`;

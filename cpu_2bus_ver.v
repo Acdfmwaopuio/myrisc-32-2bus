@@ -108,8 +108,7 @@ wire interrupt_pending = //取指令时进行中断检测
 	    .rst(rst),
 	    .branch_sign(pc_branch),
 	    .branch_offset(alu_res),
-	    .fw_en(pc_fw_en),
-	    .abs_addr(1'b1)	    
+	    .fw_en(pc_fw_en)	    
 	    );
 
    //instruction_register

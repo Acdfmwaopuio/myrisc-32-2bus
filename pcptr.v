@@ -9,7 +9,6 @@ module pcptr #
    input		   fw_en,
    input [data_msb_pos:0]  branch_offset,
    input		   branch_sign,
-   input		   abs_addr, //如果是则为绝对跳转
    output [data_msb_pos:0] pointing
    );
    
@@ -20,9 +19,9 @@ module pcptr #
    always @ (posedge ~clk) begin
       if(fw_en)begin
 	 if(branch_sign)
-	   if(abs_addr)data = branch_offset;
-	   else data = data +  branch_offset;
-	 else data = data + 4;
+	   data = branch_offset;
+	 else 
+	   data = data + 4;
       end
       //强制对齐4byte
       data = data & (~2'b11);
