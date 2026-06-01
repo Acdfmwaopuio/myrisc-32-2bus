@@ -26,8 +26,7 @@ module cpu #
    // 注意：为了防止发生时钟竞争，在设计带有寄存器的组件时候应该注意：
    // 状态更新和数据更新应该分别发生于时钟的上升和下降沿
 
-   reg [31:0] abus, bbus;
-   wire [31:0] alu_res;
+   wire [31:0] abus, bbus, alu_res;
    wire [3:0]  abus_sel, bbus_sel;
       
    reg [data_digits - 1:0] req_rdata;
@@ -156,40 +155,32 @@ wire interrupt_pending = //取指令时进行中断检测
    // 内存总线的写数据由bbus决定
    assign req_wdata = bbus;
 
+   wire [3:0] bus_sel[1:0];
+   assign bus_sel[0] = abus_sel;
+   assign bus_sel[1] = bbus_sel;
 
-   always@(*)begin //因为functio在仿真中会出现不工作的情况
+   reg [31:0] bus[1:0];
+   integer    i;
+   always @(*) 
+     for (i = 0; i < 2; i = i + 1) 
+       case (bus_sel[i])
+         0: bus[i] = 32'b0;
+	 default: bus[i] = 32'b0;
+         1:  bus[i] = req_rdata;
+         2:  bus[i] = iret_addr;
+         3:  bus[i] = isr_entry;
+         4:  bus[i] = pc.pointing;
+         5:  bus[i] = 4;
+         6:  bus[i] = id.simm32;
+         7:  bus[i] = id.uimm32;
+         8:  bus[i] = rf.rd1;
+         9:  bus[i] = rf.rd2;
+         10: bus[i] = au.result;
+       endcase
+   
+   
 
-      case(abus_sel)
-	0: abus = 32'b0;	
-	default: abus = 32'b0;
-	
-	1: abus = req_rdata;//外部总线
-	2: abus = iret_addr;
-	3: abus = isr_entry;
-	4: abus = pc.pointing;
-	5: abus = 4;
-	6: abus = id.simm32;
-	7: abus = id.uimm32;
-	8: abus = rf.rd1;
-	9: abus = rf.rd2;	
-	10:abus = au.result;	
-      endcase
-      
-      case(bbus_sel)
-	0: bbus = 32'b0;	
-	default: bbus = 32'b0;
-	
-	1: bbus = req_rdata;//外部总线
-	2: bbus = iret_addr;
-	3: bbus = isr_entry;
-	4: bbus = pc.pointing;
-	5: bbus = 4;
-	6: bbus = id.simm32;
-	7: bbus = id.uimm32;
-	8: bbus = rf.rd1;
-	9: bbus = rf.rd2;	
-	10:bbus = au.result;	
-      endcase
-   end
+assign abus = bus[0];
+assign bbus = bus[1];
    
 endmodule
