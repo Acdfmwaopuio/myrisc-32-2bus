@@ -1,4 +1,4 @@
 //addi rd rs1 sximm16-to-32
 //承接00-ifetch-b3
-mctl_nrst & `alu_op_add` & `abus_sel_rd1` & `bbus_sel_simm32` & rf_we & `imm_use_rs2`
-`alu_op_add` & `abus_sel_pc` & `bbus_sel_4` & pc_fw_en & `mc_wait_none`
+`i_exec` & `alu_op_add`
+`end_instruct`

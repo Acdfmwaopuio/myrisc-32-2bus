@@ -1,5 +1,4 @@
 //cmpu rd rs1 rs2
 //承接00-ifetch-b3
-//b0 itype=regtype alup1=rd1 alup2=rd2 aluop=cmpu rf_wd=alu_result
-// rf_we=1 pc_plus4 转入公操作
-`alup2_sel_rd2` & `alu_op_cmpu` & `rf_wd_sel_alu` & rf_we & pc_fw_en & `mc_wait_none`
+`r_exec` & `alu_op_cmpu`
+`end_instruct`

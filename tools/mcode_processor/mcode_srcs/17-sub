@@ -1,1 +1,4 @@
-`alup2_sel_rd2` & `alu_op_sub` & `rf_wd_sel_alu` & rf_we & pc_fw_en & `mc_wait_none`
+//sub rd rs1 rs2
+//承接00-ifetch-b3
+`r_exec` & `alu_op_sub`
+`end_instruct`

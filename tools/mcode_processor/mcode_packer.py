@@ -13,7 +13,7 @@ OUT_DIR    = "data"
 
 # 需要排除的文件（放不进微码的硬布线逻辑）
 EXCLUDE = {
-    "00-0-ifetch-public-operate-nop",
+    #"00-0-ifetch-public-operate-nop",
     "00-0-interrupted-ifetch",
 }
 

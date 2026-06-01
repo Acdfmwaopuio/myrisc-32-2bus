@@ -176,9 +176,7 @@ wire interrupt_pending = //取指令时进行中断检测
          8:  bus[i] = rf.rd1;
          9:  bus[i] = rf.rd2;
          10: bus[i] = au.result;
-       endcase
-   
-   
+       endcase 
 
 assign abus = bus[0];
 assign bbus = bus[1];
