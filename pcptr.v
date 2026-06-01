@@ -6,7 +6,7 @@ module pcptr #
   (
    input		   clk,
 			   rst,
-			   fw_en,
+			//   fw_en,
    input [data_msb_pos:0]  branch_offset,
    input		   branch_sign,
 			   branch_en,
@@ -25,11 +25,10 @@ module pcptr #
 	 else 
 	   data = data + 4;
       end*/
-     
-      if(fw_en)
-	//允许分支且发生分支
-	 if(branch_sign && branch_en)
-	   data = branch_offset;
+      
+      //允许分支且发生分支
+      if(branch_sign && branch_en)
+	data = branch_offset;
       
       //强制对齐4byte
       data = data & (~2'b11);

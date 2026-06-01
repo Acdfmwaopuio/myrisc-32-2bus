@@ -119,7 +119,7 @@ wire interrupt_pending = //取指令时进行中断检测
 	    .rst(rst),
 	    .branch_sign(pc_branch),
 	    .branch_offset(branch_happen ? dtmp0 : alu_res),
-	    .fw_en(pc_fw_en),
+	    //.fw_en(pc_fw_en),
 	    .branch_en(pc_branch_en)	    
 	    );
 

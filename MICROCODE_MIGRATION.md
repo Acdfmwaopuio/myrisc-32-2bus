@@ -1,4 +1,4 @@
-双总线微码迁移状态 — 2026-06-01 12:35
+双总线微码迁移状态 — 2026-06-02 00:20
 =======================================
 
 已改写（✅ 直接可用）
@@ -25,15 +25,13 @@ tools/mcode_processor/mcode_srcs/
   ✅ 1C-divu   — 时序 R 型除
   ✅ 1D-remu   — 时序 R 型余
   ✅ 1F-not    — 组合逻辑 R 型
+  ✅ 20-jalr   — I 型跳转（写 PC + 写 rd）
+  ✅ 2F-jal    — I 型跳转（写 PC + 写 rd）
+  ✅ 21-beq    — SW 型条件分支
 
 未改写（需自行迁移）
 
-📁 跳转（写 PC + 写 rd）
-  ⬜ 20-jalr   — I 型跳转
-  ⬜ 2F-jal    — I 型跳转
-
 📁 分支（条件 PC 变更）
-  ⬜ 21-beq    — SW 型
   ⬜ 22-bneq
   ⬜ 23-bgt
   ⬜ 24-blt
@@ -49,6 +47,13 @@ tools/mcode_processor/mcode_srcs/
 📁 其他
   ⬜ 50-iret               — 中断返回
   ⬜ 00-0-interrupted-ifetch  — 中断陷入
+
+设计变更
+
+  - `fw_en` 输入端口已从 `pcptr.v` 移除（对应回答早期问题：不需要了）
+  - PC 推进由 ALU 计算 `abus=pc + bbus=4` → `alu_res`，通过 `branch_offset` 写入 pcptr
+  - `branch_offset` 在正常周期携带 ALU 结果（PC+4），分支时携带 `dtmp0`（分支目标）
+  - `branch_sign && branch_en` 作为统一的 PC 写使能
 
 可用的新宏 (mux_macros.h)
 
