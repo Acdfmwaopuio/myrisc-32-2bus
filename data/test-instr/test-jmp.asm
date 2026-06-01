@@ -21,5 +21,9 @@ back:
 	addi r4, r3, 0x0000          // r4 = r3（搬运返回地址到r4）
 halt:
 	beq r0, r0, 0x10
+	
+	.org 0x34
+	beq r0, r3, 0x0
+	//最终应该会卡在0x38
 
 	// 预期：r1 = target 的 PC 值, r2 = r1, r3 = back 的 PC 值, r4 = r3

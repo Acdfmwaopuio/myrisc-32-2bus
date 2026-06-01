@@ -110,7 +110,7 @@ wire interrupt_pending = //取指令时进行中断检测
    always @ (posedge clk)
      if(rst || mc.opcode == 0)
        branch_happen = 0;
-     else if(pc_branch && pc_branch_en && pc_branch_type != 0)
+     else if(pc_branch && pc_branch_en && (pc_branch_type != 0))
        branch_happen = 1;
    
    //pc分支偏移由alu运算结果决定，现在pc本体设为只支持绝对偏移跳转
