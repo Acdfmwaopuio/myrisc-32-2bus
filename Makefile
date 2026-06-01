@@ -1,7 +1,7 @@
 .PHONY: build
 alu_srcs = alu.v div32.v mul32.v
 mem_srcs = handshake_bus_ram_64K.v virt_sram.v
-srcs =  instruction_decoder.v pcptr.v cpu_main.v instr_reg.v \
+srcs =  instruction_decoder.v pcptr.v cpu_2bus_ver.v instr_reg.v \
 regf.v mcode_ctrl_v2.v soc.v $(wildcard devices/**/*.v) \
 intr_ctrl.v north_bridge.v $(alu_srcs) $(mem_srcs)  
 

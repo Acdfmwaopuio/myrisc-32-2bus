@@ -51,15 +51,12 @@ wire interrupt_pending = //取指令时进行中断检测
      mc.opcode == 0 && mc.step == 0 && 
      intr && (!isr_running);
    
-   always@(posedge clk)begin//属于状态更新
-      if(rst)begin
-	 req_addr = 0;
-	 iret_addr = 0;
-      end
+   always@(posedge clk) //属于状态更新
+      if(rst)
+	iret_addr = 0;
       else if(!interrupt_pending && !isr_running)
 	iret_addr <= pc.pointing; //备份pc
-   end
-
+   
    localparam opcode_iret = 8'h50;
    
    wire iret_pending = mc.opcode == opcode_iret && 
@@ -112,7 +109,7 @@ wire interrupt_pending = //取指令时进行中断检测
 	    .branch_sign(pc_branch),
 	    .branch_offset(alu_res),
 	    .fw_en(pc_fw_en),
-	    .abs_addr(1)	    
+	    .abs_addr(1'b1)	    
 	    );
 
    //instruction_register
@@ -162,7 +159,9 @@ wire interrupt_pending = //取指令时进行中断检测
    function [31:0] bus_mux;
       input [3:0] sel;
       case(sel)
-	0, default: 
+	0:;
+	
+	default: 
 	  bus_mux = 0;
 	
 	1: bus_mux = req_rdata;//外部总线
