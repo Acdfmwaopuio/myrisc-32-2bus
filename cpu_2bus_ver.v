@@ -101,6 +101,8 @@ wire interrupt_pending = //取指令时进行中断检测
 			 //blez,  bgez,   bz,     blt,    bgt,    bne,     beq,    j 
 			 {au.LQF, au.GQF, au.RZF, au.LTF, au.GTF, ~au.PQF, au.PQF, 1'b1};
    wire			 pc_branch = pc_branch_en && branch_signs[pc_branch_type];
+   //数据暂存寄存器
+   reg [31:0] data_temp [0:1];
 
    //pc分支偏移由alu运算结果决定，现在pc本体设为只支持绝对偏移跳转
    //需要注意的是，pc指向会被强制对齐
@@ -108,7 +110,8 @@ wire interrupt_pending = //取指令时进行中断检测
 	    .rst(rst),
 	    .branch_sign(pc_branch),
 	    .branch_offset(alu_res),
-	    .fw_en(pc_fw_en)	    
+	    .fw_en(pc_fw_en),
+	    .branch_en(pc_branch_en)	    
 	    );
 
    //instruction_register
@@ -146,7 +149,6 @@ wire interrupt_pending = //取指令时进行中断检测
 	  .result(alu_res)	  
 	  );
 
-   reg [31:0] data_temp [0:1];
    always@(posedge clk)
      if(rst)begin
        data_temp[0] = 0;

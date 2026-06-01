@@ -93,3 +93,6 @@
 
 #define mc_op_sel_rst ""
 #define mc_op_sel_id  "mctl_nrst"
+
+#define dtmp_sel_0 ""
+#define dtmp_sel_1 "dtmp_idx"
