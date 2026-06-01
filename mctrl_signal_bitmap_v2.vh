@@ -28,5 +28,6 @@ wire                     ir_we           = mctrl_signal[25];
 wire			 mctl_nrst       = mctrl_signal[26];
 wire [2:0]		 mc_wait_signum  = mctrl_signal[29:27];
 
-// 预留 
-// mctrl_signal[30:31] — 空闲
+//暂存寄存器
+wire                     dtmp_we         = mctrl_signal[30];
+wire                     dtmp_idx         = mctrl_signal[31];

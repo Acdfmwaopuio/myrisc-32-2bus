@@ -42,4 +42,5 @@
 "mc_wait_signum[1]" 28
 "mc_wait_signum[2]" 29
 
-// 31:30 保留
+"dtmp_we" 30
+"dtmp_idx" 31

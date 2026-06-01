@@ -146,6 +146,14 @@ wire interrupt_pending = //取指令时进行中断检测
 	  .result(alu_res)	  
 	  );
 
+   reg [31:0] data_temp [0:1];
+   always@(posedge clk)
+     if(rst)begin
+       data_temp[0] = 0;
+       data_temp[1] = 0;
+     end else if(dtmp_we)
+       data_temp[dtmp_idx] = alu_res;
+   
    //MA stage
    
    //内存总线的请求地址由alu决定
@@ -175,6 +183,8 @@ wire interrupt_pending = //取指令时进行中断检测
          8:  bus[i] = rf.rd1;
          9:  bus[i] = rf.rd2;
          10: bus[i] = au.result;
+	 11: bus[i] = data_temp[0];
+	 12: bus[i] = data_temp[1];
        endcase 
 
 assign abus = bus[0];
