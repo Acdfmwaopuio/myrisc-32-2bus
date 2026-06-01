@@ -158,10 +158,10 @@ wire interrupt_pending = //取指令时进行中断检测
    function [31:0] bus_mux;
       input [3:0] sel;
       case(sel)
-	0:;
+	0: bus_mux = 32'b0;
 	
 	default: 
-	  bus_mux = 0;
+	  bus_mux = 32'b0;
 	
 	1: bus_mux = req_rdata;//外部总线
 	2: bus_mux = iret_addr;
