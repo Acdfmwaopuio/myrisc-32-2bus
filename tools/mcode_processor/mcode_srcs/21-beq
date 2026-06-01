@@ -1,3 +1,6 @@
 //暂存分支目标到dtmp[0]
 mctl_nrst & `alu_op_add` & `abus_sel_pc` & `bbus_sel_simm32` & `imm_use_rdr` & `dtmp_sel_0` & dtmp_we
+//预设未分支的下个地址
+mctl_nrst & `alu_op_add` & `abus_sel_pc` & `bbus_sel_4` & pc_fw_en & pc_branch_en & `pc_branch_j`
+//进行条件分支
 `alu_op_nop` & `abus_sel_rd1` & `bbus_sel_rd2` & pc_fw_en & pc_branch_en & `pc_branch_beq`

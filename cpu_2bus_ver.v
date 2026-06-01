@@ -103,11 +103,14 @@ wire interrupt_pending = //取指令时进行中断检测
    wire			 pc_branch = branch_signs[pc_branch_type];
    //数据暂存寄存器
    reg [31:0] data_temp [0:1];
+   wire [31:0] dtmp0 = data_temp[0],
+	       dtmp1 = data_temp[1];
+   
    reg	      branch_happen;
    always @ (posedge clk)
-     if(rst || opcode == 0)
+     if(rst || mc.opcode == 0)
        branch_happen = 0;
-     else if(pc_branch && pc_branch_en)
+     else if(pc_branch && pc_branch_en && pc_branch_type != 0)
        branch_happen = 1;
    
    //pc分支偏移由alu运算结果决定，现在pc本体设为只支持绝对偏移跳转
@@ -115,7 +118,7 @@ wire interrupt_pending = //取指令时进行中断检测
    pcptr pc(.clk(clk),
 	    .rst(rst),
 	    .branch_sign(pc_branch),
-	    .branch_offset(alu_res),
+	    .branch_offset(branch_happen ? dtmp0 : alu_res),
 	    .fw_en(pc_fw_en),
 	    .branch_en(pc_branch_en)	    
 	    );
