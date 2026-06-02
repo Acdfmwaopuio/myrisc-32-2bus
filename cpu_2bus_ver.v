@@ -114,6 +114,7 @@ wire interrupt_pending = //取指令时进行中断检测
    always @ (posedge clk)
      if(rst || is_ifetch)
        branch_happen = 0;
+   //跳转类型为有条件跳转且跳转信号为1且允许跳转
      else if(pc_branch && pc_branch_en && (pc_branch_type != 0))
        branch_happen = 1;
    
