@@ -19,7 +19,6 @@ main:
 	sw  t1, t0, 0
 
 loop:
-	nop
 	beq zero, zero, @loop
 
 .org 0x1918 // 对齐 4 字节
@@ -27,5 +26,5 @@ exti0_isr:
 	// 关闭具体中断
 	li  t0, 0
 	addi t1, s0, 0x4
-	sw  t0, t1, 0	
+	sw  t1, t0, 0	
 	iret
