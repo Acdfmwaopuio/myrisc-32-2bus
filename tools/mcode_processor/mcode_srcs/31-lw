@@ -1,6 +1,10 @@
-//lw rdr rs1 sextt-imm16
-//承接00-ifetch-b3
-//内存可用，发出请求并等待回应
-mctl_nrst & `mem_ustat_load` & `mem_load` & req_valid & `imm_use_rs2` & `mc_wait_req_done` & `req_byen_dword`
-//回写到目标寄存器,结束指令
-`req_byen_dword` & pc_fw_en & `mem_ustat_load` & rf_we & `rf_wd_sel_rdmem` & req_valid
+//等内存就绪
+mctl_nrst & `mc_wait_req_ready`
+//生成偏移地址到data_temp[0]
+mctl_nrst & `calc_data_offset_rs2`
+//读取数据到data_temp[1](隐含)
+mctl_nrst & `alu_op_nop` & `abus_sel_dtmp0` & `bbus_sel_req_rdata` & `mem_load` & req_valid & `mc_wait_req_done` & `req_byen_dword` & dtmp_we
+//写寄存器堆
+mctl_nrst & `abus_sel_dtmp1` & `alu_op_nop` & rf_we
+//pc+4
+`end_instruct`

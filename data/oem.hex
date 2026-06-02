@@ -92,21 +92,21 @@
 // jal (0x2f), 4 words
 @2F
 049
-// lw (0x31), 2 words
+// lw (0x31), 5 words
 @31
 04D
 // lb (0x32), 5 words
 @32
-04F
-// sw (0x41), 2 words
+052
+// sw (0x41), 4 words
 @41
-054
+057
 // sb (0x42), 4 words
 @42
-056
+05B
 // iret (0x50), 1 word
 @50
-05A
+05F
 // undefined opcode 0x9 → IF
 @09
 000

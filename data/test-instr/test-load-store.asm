@@ -1,7 +1,9 @@
 	.org 0
-	li r1, 0x12
+	li r1, 0x1919
+	sw zero, r1, 0x34
+	lw r2, zero, 0x34
 	sb zero, r1, 0x34
-	lb r1, zero, 0x34
-	addi r1, r1, 0
+	//0x10
+	lb r3, zero, 0x34
 	.org 0x34
-	.word 114
+	.word 0x114514
