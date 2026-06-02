@@ -18,7 +18,7 @@ target:
 	nop
 	.org 0x20
 back:
-	li r3, 0x0001          // r4 = r3（搬运返回地址到r4）
+	nop          // r4 = r3（搬运返回地址到r4）
 halt:
 	beq r0, r0, 0x10
 	

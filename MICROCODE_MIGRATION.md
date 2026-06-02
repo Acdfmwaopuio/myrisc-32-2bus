@@ -40,9 +40,9 @@ tools/mcode_processor/mcode_srcs/
 
 📁 加载/存储（内存访问，有 mc_wait_req_done）
   ⬜ 31-lw     — I 型加载字
-  ⬜ 32-lb     — I 型加载字节
+  y 32-lb     — I 型加载字节
   ⬜ 41-sw     — SW 型存字
-  ⬜ 42-sb     — SW 型存字节
+  y 42-sb     — SW 型存字节
 
 📁 其他
   ⬜ 50-iret               — 中断返回
