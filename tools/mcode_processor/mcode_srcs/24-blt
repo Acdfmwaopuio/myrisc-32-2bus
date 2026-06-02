@@ -1,4 +1,9 @@
-//blt rs1 rs2 sximm16-to-32 offset
-//承接00-ifetch-b3
-//b0 itype=cond alup2=rd2 pc_br_en pc_brn=blt
-`imm_use_rdr` & `alup2_sel_rd2` & pc_fw_en & pc_branch_en & `pc_branch_blt` 
+//pc = rs1 < rs2 ? pc + 4 : pc + offset
+//计算分支目标
+mctl_nrst & `calc_pc_rel_offset` & `imm_use_rdr`
+//计算下一个指令
+`preset_fallthrough`
+//分支1 激活信号
+mctl_nrst & `branch_cmp` & `pc_branch_blt`
+//进行分支
+`branch_cmp` & `pc_branch_blt`

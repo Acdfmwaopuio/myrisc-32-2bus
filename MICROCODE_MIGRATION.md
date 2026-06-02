@@ -1,4 +1,4 @@
-双总线微码迁移状态 — 2026-06-02 00:20
+双总线微码迁移状态 — 2026-06-02 14:20
 =======================================
 
 已改写（✅ 直接可用）
@@ -28,21 +28,21 @@ tools/mcode_processor/mcode_srcs/
   ✅ 20-jalr   — I 型跳转（写 PC + 写 rd）
   ✅ 2F-jal    — I 型跳转（写 PC + 写 rd）
   ✅ 21-beq    — SW 型条件分支
+  ✅ 32-lb     — I 型加载字节（mc_wait_req_done）
+  ✅ 42-sb     — SW 型存字节（mc_wait_req_done）
 
 未改写（需自行迁移）
 
 📁 分支（条件 PC 变更）
-  ⬜ 22-bneq
-  ⬜ 23-bgt
-  ⬜ 24-blt
-  ⬜ 25-bge
-  ⬜ 26-ble
+  ✅ 22-bneq
+  ✅ 23-bgt
+  ✅ 24-blt
+  ✅ 25-bge
+  ✅ 26-ble
 
 📁 加载/存储（内存访问，有 mc_wait_req_done）
   ⬜ 31-lw     — I 型加载字
-  y 32-lb     — I 型加载字节
   ⬜ 41-sw     — SW 型存字
-  y 42-sb     — SW 型存字节
 
 📁 其他
   ⬜ 50-iret               — 中断返回

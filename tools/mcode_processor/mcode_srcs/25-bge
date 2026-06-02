@@ -1,1 +1,9 @@
-`imm_use_rdr` & `alup2_sel_rd2` & pc_fw_en & pc_branch_en & `pc_branch_bge`
+//pc = rs1 >= rs2 ? pc + 4 : pc + offset
+//计算分支目标
+mctl_nrst & `calc_pc_rel_offset` & `imm_use_rdr`
+//计算下一个指令
+`preset_fallthrough`
+//分支1 激活信号
+mctl_nrst & `branch_cmp` & `pc_branch_bge`
+//进行分支
+`branch_cmp` & `pc_branch_bge`
