@@ -164,6 +164,7 @@ wire interrupt_pending = //取指令时进行中断检测
        data_temp[1] = 0;
      end else if(dtmp_we)
        begin
+	  //第一个用于通用的数据暂存，第二个用于暂存b总线数据
 	  data_temp[0] = alu_res;
 	  data_temp[1] = bbus;
        end

@@ -101,12 +101,12 @@
 // sw (0x41), 2 words
 @41
 045
-// sb (0x42), 2 words
+// sb (0x42), 4 words
 @42
 047
 // iret (0x50), 1 word
 @50
-049
+04B
 // undefined opcode 0x9 → IF
 @09
 000

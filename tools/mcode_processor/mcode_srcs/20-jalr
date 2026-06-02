@@ -2,6 +2,6 @@
 mctl_nrst & `alu_op_add` & `abus_sel_pc` & `bbus_sel_4` & dtmp_we;
 //pc绝对跳转到偏移地址: pc = rs1 + simm32
 //1 pc = rs1 + simm32
-mctl_nrst & `alu_op_add` & `abus_sel_rd1` & `bbus_sel_simm32` & `imm_use_rs2` &  pc_fw_en & `pc_branch_en` & `pc_branch_j`;
+mctl_nrst & `alu_op_add` & `abus_sel_rd1` & `bbus_sel_simm32` & `imm_use_rs2` & pc_branch_en & `pc_branch_j`;
 //回写被暂存的地址到寄存器
 `alu_op_nop` & `abus_sel_dtmp` & rf_we;
