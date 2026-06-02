@@ -30,4 +30,4 @@ wire [2:0]		 mc_wait_signum  = mctrl_signal[29:27];
 
 //暂存寄存器
 wire                     dtmp_we         = mctrl_signal[30];
-wire                     dtmp_idx         = mctrl_signal[31];
+//wire                     dtmp_idx         = mctrl_signal[31];
