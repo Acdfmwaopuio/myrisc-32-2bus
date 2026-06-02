@@ -25,6 +25,7 @@ static Target *tlist[] = {
 	0
 };
 static FILE *outf;
+static FILE *dataf;  /* deferred data output */
 static int dbg;
 
 static void
@@ -32,11 +33,27 @@ data(Dat *d)
 {
 	if (dbg)
 		return;
-	emitdat(d, outf);
+	if (!dataf)
+		dataf = tmpfile();
+	emitdat(d, dataf);
 	if (d->type == DEnd) {
-		fputs("/* end data */\n\n", outf);
+		fputs("/* end data */\n\n", dataf);
 		freeall();
 	}
+}
+
+static void
+flushdata(void)
+{
+	if (!dataf)
+		return;
+	rewind(dataf);
+	char buf[4096];
+	size_t n;
+	while ((n = fread(buf, 1, sizeof(buf), dataf)) > 0)
+		fwrite(buf, 1, n, outf);
+	fclose(dataf);
+	dataf = NULL;
 }
 
 static void
@@ -183,8 +200,10 @@ main(int ac, char *av[])
 		fclose(inf);
 	} while (++optind < ac);
 
-	if (!dbg)
+	if (!dbg) {
+		flushdata();
 		T.emitfin(outf);
+	}
 
 	exit(0);
 }
