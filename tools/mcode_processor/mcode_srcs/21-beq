@@ -1,5 +1,5 @@
 //pc = rs1 == rs2 ? pc + 4 : pc + offset
-mctl_nrst & `calc_offset_rdr`
+mctl_nrst & `calc_pc_rel_offset` & `imm_use_rdr`
 `preset_fallthrough`
 mctl_nrst & `branch_cmp` & `pc_branch_beq`
 `branch_cmp` & `pc_branch_beq`

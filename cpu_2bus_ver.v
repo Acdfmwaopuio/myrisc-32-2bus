@@ -23,6 +23,8 @@ module cpu #
      output wire		    req_valid,	  // 请求有效
      output wire [data_bytes - 1:0] req_byte_en	  // 字节使能
     );
+   wire is_ifetch;
+   
    // 注意：为了防止发生时钟竞争，在设计带有寄存器的组件时候应该注意：
    // 状态更新和数据更新应该分别发生于时钟的上升和下降沿
 
@@ -48,7 +50,7 @@ module cpu #
     然后返回正常运行状态或者执行下一个ISR
     */
 wire interrupt_pending = //取指令时进行中断检测
-     mc.opcode == 0 && mc.step == 0 && 
+     is_ifetch && mc.step == 0 && 
      intr && (!isr_running);
    
    always@(posedge clk) //属于状态更新
@@ -92,7 +94,9 @@ wire interrupt_pending = //取指令时进行中断检测
 		 .nrst(mctl_nrst), //主动或被动(防卡死)设置为新的opcode
 		 .din(id.opcode),
 		 .interrupt_pending(interrupt_pending)
-		 ); 
+		 );
+   assign is_ifetch = mc.opcode == 0;
+   
    //IF stage
    
    //pc pointer   
@@ -108,7 +112,7 @@ wire interrupt_pending = //取指令时进行中断检测
    
    reg	      branch_happen;
    always @ (posedge clk)
-     if(rst || mc.opcode == 0)
+     if(rst || is_ifetch)
        branch_happen = 0;
      else if(pc_branch && pc_branch_en && (pc_branch_type != 0))
        branch_happen = 1;
@@ -159,7 +163,7 @@ wire interrupt_pending = //取指令时进行中断检测
 	  );
 
    always@(posedge clk)
-     if(rst || mc.opcode == 0)begin
+     if(rst || is_ifetch)begin
        data_temp[0] = 0;
        data_temp[1] = 0;
      end else if(dtmp_we)
@@ -204,5 +208,5 @@ wire interrupt_pending = //取指令时进行中断检测
 
 assign abus = bus[0];
 assign bbus = bus[1];
-   
+      
 endmodule

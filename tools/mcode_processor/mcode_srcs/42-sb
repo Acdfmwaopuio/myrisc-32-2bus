@@ -1,8 +1,8 @@
 //等内存就绪
 mctl_nrst & `mc_wait_req_ready`
-//写最终访问地址simm32+rs1到data_temp
-mctl_nrst & `alu_op_add` & `abus_sel_rd1` & `bbus_sel_simm32` & `imm_use_rdr` & dtmp_we & `dtmp_sel_0`
-//进行内存访问
-mctl_nrst & `alu_op_nop` & `abus_sel_dtmp` & `bbus_sel_rd2` & req_valid & `mem_store` & `mc_wait_req_done` & `req_byen_byte`
-//写寄存器堆
-`abus_sel_dtmp` & `dtmp_sel_0` & `alu_op_nop` & rf_we
+//生成偏移地址到data_temp[0]
+mctl_nrst & `calc_data_offset_rdr`
+//写数据rd2到mem[rd1+offset]
+mctl_nrst & `alu_op_nop` & `abus_sel_dtmp0` & `bbus_sel_rd2` & `mem_store` & req_valid & `mc_wait_req_done` & `req_byen_byte`
+//pc+4
+`end_instruct`
