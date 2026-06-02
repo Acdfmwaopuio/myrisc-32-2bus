@@ -95,18 +95,18 @@
 // lw (0x31), 2 words
 @31
 03E
-// lb (0x32), 2 words
+// lb (0x32), 5 words
 @32
 040
 // sw (0x41), 2 words
 @41
-042
+045
 // sb (0x42), 2 words
 @42
-044
+047
 // iret (0x50), 1 word
 @50
-046
+049
 // undefined opcode 0x9 → IF
 @09
 000

@@ -159,11 +159,14 @@ wire interrupt_pending = //取指令时进行中断检测
 	  );
 
    always@(posedge clk)
-     if(rst)begin
+     if(rst || mc.opcode == 0)begin
        data_temp[0] = 0;
        data_temp[1] = 0;
      end else if(dtmp_we)
-       data_temp[dtmp_idx] = alu_res;
+       begin
+	  data_temp[0] = alu_res;
+	  data_temp[1] = bbus;
+       end
    
    //MA stage
    

@@ -25,7 +25,7 @@ module cputb();
       rst = 1;
       #20;
       rst = 0;
-      #29980;
+      #1980;
       $finish();
    end
 endmodule
