@@ -1,1 +1,2 @@
-pc_fw_en & `pc_din_sel_iret` & `pc_branch_j` & pc_abs_addr & pc_branch_en;
+//中断退出 只需要跳转回被中断时地址即可
+`alu_op_nop` & `abus_sel_iret_addr` & `pc_branch_j` & pc_branch_en;

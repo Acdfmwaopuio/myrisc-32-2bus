@@ -6,12 +6,16 @@ module usart_rx
 		req_valid,
    output [7:0]	req_rdata, 
    output	req_ready,
-   output 	req_done,
+   output	req_done,
    //usart interface
    input	external_clk,
 		clk_sw,
 		rx,
+   `ifdef test //为了正确仿真应该这样
+   output reg	rx_req = 0
+   `else //现实中不存在初始值
    output reg	rx_req
+   `endif
    );
    
    localparam stat_ready = 0,
@@ -77,10 +81,12 @@ module usart_rx
 	endcase
    end
    
-   //帧开始边沿检测，会丢弃错过的帧
+   //帧开始边沿检测，会丢弃错过的帧,初始化为x是正常情况
    always@(negedge rx)
-     if(status == stat_ready)rx_req = 1;
-     else rx_req = 0;
+     if(status == stat_ready)
+       rx_req = 1;
+     else 
+       rx_req = 0;
 
    //usart侧状态更新逻辑,下降沿，防止时钟竞争
    always@(negedge clk)begin

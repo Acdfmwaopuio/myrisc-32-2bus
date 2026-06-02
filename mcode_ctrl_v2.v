@@ -25,26 +25,27 @@ module mcode_ctrl_v2 //采用可压缩的索引驱动的微程序控制器
    wire [11:0] mpc = entry + step; //micro pc
 
    //控制信号生成逻辑
-   function [31:0] assign_ctrl_signal;
-      input [11:0] __mpc;
-      begin
-	 case(opcode)
+   reg [31:0]  assign_ctrl_signal;
+   always@(*) //iverilog的function仿真又罢工了   
+     case(opcode)
+       0:
+	 case(step)
+	   //最大化控制器自由度和可读性
 	   0:
-	     case(step)
-	       //最大化控制器自由度和可读性
-	       0:if(interrupt_pending) assign_ctrl_signal = 32'h20000017;
-	       else assign_ctrl_signal = mcode[__mpc];
-	       
-	       default:
-	       assign_ctrl_signal = mcode[__mpc];
-	     endcase // case (step)
+	     if(interrupt_pending) 
+	       assign_ctrl_signal = 32'h00002003;
+	     else 
+	       assign_ctrl_signal = mcode[mpc];
+	   
 	   default:
-	     assign_ctrl_signal = mcode[__mpc];
-	 endcase // case (opcode)
-      end
-   endfunction
+	     assign_ctrl_signal = mcode[mpc];
+	 endcase // case (step)
+       
+       default:
+	 assign_ctrl_signal = mcode[mpc];
+     endcase // case (opcode)
    
-   assign ctrl_signal = assign_ctrl_signal(mpc);
+   assign ctrl_signal = assign_ctrl_signal;
 
    integer i,j;
    

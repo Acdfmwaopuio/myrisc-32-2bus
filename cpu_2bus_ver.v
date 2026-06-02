@@ -51,7 +51,7 @@ module cpu #
     */
 wire interrupt_pending = //取指令时进行中断检测
      is_ifetch && mc.step == 0 && 
-     intr && (!isr_running);
+     intr && !isr_running;
    
    always@(posedge clk) //属于状态更新
       if(rst)
@@ -64,10 +64,11 @@ wire interrupt_pending = //取指令时进行中断检测
    wire iret_pending = mc.opcode == opcode_iret && 
 	mc.step == 0;
    
-   always@(posedge clk)begin
-      if(rst || iret_pending)isr_running = 0;
-      else if(interrupt_pending)isr_running = 1;
-   end
+   always@(posedge clk)
+     if(rst || iret_pending)
+       isr_running = 0;
+     else if(interrupt_pending)
+       isr_running = 1;
    
    //IF-DE-EX-MA-WB
    

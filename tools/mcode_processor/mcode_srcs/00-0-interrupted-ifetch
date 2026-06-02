@@ -1,2 +1,4 @@
-//中断陷入 公操作信号
-`pc_din_sel_isr` & pc_abs_addr & pc_branch_en & `pc_branch_j` & pc_fw_en;
+//中断陷入
+// 备份pc已经由内部硬连线逻辑实现
+// 只需要跳转到isr
+`alu_op_nop` & `abus_sel_isr_entry` & pc_branch_en & `pc_branch_j`

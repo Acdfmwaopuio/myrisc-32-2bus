@@ -1,4 +1,4 @@
-双总线微码迁移状态 — 2026-06-02 15:45
+双总线微码迁移状态 — 2026-06-02 17:20
 =======================================
 
 已改写（✅ 直接可用）
@@ -37,12 +37,12 @@ tools/mcode_processor/mcode_srcs/
   ✅ 26-ble    — SW 型条件分支
   ✅ 31-lw     — I 型加载字（mc_wait_req_done）
   ✅ 41-sw     — SW 型存字（mc_wait_req_done）
+  ✅ 50-iret   — 中断返回
+  ✅ 00-0-interrupted-ifetch — 中断陷入
 
 未改写（需自行迁移）
 
-📁 其他
-  ⬜ 50-iret               — 中断返回
-  ⬜ 00-0-interrupted-ifetch  — 中断陷入
+📁 无 — 全部迁移完成 🎉
 
 设计变更
 
