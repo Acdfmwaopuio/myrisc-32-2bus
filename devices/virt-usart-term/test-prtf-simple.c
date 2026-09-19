@@ -16,6 +16,7 @@ void __sprintf(char* dst, char* fmt, ...)
      char *ip = fmt, *op = dst,
 	  temp = 0;
      va_start(ap, fmt);
+     print("prtf.while");
      while(temp = *ip++)
      {
 	  if(temp == '%')

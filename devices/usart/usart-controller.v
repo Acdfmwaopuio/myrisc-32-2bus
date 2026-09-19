@@ -23,6 +23,11 @@ module usart_ctrl
    
    wire sel_data = req_addr == 8'h0;
    wire sel_reg  = req_addr == 8'h1;
+
+   // 子模块内部信号的显式声明，替代原有的层次引用
+   wire        utx_req_done;
+   wire        urx_req_ready, urx_req_done;
+   wire [7:0]  urx_req_rdata;
    
    always@(posedge clk)begin
       if(rst)begin
@@ -42,19 +47,19 @@ module usart_ctrl
    end // always@ (posedge clk)
 
    
-   assign req_ready = sel_data && req_we ? utx.req_ready :
-		      sel_data && !req_we ? urx.req_ready :
+   assign req_ready = sel_data && req_we ? tx_ready :
+		      sel_data && !req_we ? urx_req_ready :
 		      status == st_ready;
 
-   assign req_done = sel_data && req_we ? utx.req_done :
-		     sel_data && !req_we ? urx.req_done  :
+   assign req_done = sel_data && req_we ? utx_req_done :
+		     sel_data && !req_we ? urx_req_done  :
 		     status == st_done;
 
-   assign req_rdata = sel_data && !req_we ? urx.req_rdata :
+   assign req_rdata = sel_data && !req_we ? urx_req_rdata :
 		      sel_reg  && !req_we ? 
 		      {2'b0, 
-		       rx_req, urx.req_done, urx.req_ready,
-		       utx.req_done, utx.req_ready, clk_sw} :
+		       rx_req, urx_req_done, urx_req_ready,
+		       utx_req_done, tx_ready, clk_sw} :
 		      0;		      
 
    usart_tx utx(.inclk(clk),
@@ -67,7 +72,8 @@ module usart_ctrl
 		.req_wdata(req_wdata),
 		.clk_out(clk_out),
 		.tx(tx),
-		.req_ready(tx_ready)
+		.req_ready(tx_ready),
+		.req_done(utx_req_done)
 		);
    //rx可以使用外界时钟
    usart_rx urx(.rst(rst),
@@ -77,7 +83,10 @@ module usart_ctrl
 		.req_valid(req_valid && !req_we && sel_data),
 		.clk_sw(clk_sw),
 		.rx(rx),
-		.rx_req(rx_req)
+		.rx_req(rx_req),
+		.req_rdata(urx_req_rdata),
+		.req_ready(urx_req_ready),
+		.req_done(urx_req_done)
 		);
    
 endmodule

@@ -43,15 +43,20 @@ module usart_rx
 	      mstat_rd_fin = mstat_rd_consume + 1;
    
    wire	      ff_rd = mem_stat == mstat_rd_fin;
+
+   // 子模块内部信号的显式声明，替代原有的层次引用
+   wire [7:0] ff_rdata;
+   wire	      ff_empty;
    
    fifo_32B ff(.clk(~clk),
 	       .rst(rst),
 	       .wdata(data_buffer),
-	       .rdata(),
+	       .rdata(ff_rdata),
 	       .wr_en(ff_we),
-	       .rd_en(ff_rd)
+	       .rd_en(ff_rd),
+	       .empty(ff_empty)
 	       );
-   assign req_rdata = ff.empty ? 0 : ff.rdata;
+   assign req_rdata = ff_empty ? 0 : ff_rdata;
    
    //注意： 因为usart规定了上升沿采样，所以我使用和其他组件相反的更新边沿
       

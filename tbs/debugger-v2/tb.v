@@ -338,13 +338,13 @@ module cputb_dbgr;
                        end else
                           $display("  [ERROR] usage: jmp 0xN  or  jmp N");
                        if (do_jmp) begin
-                          force soc.cu.pc.fw_en = 1;
-                          force soc.cu.pc.abs_addr = 1;
+                          //force soc.cu.pc.fw_en = 1;
+                          //force soc.cu.pc.abs_addr = 1;
                           force soc.cu.pc.branch_sign = 1;
                           force soc.cu.pc.branch_offset = val;
                           #5 clk = 1; #0; #5 clk = 0; #0;  // 一个时钟周期
-                          release soc.cu.pc.fw_en;
-                          release soc.cu.pc.abs_addr;
+                          //release soc.cu.pc.fw_en;
+                          //release soc.cu.pc.abs_addr;
                           release soc.cu.pc.branch_sign;
                           release soc.cu.pc.branch_offset;
                           // 重置微码状态机 + 指令寄存器，重新 fetch

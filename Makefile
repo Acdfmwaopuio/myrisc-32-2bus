@@ -1,4 +1,4 @@
-.PHONY: build
+.PHONY: build syn pnr pack board_run
 alu_srcs = alu.v div32.v mul32.v
 mem_srcs = handshake_bus_ram_64K.v virt_sram.v
 srcs =  instruction_decoder.v pcptr.v cpu_2bus_ver.v instr_reg.v \
@@ -123,3 +123,5 @@ clean-vvp:
 clean: clean-vvp
 	rm -f /tmp/a.out /tmp/tb /tmp/addi_tb /tmp/dbgr_v2.vvp /tmp/a_remote.vvp *.vcd
 
+syn:
+	yosys -s syn.tcl

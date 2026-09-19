@@ -1,95 +1,85 @@
 module mcode_ctrl_v2 //采用可压缩的索引驱动的微程序控制器
   (
-    input	     clk, rst, nrst, interrupt_pending,
-    input [7:0]	     din, wait_signals,
-    input [2:0]	     wait_sig_num,
-    output [31:0]    ctrl_signal,
-    output reg [7:0] opcode,
-   step
+    input	      clk, rst, nrst, interrupt_pending,
+    input [7:0]	      din, wait_signals,
+    input [2:0]	      wait_sig_num,
+    output reg [31:0] ctrl_signal = 0,
+    output reg [7:0]  opcode,
+    output reg [11:0] mpc //微地址指针
    );
+   parameter mcode_size = (1 << 10),
+	     oem_size = (1<<8);
+      
    //为了适应使用的FPGA BRAM最多512word/32bit(9位地址宽度)
-   reg [31:0] mcode [0: ((1 << 10) - 1)];
+   reg [31:0] mcode [0 : mcode_size - 1];
 
-   reg [11:0]  opcode_entries_map [0 : (1<<8)-1];
+   //其实只会使用其中的低11位
+   reg [15:0] opcode_entries_map [0 : oem_size - 1];
 
-   //插入一个流水线寄存器避免两次查表(实验性)
-   /*
-   reg [11:0]  entry;
-   always@(negedge clk)
-     if(rst || !nrst) entry = 0;
-     else if (opcode != 0 && step == 0)
-       entry = opcode_entries_map[opcode];
-   */
-   wire [11:0] entry = opcode_entries_map[opcode];
-   
-   wire [11:0] mpc = entry + step; //micro pc
+   //把mpc优化为可预设的计数器避免进行两次查表:
+   reg [11:0] entry = 0;
 
-   //控制信号生成逻辑
-   reg [31:0]  assign_ctrl_signal;
-   always@(*) //iverilog的function仿真又罢工了   
-     case(opcode)
-       0:
-	 case(step)
-	   //最大化控制器自由度和可读性
-	   0:
-	     if(interrupt_pending) 
-	       assign_ctrl_signal = 32'h00002003;
-	     else 
-	       assign_ctrl_signal = mcode[mpc];
-	   
-	   default:
-	     assign_ctrl_signal = mcode[mpc];
-	 endcase // case (step)
-       
-       default:
-	 assign_ctrl_signal = mcode[mpc];
-     endcase // case (opcode)
-   
-   assign ctrl_signal = assign_ctrl_signal;
-
-   integer i,j;
-   
-   always@(posedge clk)
-     if(rst)begin
-`ifdef test // 初始化微码和映射文件
-	$display("reading microcode...");
-	for(i = 0; i < (1 << 10); i=i+1) mcode[i] = 0;
-	$readmemh("./data/mcode_init.hex", mcode);
-	$display("reading opcode entries...");
-	for(j = 0; i < (1 << 8); j=j+1) opcode_entries_map[j] = 0;
-	$readmemh("./data/oem.hex", opcode_entries_map);
-`endif
-     end
-
-   
+   //固定延迟而不是组合逻辑读,便于映射到bram
+   always@(posedge clk) 
+     entry = opcode_entries_map[din][11:0];
+     
+   //见取指令公操作的微码源代码
+   wire	       get_instr_opcode = mpc == 3;
+      
    localparam wtype_nowait    = 0,
 	      wtype_bus_ready = 1,
 	      wtype_bus_done  = 2,
 	      wtype_alu_done  = 3,
 	      wtype_stop      = 7;
+   
+   always@(negedge clk) begin 
+      if(rst || !nrst)	mpc = 0;
+      else if(get_instr_opcode)	mpc = entry;
+      else
+	case (wait_sig_num)
+	  default        : ;
+	  wtype_stop     : ;
+	  wtype_bus_ready: 
+	    if(wait_signals[wtype_bus_ready])
+	      mpc = mpc + 1;
+	  wtype_bus_done : 
+	    if(wait_signals[wtype_bus_done]) 
+	      mpc = mpc + 1;
+	  wtype_alu_done : 
+	    if(wait_signals[wtype_alu_done]) 
+	      mpc = mpc + 1;
+	  wtype_nowait   : mpc = mpc + 1;
+	endcase // case (wait_sig_num)
+   end 
+   
+   //opcode
+   always@(posedge clk)
+     //主动重置或者被动重置而且不在取指令结束阶段
+     if(rst || (!nrst && !get_instr_opcode))
+       opcode = 0;
+   //取指令结束阶段
+     else if(get_instr_opcode)
+       opcode = din;
 
-   wire	      get_instr_opcode = opcode == 0 && step == 3;
-   always@(posedge clk)begin
-      if(rst || (!nrst && !get_instr_opcode))begin // 机器重置或者指令结束的重置
-	 opcode = 0;
-	 step = 0;
-      end else //取指令：仅仅重置操作码
-      if(get_instr_opcode)begin
-	 opcode = din;
-	 step = 0;
-      end
-      else 
-	begin
-`define assign_wait_signal(sig_num) if(wait_signals[sig_num])step++
-	   case (wait_sig_num)
-	     default        : ;
-	     wtype_stop     : ;
-	     wtype_bus_ready: `assign_wait_signal(wtype_bus_ready);
-	     wtype_bus_done : `assign_wait_signal(wtype_bus_done);
-	     wtype_alu_done : `assign_wait_signal(wtype_alu_done);
-	     wtype_nowait   : step++;
-	   endcase
-	end
-   end
+`ifdef test // step仅仅作为一个debug信号存在
+   wire [11:0] step = mpc - opcode_entries_map[opcode];
+   integer     i;
+`endif
+   //控制信号生成逻辑
+   
+   always@(posedge clk)
+     if(rst)
+       ctrl_signal = 0;
+     else if(interrupt_pending)
+       ctrl_signal = 32'h00002003;
+     else		   
+       ctrl_signal = mcode[mpc];
+   
+   initial begin
+	 $display("loading mcode");
+	 $readmemh("./data/mcode_init.hex", mcode);
+	 $display("loading mcode entries");
+	 $readmemh("./data/oem.hex", opcode_entries_map);
+   end // initial begin
    
 endmodule

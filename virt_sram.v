@@ -20,19 +20,19 @@ module virt_sram#
    
    localparam hex = "/tmp/main.hex";
    always@(posedge clk)
-     if(rst)begin 
+     if(rst) dout_reg = 0;
+     else dout_reg = data[addr];
+
+   always@(posedge clk)
+     if(sel && we) data[addr] = din;
+   
+   initial begin
+`ifdef test
 	for(i = 0; i < capacity; i=i+1)
 	 data[i] = 0;
-`ifdef test
-//	if (!$value$plusargs("mem_init=%s", hex))
+`endif
 	$display("loading sram from %s ...", hex);
 	$readmemh(hex, data, 0, addr_msb);
-`endif
-     end       
-     else
-       if(sel)
-	 if(we) data[addr] = din;
-	 else dout_reg = data[addr];
-       else dout_reg = 0;
-      
+   end
+   
 endmodule

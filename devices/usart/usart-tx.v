@@ -29,16 +29,22 @@ module usart_tx
    wire is_data_tx = status > stat_start && status < stat_fin;
    wire [2:0] pos = status - stat_d0;
 
+   // 子模块内部信号的显式声明，替代原有的层次引用
+   wire [7:0] ff_rdata;
+   wire	      ff_full, ff_empty;
+
    //todo:引入 tx fifo 解决usart/主机 时钟域不同的问题
-   wire	      ff_we = mstatus == mstat_work && !ff.full;
+   wire	      ff_we = mstatus == mstat_work && !ff_full;
    wire	      ff_rd = status == stat_start;
          
    fifo_32B ff(.clk(~clk),
 	       .rst(rst),
 	       .wdata(req_wdata),
-	       .rdata(),
+	       .rdata(ff_rdata),
 	       .wr_en(ff_we),
-	       .rd_en(ff_rd)
+	       .rd_en(ff_rd),
+	       .full(ff_full),
+	       .empty(ff_empty)
 	       );
    
    assign req_ready = mstatus == mstat_ready;
@@ -53,7 +59,7 @@ module usart_tx
 	    if(req_valid && req_we)
 	      mstatus = mstat_work; 
 	  mstat_work://这个状态用于写入fifo
-	    if(!ff.full)
+	    if(!ff_full)
 	      mstatus = mstat_done;
 	  mstat_done:
 	    if(!req_valid)
@@ -80,7 +86,7 @@ module usart_tx
       if(rst)status = 0;
       case(status)
 	stat_ready: 
-	  if(!ff.empty) //直到发完fifo
+	  if(!ff_empty) //直到发完fifo
 	       status = stat_start;
 	stat_start: status = stat_d0;
 	
@@ -103,7 +109,7 @@ module usart_tx
 	  stat_ready: 
 	    data_buffer = 0;
 	  stat_start: 
-	    data_buffer = ff.rdata;
+	    data_buffer = ff_rdata;
 	  default:;
 	endcase 
    end // always@ (posedge clk)

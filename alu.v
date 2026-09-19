@@ -10,6 +10,7 @@ module alu
 		 GTF, //p1 > p2
 		 LTF, //p1 < p2
 		 GQF, //p1 >= p2
+		 LQF, //p1 <= p2
 		 done //for div/mul/rem operate	  
    );   
    
@@ -51,9 +52,14 @@ module alu
    wire LTUF  = p1 < p2;
    
    assign GQF = GTF || PQF;   
-   assign LQF = LTF || PQF;
+   assign LQF = LTF || PQF;   // 内部信号已作为输出端口引出
    wire GQUF  = GTUF || PQF;   
    wire	LQUF  = LTUF || PQF;
+
+   //子模块内部信号的显式声明，替代原有的层次引用
+   wire        div_done, mtpl_done;
+   wire [31:0] div_quotient, div_remainder;
+   wire [31:0] mtpl_product_low, mtpl_product_high;
 
    wire sel_du = operate == OP_DIVU || operate == OP_REMU;
    
@@ -61,7 +67,10 @@ module alu
 		       .rst(rst),
 		       .divident_in(p1),
 		       .divisor_in(p2),
-		       .start(sel_du)
+		       .start(sel_du),
+		       .quotient(div_quotient),
+		       .remainder(div_remainder),
+		       .done(div_done)
 		       );
 
    wire sel_mu = operate == OP_MULL || operate == OP_MULH ;
@@ -70,11 +79,14 @@ module alu
 			   .rst(rst),
 			   .multiplicand_in(p1),
 			   .multiplier_in(p2),
-			   .start(sel_mu)
+			   .start(sel_mu),
+			   .product_low(mtpl_product_low),
+			   .product_high(mtpl_product_high),
+			   .done(mtpl_done)
 			   );
    
-   assign done = sel_du ? div_unit.done : 
-		 sel_mu ? mtpl_unit.done :
+   assign done = sel_du ? div_done : 
+		 sel_mu ? mtpl_done :
 		 1; //不应该因为组合逻辑操作卡住
    
    always@(*) 
@@ -105,12 +117,12 @@ module alu
 			     0;
 
 	//乘法
-	OP_MULL: get_result = mtpl_unit.product_low;
-	OP_MULH: get_result = mtpl_unit.product_high;
+	OP_MULL: get_result = mtpl_product_low;
+	OP_MULH: get_result = mtpl_product_high;
 	
 	//除法
-	OP_DIVU: get_result = div_unit.quotient;
-	OP_REMU: get_result = div_unit.remainder;
+	OP_DIVU: get_result = div_quotient;
+	OP_REMU: get_result = div_remainder;
 				
 	default:             get_result = 32'b0;  // 默认输出0
       endcase // case (operate)
