@@ -13,10 +13,8 @@ module cputb();
        $display("clk_count=%d, pc_pointing=%x, instr=%x", 
 	       count, soc.cu.pc.pointing, soc.cu.id.instruct);
    
-   always@(posedge clk)begin
-      count++;
-   end
-      
+   always@(posedge clk) count++;
+         
    always #5 clk = ~clk;
       
    initial begin

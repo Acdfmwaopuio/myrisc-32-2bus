@@ -15,10 +15,9 @@ module myrisc32_soc#
    wire [31:0] nb_req_addr, nb_req_rdata, nb_req_wdata;
    wire [3:0]  nb_req_byte_en;
    wire [7:0]  nb_irq_lines;
-   wire        nb_uc1_tx, nb_uc1_clk_out, nb_intr;
+   wire        nb_intr;
    wire [7:0]  nb_uc1_rdata;
    wire [31:0] nb_isr_entry;
-   wire        nb_uc1_rx, nb_uc1_clk_in;
       
    cpu cu(
 	  .clk(clk),
@@ -51,13 +50,11 @@ module myrisc32_soc#
 		   .req_we(nb_req_we),
 		   .req_byte_en(nb_req_byte_en),
 		   .intr(nb_intr),
-		   .isr_entry(nb_isr_entry)
+		   .isr_entry(nb_isr_entry),
+		   .uc1_tx(usart1_tx),
+		   .uc1_rx(usart1_rx),
+		   .uc1_clk_in(usart1_clkin),
+		   .uc1_clk_out(usart1_clkout)
 		   );
-
-   assign nb_uc1_rx = usart1_rx;
-   assign usart1_tx = nb_uc1_tx;
-   assign nb_uc1_clk_in = usart1_clkin;
-   assign usart1_clkout = nb_uc1_clk_out;
-   
    
 endmodule

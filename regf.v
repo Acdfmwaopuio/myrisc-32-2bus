@@ -33,9 +33,10 @@ module regf#
    reg [data_msb_pos:0]	 regs [1:regA_msb_pos];  // 寄存器1到15，r0为硬连线0
 
    // 写操作（数据下降沿同步写入）
-   always @(posedge ~clk) if (we && wa != 0)regs[wa] = wd;
+   always @(posedge clk) 
+     if (we && wa != 0)regs[wa] = wd;
         // 注意：写入 rwa0 == 0 时，忽略写操作
-
+`ifdef test
    //通过rst同步清空寄存器
    task reset_regs;
       integer i;  
@@ -43,7 +44,7 @@ module regf#
 	regs[i] = 0;
    endtask // reset_regs      
    always @ (posedge clk) if(rst) reset_regs();     
-   
+`endif
    // 读操作（组合逻辑输出） 使用宏
 `define RD_ASSIGN(rd, ra) assign rd = (ra == 0) ? 0 : regs[ra];
    

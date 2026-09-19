@@ -28,9 +28,10 @@ module cpu #
    // 注意：为了防止发生时钟竞争，在设计带有寄存器的组件时候应该注意：
    // 状态更新和数据更新应该分别发生于时钟的上升和下降沿
 
-   wire [31:0] abus, bbus, alu_res;
+   wire [31:0] abus, bbus, alu_res_comb;
    wire [3:0]  abus_sel, bbus_sel;
-
+   reg [31:0]  alu_res;
+   
    // 子模块内部信号的显式声明，替代原有的层次引用(mc.step、au.done 等)
    wire [7:0]  mc_opcode;
    wire [11:0] mc_mpc;
@@ -140,7 +141,7 @@ wire interrupt_pending = //取指令时进行中断检测
    pcptr pc(.clk(clk),
 	    .rst(rst),
 	    .branch_sign(pc_branch),
-	    .branch_offset(branch_happen ? dtmp0 : alu_res),
+	    .branch_offset(branch_happen ? dtmp0 : alu_res_comb),
 	    //.fw_en(pc_fw_en),
 	    .branch_en(pc_branch_en),
 	    .pointing(pc_pointing)    
@@ -169,25 +170,27 @@ wire interrupt_pending = //取指令时进行中断检测
    //EX stage
    
    //regfile 写入数据由alu运输结果决定
-   regf rf(.clk(clk),
+   regf rf(.clk(~clk),
 	   .rst(rst),
 	   .ra1(id_rs1),
 	   .ra2(id_rs2),
 	   .wa(id_rdr),
 	   .we(rf_we), 
 	   .regA(4'b0),
-	   .wd(alu_res),
+	   .wd(alu_res_comb),
 	   .rd1(rf_rd1),
 	   .rd2(rf_rd2)
 	   );
    
    //alu
+
+   always@(posedge clk) alu_res = alu_res_comb;
    
    alu au(.param_in_1(abus),
 	  .param_in_2(bbus),
 	  .clk(clk),
 	  .rst(rst),
-	  .result(alu_res),
+	  .result(alu_res_comb),
 	  .operate(alu_operate),
 	  .done(alu_done),
 	  .RZF(alu_RZF),
@@ -205,7 +208,7 @@ wire interrupt_pending = //取指令时进行中断检测
      end else if(dtmp_we)
        begin
 	  //第一个用于通用的数据暂存，第二个用于暂存b总线数据
-	  data_temp[0] = alu_res;
+	  data_temp[0] = alu_res_comb;
 	  data_temp[1] = bbus;
        end
    

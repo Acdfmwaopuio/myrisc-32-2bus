@@ -7,29 +7,32 @@ module north_bridge #
    (
      input			     clk,rst,
    
-     input wire [4:0]		     exti,	    //外界中断接口
+     input wire [4:0]		     exti,	     //外界中断接口
      output			     intr,
      output [data_digits - 1:0]	     isr_entry,
 
     //对外接口 cpu为主机 本模块为从机
-     output reg			     req_done,	    // 请求传输完成脉冲
-     output reg			     req_ready,	    // 总线设备就绪
-     output reg  [data_digits - 1:0] req_rdata,	    // 读数据
-     input wire			     req_we,	    // 写使能，低电平为读取
-     input [data_digits - 1:0]	     req_addr,	    // 请求地址
-     input wire [data_digits - 1:0]  req_wdata,	    // 写数据
-     input wire		     req_valid,	    // 请求有效
-     input wire [data_bytes - 1:0]  req_byte_en,   // 字节使能
+     output reg			     req_done,	     // 请求传输完成脉冲
+     output reg			     req_ready,	     // 总线设备就绪
+     output reg [data_digits - 1:0]  req_rdata,	     // 读数据
+     input wire			     req_we,	     // 写使能，低电平为读取
+     input [data_digits - 1:0]	     req_addr,	     // 请求地址
+     input wire [data_digits - 1:0]  req_wdata,	     // 写数据
+     input wire			     req_valid,	     // 请求有效
+     input wire [data_bytes - 1:0]   req_byte_en,    // 字节使能
    
     //对外接口 南桥为从机 本模块为主机 
-     input wire			     sb_req_done,   // 请求传输完成脉冲
+     input wire			     sb_req_done,    // 请求传输完成脉冲
 				     sb_req_ready, // 总线设备就绪
-     input wire [data_digits - 1:0]  sb_req_rdata,  // 读数据
-     output wire		     sb_req_we,	    // 写使能，低电平为读取
-     output reg [data_digits - 1:0]  sb_req_addr,   // 请求地址
-     output wire [data_digits - 1:0] sb_req_wdata,  // 写数据
-     output wire		     sb_req_valid,  // 请求有效
-     output wire [data_bytes - 1:0]  sb_req_byte_en // 字节使能
+     input wire [data_digits - 1:0]  sb_req_rdata,   // 读数据
+     output wire		     sb_req_we,	     // 写使能，低电平为读取
+     output reg [data_digits - 1:0]  sb_req_addr,    // 请求地址
+     output wire [data_digits - 1:0] sb_req_wdata,   // 写数据
+     output wire		     sb_req_valid,   // 请求有效
+     output wire [data_bytes - 1:0]  sb_req_byte_en, // 字节使能
+    
+     input			     uc1_rx, uc1_clk_in,
+     output			     uc1_tx, uc1_clk_out
     );
    
    //内存选中：地址：低64KB 0x0000_xxxx
@@ -82,17 +85,19 @@ module north_bridge #
 
    //片上usart控制器
    usart_ctrl uc1(.clk(clk),
-		.rst(rst),
-		.req_wdata(req_wdata[7:0]),
-		.req_addr(req_addr[7:0]),
-		.req_valid(req_valid && uc1_sel),
-		.req_we(req_we),
-		.req_rdata(uc1_req_rdata),
-		.req_done(uc1_req_done),
-		.req_ready(uc1_req_ready),
-		.rx_req(uc1_rx_req),
-		.tx_ready(uc1_tx_ready)
-		);
+		  .rst(rst),
+		  .req_wdata(req_wdata[7:0]),
+		  .req_addr(req_addr[7:0]),
+		  .req_valid(req_valid && uc1_sel),
+		  .req_we(req_we),
+		  .req_rdata(uc1_req_rdata),
+		  .req_done(uc1_req_done),
+		  .req_ready(uc1_req_ready),
+		  .rx_req(uc1_rx_req),
+		  .tx_ready(uc1_tx_ready),
+		  .tx(uc1_tx), .rx(uc1_rx), 
+		  .clk_in(uc1_clk_in), .clk_out(uc1_clk_out)
+		  );
       
    //片选信号分配：三个 sel 互斥，使用并行 mux($pmux) 而非优先级链
    task nb_sel_assign;
