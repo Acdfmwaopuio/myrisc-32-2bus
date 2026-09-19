@@ -129,6 +129,22 @@ int disasm_instruction(FILE *out, uint32_t addr, uint32_t instr, const DisasmOpt
                     written += fprintf(out, "    %s r%d, r%d, %d\t// -> @%04X\n",
                                        mnemonic, rd, rs1, offset, (unsigned)target);
                 }
+            } else if (sem == INSN_SEM_LOAD) {
+                /* load: 打印成 RISC-V 风格 lw rd, imm(rs1) */
+                instr_i_t dec;
+                dec.u32 = instr;
+                int rd = dec.fields.rdr;
+                int rs1 = dec.fields.rs1;
+                int16_t imm = (int16_t)dec.fields.simm;
+
+                const char *rd_s = opts->use_abi ? reg_to_abi(rd) : NULL;
+                const char *rs1_s = opts->use_abi ? reg_to_abi(rs1) : NULL;
+
+                if (rd_s && rs1_s) {
+                    written += fprintf(out, "    %s %s, %d(%s)\n", mnemonic, rd_s, imm, rs1_s);
+                } else {
+                    written += fprintf(out, "    %s r%d, %d(r%d)\n", mnemonic, rd, imm, rs1);
+                }
             } else {
                 instr_i_t dec;
                 dec.u32 = instr;
@@ -159,10 +175,11 @@ int disasm_instruction(FILE *out, uint32_t addr, uint32_t instr, const DisasmOpt
             const char *rs2_s = opts->use_abi ? reg_to_abi(rs2) : NULL;
             
             if (sem == INSN_SEM_STORE) {
+                /* store: 打印成 RISC-V 风格 sw rs2, imm(rs1) */
                 if (rs1_s && rs2_s) {
-                    written += fprintf(out, "    %s %s, %s, %d\n", mnemonic, rs1_s, rs2_s, imm);
+                    written += fprintf(out, "    %s %s, %d(%s)\n", mnemonic, rs2_s, imm, rs1_s);
                 } else {
-                    written += fprintf(out, "    %s r%d, r%d, %d\n", mnemonic, rs1, rs2, imm);
+                    written += fprintf(out, "    %s r%d, %d(r%d)\n", mnemonic, rs2, imm, rs1);
                 }
             } else {
                 if (rs1_s && rs2_s) {

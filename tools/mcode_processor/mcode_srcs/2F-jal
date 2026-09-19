@@ -6,4 +6,4 @@ mctl_nrst & `alu_op_add` & `abus_sel_pc` & `bbus_sel_simm32` & `imm_use_rs2` & p
 //2 pc += rs1
 mctl_nrst & `alu_op_add` & `abus_sel_pc` & `bbus_sel_rd1` &  pc_fw_en & `pc_branch_j` & pc_branch_en;
 //回写被暂存的地址到寄存器
-`alu_op_nop` & `abus_sel_dtmp` & rf_we;
+`alu_op_nop` & `abus_sel_dtmp0` & rf_we;

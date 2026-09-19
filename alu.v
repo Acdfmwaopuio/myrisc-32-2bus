@@ -56,13 +56,16 @@ module alu
    wire GQUF  = GTUF || PQF;   
    wire	LQUF  = LTUF || PQF;
 
+   wire sel_du = operate == OP_DIVU || operate == OP_REMU;
+   wire sel_mu = operate == OP_MULL || operate == OP_MULH ;
+
+`ifdef USE_MULDIV
+   //(默认)不定义 USE_MULDIV 时整个乘除法被裁掉，需要时加 -D USE_MULDIV 打开
    //子模块内部信号的显式声明，替代原有的层次引用
    wire        div_done, mtpl_done;
    wire [31:0] div_quotient, div_remainder;
    wire [31:0] mtpl_product_low, mtpl_product_high;
 
-   wire sel_du = operate == OP_DIVU || operate == OP_REMU;
-   
    divider_32 div_unit(.clk(clk),
 		       .rst(rst),
 		       .divident_in(p1),
@@ -73,8 +76,6 @@ module alu
 		       .done(div_done)
 		       );
 
-   wire sel_mu = operate == OP_MULL || operate == OP_MULH ;
-   
    multiplier_32 mtpl_unit(.clk(clk),
 			   .rst(rst),
 			   .multiplicand_in(p1),
@@ -84,6 +85,15 @@ module alu
 			   .product_high(mtpl_product_high),
 			   .done(mtpl_done)
 			   );
+`else
+   //条件禁用乘除法：用常量顶替，结果恒 0、done 恒 1（不会把微码卡住）
+   wire        div_done  = 1'b1,
+	       mtpl_done  = 1'b1;
+   wire [31:0] div_quotient  = 32'b0,
+	       div_remainder = 32'b0;
+   wire [31:0] mtpl_product_low  = 32'b0,
+	       mtpl_product_high = 32'b0;
+`endif
    
    assign done = sel_du ? div_done : 
 		 sel_mu ? mtpl_done :

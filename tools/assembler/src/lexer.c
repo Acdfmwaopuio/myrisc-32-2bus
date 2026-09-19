@@ -166,6 +166,20 @@ Token lexer_next_token(Lexer *lex) {
         return tok;
     }
     
+    if (c == '(') {
+        lexer_advance(lex);
+        tok.type = TOK_LPAREN;
+        strcpy(tok.lexeme, "(");
+        return tok;
+    }
+    
+    if (c == ')') {
+        lexer_advance(lex);
+        tok.type = TOK_RPAREN;
+        strcpy(tok.lexeme, ")");
+        return tok;
+    }
+    
     if (c == '.') {
         lexer_advance(lex);
         char word[MAX_LEXEME_LEN - 1];  // 留 1 字节给 "." 前缀
@@ -301,6 +315,8 @@ const char *token_type_str(TokenType type) {
         case TOK_COLON:   return "tok_colon";
         case TOK_COMMA:   return "tok_comma";
         case TOK_AT:      return "tok_at";
+        case TOK_LPAREN:  return "tok_lparen";
+        case TOK_RPAREN:  return "tok_rparen";
         case TOK_DATA:    return "tok_data";
         case TOK_RODATA:  return "tok_rodata";
         case TOK_TEXT:    return "tok_text";
@@ -332,6 +348,8 @@ void print_token(FILE *out, const Token *tok) {
         case TOK_AT:
         case TOK_COLON:
         case TOK_COMMA:
+        case TOK_LPAREN:
+        case TOK_RPAREN:
         case TOK_DATA:
         case TOK_RODATA:
         case TOK_TEXT:

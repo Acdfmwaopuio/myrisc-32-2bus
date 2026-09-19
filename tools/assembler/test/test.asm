@@ -7,5 +7,5 @@ main:
 	*/
 	.org 0x1234
 subr:
-	lw r2, r1, 0x1919
-	sw r3, r2, 0x1145
+	lw r2, 0x1919(r1)
+	sw r2, 0x1145(r3)

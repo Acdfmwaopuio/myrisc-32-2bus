@@ -337,41 +337,20 @@ static bool handle_sem_alu_i(Parser *p, uint8_t opcode, uint32_t *instr, size_t 
     return true;
 }
 
-// 加载指令：lw
-static bool handle_sem_load(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
-    return handle_sem_alu_i(p, opcode, instr, line);
-}
+// ========== 解析内存操作数的偏移量 ==========
+// 支持三种写法：
+//   imm      立即数
+//   @label   相对当前 PC 的偏移
+//   label    标签；lo12_labels=true 时取低 12 位（配 lui+addi），否则取绝对地址
+static bool parse_offset(Parser *p, int16_t *imm, bool lo12_labels, size_t line) {
+    Token *tok = current_token(p);
 
-// SW-type 指令：sw
-static bool handle_sem_store(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
-    uint8_t rs1, rs2;
-    int16_t imm;
-    Token *tok;
-    
-    if (!parse_reg(p, &rs1)) {
-        fprintf(stderr, "错误：期望寄存器 (行 %zu)\n", line);
-        return false;
-    }
-    if (!expect(p, TOK_COMMA)) {
-        fprintf(stderr, "错误：期望 ',' (行 %zu)\n", line);
-        return false;
-    }
-    if (!parse_reg(p, &rs2)) {
-        fprintf(stderr, "错误：期望寄存器 (行 %zu)\n", line);
-        return false;
-    }
-    if (!expect(p, TOK_COMMA)) {
-        fprintf(stderr, "错误：期望 ',' (行 %zu)\n", line);
-        return false;
-    }
-    
-    tok = current_token(p);
     switch (tok ? tok->type : TOK_EOF) {
         case TOK_AT: {
             advance(p);
             tok = current_token(p);
             if (!tok || !token_label(tok)) {
-                fprintf(stderr, "错误：期望标签或立即数 (行 %zu)\n", line);
+                fprintf(stderr, "错误：@ 后需要标签名 (行 %zu)\n", line);
                 return false;
             }
             const char *lbl = token_label(tok);
@@ -380,14 +359,19 @@ static bool handle_sem_store(Parser *p, uint8_t opcode, uint32_t *instr, size_t 
                 fprintf(stderr, "错误：未定义标签 '%s' (行 %zu)\n", lbl, line);
                 return false;
             }
-            imm = (int16_t)(label_addr - p->pc);
+            *imm = (int16_t)(label_addr - p->pc);
             advance(p);
-            break;
+            return true;
         }
-        case TOK_IDENT: {
-            const char *lbl = token_label(tok);
+        case TOK_IDENT:
+        case TOK_ERROR: {
+            const char *lbl;
+            if (tok->type == TOK_IDENT)
+                lbl = token_label(tok);
+            else
+                lbl = tok->lexeme[0] == '.' ? tok->lexeme : NULL;
             if (!lbl) {
-                fprintf(stderr, "错误：期望标签或立即数 (行 %zu)\n", line);
+                fprintf(stderr, "错误：期望偏移量 (行 %zu)\n", line);
                 return false;
             }
             uint32_t label_addr;
@@ -395,20 +379,126 @@ static bool handle_sem_store(Parser *p, uint8_t opcode, uint32_t *instr, size_t 
                 fprintf(stderr, "错误：未定义标签 '%s' (行 %zu)\n", lbl, line);
                 return false;
             }
-            imm = (int16_t)label_addr;
+            if (lo12_labels) {
+                uint32_t lo = label_addr & 0xFFF;
+                *imm = (int16_t)(lo & 0x800 ? (int)(lo | 0xFFFFF000) : (int)lo);
+            } else {
+                *imm = (int16_t)label_addr;
+            }
             advance(p);
-            break;
+            return true;
         }
-        case TOK_IMM: {
-            imm = (int16_t)tok->value.imm_val;
+        case TOK_IMM:
+            *imm = (int16_t)tok->value.imm_val;
             advance(p);
-            break;
-        }
+            return true;
         default:
-            fprintf(stderr, "错误：期望标签或立即数 (行 %zu)\n", line);
+            fprintf(stderr, "错误：期望偏移量（立即数或标签）(行 %zu)\n", line);
             return false;
     }
-    
+}
+
+// 当前位置是否是 "寄存器," 的传统写法（用于区分新旧两种操作数顺序）
+static bool looks_like_legacy_reg(Parser *p) {
+    Token *t1 = current_token(p);
+    Token *t2 = peek_token(p, 1);
+    return t1 && t1->type == TOK_IDENT && t2 && t2->type == TOK_COMMA;
+}
+
+// 加载指令：lw / lb
+//   RISC-V 风格（推荐）: lw rd, imm(rs1)
+//   传统风格           : lw rd, rs1, imm
+static bool handle_sem_load(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
+    uint8_t rd, rs1;
+    int16_t imm;
+
+    if (!parse_reg(p, &rd)) {
+        fprintf(stderr, "错误：期望寄存器 (行 %zu)\n", line);
+        return false;
+    }
+    if (!expect(p, TOK_COMMA)) {
+        fprintf(stderr, "错误：期望 ',' (行 %zu)\n", line);
+        return false;
+    }
+
+    if (looks_like_legacy_reg(p)) {
+        /* 传统风格：lw rd, rs1, imm */
+        if (!parse_reg(p, &rs1)) {
+            fprintf(stderr, "错误：期望基址寄存器 (行 %zu)\n", line);
+            return false;
+        }
+        if (!expect(p, TOK_COMMA)) {
+            fprintf(stderr, "错误：期望 ',' (行 %zu)\n", line);
+            return false;
+        }
+        if (!parse_offset(p, &imm, true, line)) return false;
+    } else {
+        /* RISC-V 风格：lw rd, imm(rs1) */
+        if (!parse_offset(p, &imm, true, line)) return false;
+        if (!expect(p, TOK_LPAREN)) {
+            fprintf(stderr, "错误：期望 '('（load 应写成 `lw rd, imm(rs1)`）(行 %zu)\n", line);
+            return false;
+        }
+        if (!parse_reg(p, &rs1)) {
+            fprintf(stderr, "错误：期望基址寄存器 (行 %zu)\n", line);
+            return false;
+        }
+        if (!expect(p, TOK_RPAREN)) {
+            fprintf(stderr, "错误：期望 ')' (行 %zu)\n", line);
+            return false;
+        }
+    }
+
+    *instr = encode_i_type(opcode, rd, rs1, imm);
+    return true;
+}
+
+// 存储指令：sw / sb
+//   RISC-V 风格（推荐）: sw rs2, imm(rs1)    rs2=数据, rs1=基址
+//   传统风格           : sw rs1, rs2, imm    rs1=基址, rs2=数据
+static bool handle_sem_store(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
+    uint8_t rs1, rs2, first;
+    int16_t imm;
+
+    if (!parse_reg(p, &first)) {
+        fprintf(stderr, "错误：期望寄存器 (行 %zu)\n", line);
+        return false;
+    }
+    if (!expect(p, TOK_COMMA)) {
+        fprintf(stderr, "错误：期望 ',' (行 %zu)\n", line);
+        return false;
+    }
+
+    if (looks_like_legacy_reg(p)) {
+        /* 传统风格：sw rs1(基址), rs2(数据), imm */
+        rs1 = first;
+        if (!parse_reg(p, &rs2)) {
+            fprintf(stderr, "错误：期望寄存器 (行 %zu)\n", line);
+            return false;
+        }
+        if (!expect(p, TOK_COMMA)) {
+            fprintf(stderr, "错误：期望 ',' (行 %zu)\n", line);
+            return false;
+        }
+        if (!parse_offset(p, &imm, false, line)) return false;
+    } else {
+        /* RISC-V 风格：sw rs2(数据), imm(rs1) */
+        rs2 = first;
+        if (!parse_offset(p, &imm, false, line)) return false;
+        if (!expect(p, TOK_LPAREN)) {
+            fprintf(stderr, "错误：期望 '('（store 应写成 `sw rs2, imm(rs1)`）(行 %zu)\n", line);
+            return false;
+        }
+        if (!parse_reg(p, &rs1)) {
+            fprintf(stderr, "错误：期望基址寄存器 (行 %zu)\n", line);
+            return false;
+        }
+        if (!expect(p, TOK_RPAREN)) {
+            fprintf(stderr, "错误：期望 ')' (行 %zu)\n", line);
+            return false;
+        }
+    }
+
     *instr = encode_sw_type(opcode, rs1, rs2, imm);
     return true;
 }

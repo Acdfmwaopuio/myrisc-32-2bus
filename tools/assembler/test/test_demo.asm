@@ -7,8 +7,8 @@ main:
     addi    r3, r4, 0x5678
     add     r1, r2, r3
     
-    lw      r4, r0, 256
-    sw      r0, r4, 260
+    lw      r4, 256(r0)
+    sw      r4, 260(r0)
     
     beq     r1, r2, @skip
     addi    r5, r0, 1

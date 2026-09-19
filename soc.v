@@ -8,7 +8,8 @@ module myrisc32_soc#
     input	clk,rst,
     output	usart1_tx, usart1_clkout,
     input	usart1_rx, usart1_clkin,
-    input [4:0]	exti
+    input [4:0]	exti,
+    output	gpio		//简单 GPIO: CPU 写 0x0001_0800 的 bit0
     );
 
    wire        nb_req_done, nb_req_ready, nb_req_valid, nb_req_we;
@@ -54,7 +55,8 @@ module myrisc32_soc#
 		   .uc1_tx(usart1_tx),
 		   .uc1_rx(usart1_rx),
 		   .uc1_clk_in(usart1_clkin),
-		   .uc1_clk_out(usart1_clkout)
+		   .uc1_clk_out(usart1_clkout),
+		   .gpio(gpio)
 		   );
    
 endmodule

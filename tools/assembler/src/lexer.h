@@ -18,6 +18,8 @@ typedef enum {
     TOK_COLON,
     TOK_COMMA,
     TOK_AT,
+    TOK_LPAREN,  // (   —— RISC-V 风格 load/store: lw rd, imm(rs1)
+    TOK_RPAREN,  // )
     // 数据段伪指令
     TOK_DATA,
     TOK_RODATA,

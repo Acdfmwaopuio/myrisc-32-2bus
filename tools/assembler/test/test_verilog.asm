@@ -8,6 +8,6 @@ reset:
     beq  r1, r2, @skip
     nop
 skip:
-    sw   r1, r3, 100
-    lw   r4, r1, 200
+    sw   r3, 100(r1)
+    lw   r4, 200(r1)
     jalr r0, r0, @reset

@@ -100,12 +100,12 @@ MyRISC-32 提供 16 个通用寄存器（`r0`–`r15`），除 `r0` 恒为 `0`�
 ```asm
 # rN 格式
 addi r1, r2, -16
-lw   r4, r0, 0x1000
+lw   r4, 0x1000(r0)
 add  r1, r4, r5
 
 # ABI 别名格式（推荐）
 addi ra, sp, -16
-lw   a0, zero, 0x1000
+lw   a0, 0x1000(zero)
 add  ra, a0, a1
 
 # 混用
@@ -149,14 +149,20 @@ rol  a0, a0, t0         ; a0 = rotl(a0, t0[4:0])
 
 | 助记符 | 格式 | 说明 | 类型 |
 |--------|------|------|------|
-| `lw`   | `lw rd, rs1, imm16` | rd = mem[rs1 + sext(imm16)] | I-type |
-| `sw`   | `sw rs2, rs1, imm16` | mem[rs1 + sext(imm16)] = rs2 | SW-type |
+| `lw`   | `lw rd, imm16(rs1)` | rd = mem[rs1 + sext(imm16)] | I-type |
+| `sw`   | `sw rs2, imm16(rs1)` | mem[rs1 + sext(imm16)] = rs2 | SW-type |
+| `lb`   | `lb rd, imm16(rs1)` | 同 `lw`，按字节 | I-type |
+| `sb`   | `sb rs2, imm16(rs1)` | 同 `sw`，按字节 | SW-type |
+
+偏移量写成 `imm(基址)`（RISC-V 风格）；也接受旧的 3 操作数写法
+`lw rd, rs1, imm16` / `sw rs1, rs2, imm16`（**注意旧写法里 `sw` 是基址在前**，
+与本文表格的 `sw rs2, imm16(rs1)` 顺序相反）。反汇编统一输出 RISC-V 风格。
 
 **示例**：
 ```asm
-lw a0, zero, 0x1000     ; a0 = mem[0x1000]
-sw a0, sp, 0            ; mem[sp + 0] = a0
-sw t0, sp, -4           ; mem[sp - 4] = t0（栈操作）
+lw a0, 0x1000(zero)     ; a0 = mem[0x1000]
+sw a0, 0(sp)            ; mem[sp + 0] = a0
+sw t0, -4(sp)           ; mem[sp - 4] = t0（栈操作）
 ```
 
 ### 控制流指令
@@ -227,14 +233,14 @@ bnez t0, loop         →  bneq t0, zero, @loop
 
 | 伪指令 | 格式 | 展开结果 |
 |--------|------|----------|
-| `push` | `push rs` | `addi sp, sp, -4` + `sw rs, sp, 0` |
-| `pop`  | `pop rd` | `lw rd, sp, 0` + `addi sp, sp, 4` |
+| `push` | `push rs` | `addi sp, sp, -4` + `sw rs, 0(sp)` |
+| `pop`  | `pop rd` | `lw rd, 0(sp)` + `addi sp, sp, 4` |
 
 **示例**：
 ```asm
 push ra               →  addi sp, sp, -4
-                          sw ra, sp, 0
-pop  s0               →  lw s0, sp, 0
+                          sw ra, 0(sp)
+pop  s0               →  lw s0, 0(sp)
                           addi sp, sp, 4
 ```
 
@@ -304,8 +310,8 @@ addi REG_DST, zero, 42
 
 ```asm
 addi a0, zero, data     ; a0 = data 的绝对地址
-lw   a1, zero, data     ; a1 = mem[data 的绝对地址]
-sw   a0, zero, data     ; mem[data 的绝对地址] = a0
+lw   a1, data(zero)     ; a1 = mem[data 的绝对地址]
+sw   a0, data(zero)     ; mem[data 的绝对地址] = a0
 ```
 
 #### 2. `@label`（相对 PC 偏移）
@@ -317,7 +323,7 @@ sw   a0, zero, data     ; mem[data 的绝对地址] = a0
 ```asm
 call target             ; 伪指令：jalr ra, zero, @target
 beq  a0, zero, @end     ; if (a0 == 0) goto end
-lw   a0, zero, @data    ; a0 = mem[pc + 4 + (data - (pc + 4))]
+lw   a0, @data(zero)    ; a0 = mem[pc + 4 + (data - (pc + 4))]
 ```
 
 **注意**：分支指令（`beq` / `bneq` / `bgt` / `blt`）**必须**使用 `@label` 或立即数（只能是相对偏移），不能使用字面量标签。
@@ -372,13 +378,13 @@ main:
 .org 0x00000000
 main:
     addi sp, sp, -16        ; 分配栈帧
-    sw   ra, sp, 0          ; 保存返回地址
+    sw   ra, 0(sp)          ; 保存返回地址
 
     li   a0, 10
     li   a1, 20
     call add_func           ; 调用 add_func(a0, a1)
 
-    lw   ra, sp, 0          ; 恢复返回地址
+    lw   ra, 0(sp)          ; 恢复返回地址
     addi sp, sp, 16         ; 释放栈帧
     ret                     ; 返回
 
@@ -428,10 +434,10 @@ main:
 .org 0x80000000             ; 内核空间
     li   s0, 0x10000        ; 外设基址
     li   t0, 0x1918         ; ISR 地址
-    sw   t0, s0, 0x20       ; 配置 exti[0] ISR
+    sw   t0, 0x20(s0)       ; 配置 exti[0] ISR
     li   t0, 1
-    sw   t0, s0, 0x00       ; 使能全局中断
-    sw   t0, s0, 0x04       ; 使能具体中断
+    sw   t0, 0x00(s0)       ; 使能全局中断
+    sw   t0, 0x04(s0)       ; 使能具体中断
 ```
 
 ---

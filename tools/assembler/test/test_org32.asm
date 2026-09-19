@@ -4,4 +4,4 @@ main:
 
 .org 0xC0001000
 data:
-    lw r2, r0, 0x1234
+    lw r2, 0x1234(r0)

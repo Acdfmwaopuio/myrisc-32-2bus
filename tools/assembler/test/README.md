@@ -34,8 +34,8 @@ main:
     addi    r2, r0, 20      // r2 = 20
     add     r3, r1, r2      // r3 = r1 + r2 = 30
     
-    lw      r4, r0, 256     // r4 = mem[256]
-    sw      r0, r4, 260     // mem[260] = r4
+    lw      r4, 256(r0)     // r4 = mem[256]
+    sw      r0, 260(r4)     // mem[260] = r4
     
     beq     r1, r2, @skip   // if (r1 == r2) jump to skip
     addi    r5, r0, 1       // r5 = 1 (not executed)
