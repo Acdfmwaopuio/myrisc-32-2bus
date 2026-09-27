@@ -1,0 +1,40 @@
+// Tang Nano 20K 引脚约束 —— devices/uart 上板验证外壳
+//
+// 与官方 Sipeed 例程 (t20k-uart-oss/top.cst) 一致:
+//   clk     = pin 4    27 MHz 晶振
+//   rst     = pin 88   KEY, 板上有下拉, 按下为高
+//   uart_rx = pin 70   调试器 FT2232H UART 通道 -> FPGA   (已实测连通)
+//   uart_tx = pin 69   FPGA -> 调试器 FT2232H UART 通道   (已实测连通)
+//   led*    = pin 15/16/17  板载 LED, 低电平点亮
+//
+// 注意 rst 为什么是 88 而不是 87:
+//   最初这里写的是 87 (照抄 tops/blinky/pico.cst)。但 blinky 的 rst 只在仿真里
+//   算过周期, 没在板上验证过; 而官方 uart 例程的 top.cst 用的就是 88, 且那份
+//   已经在板上跑通。上板实测发现用 87 时外壳被反复复位 (串口持续收到 banner),
+//   所以改回官方验证过的 88。
+//
+// rst 不再写 PULL_MODE: 官方那份也没有。板上有外部下拉, 引脚本身会稳定在低;
+//   再叠加内部上拉只会在外部驱动较弱时引入不确定电平。
+//
+// uart_rx 给 PULL_MODE=UP: 调试器未接/未上电时保持空闲高, 避免悬空起假起始位。
+
+IO_LOC  "clk"      4;
+IO_PORT "clk"      PULL_MODE=NONE IO_TYPE=LVCMOS33;
+
+IO_LOC  "rst"      88;
+IO_PORT "rst"      IO_TYPE=LVCMOS33;
+
+IO_LOC  "uart_rx"  70;
+IO_PORT "uart_rx"  PULL_MODE=UP IO_TYPE=LVCMOS33;
+
+IO_LOC  "uart_tx"  69;
+IO_PORT "uart_tx"  PULL_MODE=NONE IO_TYPE=LVCMOS33;
+
+IO_LOC  "led0_n"   15;
+IO_PORT "led0_n"   PULL_MODE=NONE IO_TYPE=LVCMOS33;
+
+IO_LOC  "led1_n"   16;
+IO_PORT "led1_n"   PULL_MODE=NONE IO_TYPE=LVCMOS33;
+
+IO_LOC  "led2_n"   17;
+IO_PORT "led2_n"   PULL_MODE=NONE IO_TYPE=LVCMOS33;

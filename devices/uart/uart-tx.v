@@ -43,18 +43,18 @@ module uart_tx
 		// 是为了可以写入数据后使用寄存器的自增命令
 		// 然后sw一次马上发起发送请求
 		// 写入待发送数据
-		0: begin data <= req_wdata[7:0]; status <= 12; end
+		0: begin data <= req_wdata[7:0]; status <= 10; end
 		1: if(req_wdata == 1) 
 		  begin status <= 1; req_start <= 1; end
 		//写入波特率计数器重载值
-		2: begin reload <= req_wdata; status <= 12; end
-		default:;
+		2: begin reload <= req_wdata; status <= 10; end
+		default:status <= 10;
 	      endcase // case (req_addr)
-	    else
+	    else 
 	      case(req_addr)
-		0:begin req_rdata <= data; status <= 12; end
-		2:begin req_rdata <= reload; status <= 12; end
-		default:;
+		0:begin req_rdata <= data; status <= 10; end
+		2:begin req_rdata <= reload; status <= 10; end
+		default:status <= 10;
 	      endcase // case (req_addr)
 	  end
 	      
