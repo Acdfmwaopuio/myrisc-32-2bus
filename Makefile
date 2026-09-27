@@ -10,26 +10,22 @@
 ROOT ?= .
 
 # ==== 源文件清单 ====
-# 显式列出，不用 wildcard：wildcard 会把 devices/**/*-tb.v 之类的测试台
-# 一起扫进来，而它们与主测试台重名（module tb），导致 module 重复声明。
+# 只写文件名，目录前缀用 addprefix 统一加，避免逐文件重复前缀。
+# 不用 wildcard：会把 *-tb.v 之类的测试台一起扫进来（与主测试台重名）。
+
 # RTL 源文件目录（mctrl_signal_bitmap_v2.vh 等 include 文件也在这里）
 RTL_DIR = $(ROOT)/rtl-design
 
-alu_srcs = alu.v div32.v mul32.v
-mem_srcs = handshake_bus_ram_64K.v virt_sram.v
-
 # 公共 RTL：综合与仿真共用；不含板级顶层，也不含 testbench
 rtl_srcs = \
-  $(RTL_DIR)/instruction_decoder.v $(RTL_DIR)/pcptr.v $(RTL_DIR)/cpu_2bus_ver.v \
-  $(RTL_DIR)/instr_reg.v $(RTL_DIR)/regf.v $(RTL_DIR)/mcode_ctrl_v2.v $(RTL_DIR)/soc.v \
-  $(RTL_DIR)/intr_ctrl.v $(RTL_DIR)/north_bridge.v \
-  $(ROOT)/devices/usart/fifo_32B.v $(ROOT)/devices/usart/usart-controller.v \
-  $(ROOT)/devices/usart/usart-rx.v $(ROOT)/devices/usart/usart-tx.v \
-  $(addprefix $(RTL_DIR)/,$(alu_srcs)) $(addprefix $(RTL_DIR)/,$(mem_srcs))
+  $(addprefix $(RTL_DIR)/,instruction_decoder.v pcptr.v cpu_2bus_ver.v instr_reg.v \
+    regf.v mcode_ctrl_v2.v soc.v intr_ctrl.v north_bridge.v \
+    alu.v div32.v mul32.v handshake_bus_ram_64K.v virt_sram.v) \
+  $(addprefix $(ROOT)/devices/usart/,fifo_32B.v usart-controller.v usart-rx.v usart-tx.v)
 
 # 仅仿真使用的设备模型（虚拟终端，被 tbs/debugger-v2/tb.v 等实例化）
-sim_dev_files = virt-term-rx.v virt-term-tx.v virt-term.v
-sim_dev_srcs  = $(addprefix $(ROOT)/devices/virt-usart-term/,$(sim_dev_files))
+sim_dev_srcs = \
+  $(addprefix $(ROOT)/devices/virt-usart-term/,virt-term-rx.v virt-term-tx.v virt-term.v)
 
 # 仿真用源文件；板级构建用 $(rtl_srcs) + 板级顶层（见文件末尾）
 srcs = $(rtl_srcs) $(sim_dev_srcs)
@@ -167,8 +163,8 @@ clean: clean-vvp board_clean
 #      board_asm := gpio_blink.s
 #      include $(ROOT)/Makefile
 #
-#  源文件清单、工具链与下方规则均由本文件提供；综合命令由板卡目录里的
-#  syn.tcl 承载（根目录也有一份）。
+#  源文件清单、工具链与下方规则均由本文件提供，综合命令也由本文件
+#  拼好传给 yosys（没有单独的 syn.tcl，源文件清单只有一处）。
 #  注意：这些规则里的相对路径以「执行 make 的目录」为基准，
 #        因此板卡 Makefile 约定在板卡目录内执行（cd tops/blinky && make）。
 # ============================================================
@@ -201,10 +197,6 @@ board_hex ?= $(BUILD_DIR)/$(notdir $(board_asm:.s=.hex))
 prog      ?= $(board_hex)
 extra_flags ?=
 
-# 综合脚本：路径按「执行 make 的目录」解析，故根目录用根的那份 syn.tcl，
-# 板卡目录（cd tops/blinky）自动用板卡那份同名文件，无需覆盖。
-synth_tcl ?= syn.tcl
-
 synth_file ?= $(BUILD_DIR)/pico_syn.json
 pnr_file   ?= $(BUILD_DIR)/pico_pnr.json
 bit_file   ?= $(BUILD_DIR)/pico.fs
@@ -219,10 +211,11 @@ $(board_hex): $(board_asm)
 	@mkdir -p $(BUILD_DIR)
 	$(assembler) -i $(board_asm) -o $(board_hex) -f hex
 
-$(synth_file): $(board_srcs) $(prog) $(synth_tcl)
+$(synth_file): $(board_srcs) $(prog)
 	@mkdir -p $(BUILD_DIR)
 	cp $(prog) /tmp/main.hex
-	$(synthesizer) $(extra_flags) -s $(synth_tcl)
+	$(synthesizer) $(extra_flags) -p "read_verilog -I $(RTL_DIR) $(board_srcs); \
+	synth_gowin -family gw2a -top $(top) -json $(synth_file)"
 
 $(pnr_file): $(synth_file) $(cst)
 	@mkdir -p $(BUILD_DIR)

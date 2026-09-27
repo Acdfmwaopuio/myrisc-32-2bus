@@ -1,6 +1,6 @@
 # Tang Nano 20K blinky 板级构建（只引出一个 GPIO）
 #
-#   cd tops/blinky && make      综合+布局布线+打包 -> pico.fs
+#   cd tops/blinky && make      综合+布局布线+打包 -> build/pico.fs
 #   make just_run               下载到 SRAM（掉电即失）
 #   make flash                  烧到 Flash（掉电保留）
 #   make check                  iverilog 语法/连接检查
@@ -12,7 +12,7 @@
 # 想换程序：make prog=../../data/ram_init.hex
 #
 # 源文件清单、工具链与 Gowin 规则都在仓库根 Makefile 里，
-# 本文件只描述板级差异（顶层、约束、程序镜像、综合脚本 syn.tcl）。
+# 本文件只描述板级差异（顶层、约束、程序镜像）。
 # 相对路径以「执行 make 的目录」为基准，故须在本目录内执行。
 
 ROOT := ../..

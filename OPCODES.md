@@ -9,44 +9,54 @@
 
 ## 速查：当前已分配的 opcode
 
-| 值 | 指令 | 语义类型 | 编码格式 |
-|----|------|---------|---------|
-| 0x00 | nop | ZERO | — |
-| 0x01 | addi | ALU_I | I-type |
-| 0x02 | shli | ALU_I | I-type |
-| 0x03 | roli | ALU_I | I-type |
-| 0x04 | subi | ALU_I | I-type |
-| 0x05 | lui | ALU_I | I-type |
-| **0x06** | **muliu** | **ALU_I** | **I-type** |
-| **0x07** | **diviu** | **ALU_I** | **I-type** |
-| **0x08** | **remiu** | **ALU_I** | **I-type** |
-| 0x11 | add | ALU_R | R-type |
-| 0x12 | cmp | ALU_R | R-type |
-| 0x13 | and | ALU_R | R-type |
-| 0x14 | or | ALU_R | R-type |
-| 0x15 | shl | ALU_R | R-type |
-| 0x16 | rol | ALU_R | R-type |
-| 0x17 | sub | ALU_R | R-type |
-| 0x18 | xor | ALU_R | R-type |
-| 0x19 | nor | ALU_R | R-type |
-| 0x1A | cmpu | ALU_R | R-type |
-| **0x1B** | **mulu** | **ALU_R** | **R-type** |
-| **0x1C** | **divu** | **ALU_R** | **R-type** |
-| **0x1D** | **remu** | **ALU_R** | **R-type** |
-| 0x1F | not | SPECIAL | R-type |
-| 0x20 | jalr | JUMP | I-type |
-| 0x21 | beq | BRANCH | SW-type |
-| 0x22 | bneq | BRANCH | SW-type |
-| 0x23 | bgt | BRANCH | SW-type |
-| 0x24 | blt | BRANCH | SW-type |
-| 0x25 | bge | BRANCH | SW-type |
-| 0x26 | ble | BRANCH | SW-type |
-| 0x2F | jal | JUMP | I-type |
-| 0x31 | lw | LOAD | I-type |
-| 0x32 | lb | LOAD | I-type |
-| 0x41 | sw | STORE | SW-type |
-| 0x42 | sb | STORE | SW-type |
-| 0x50 | iret | ZERO | — |
-| 0xFE | unknown | NONE | — |
+语义类型列对应 `InsnSemantics` 枚举（源码中的 `INSN_SEM_*`，此处省略前缀）。
 
-**粗体** = 本次新增。
+| 值 | 指令 | 语义类型 | 编码格式 | 操作数 | 备注 |
+|----|------|---------|---------|:------:|------|
+| 0x00 | nop | ZERO | — | 0 | 伪指令，实际编码为 `addi r0,r0,0`（0x00000001） |
+| 0x01 | addi | ALU_I | I-type | 3 | |
+| 0x02 | shli | ALU_I | I-type | 3 | 别名 `shri` |
+| 0x03 | roli | ALU_I | I-type | 3 | |
+| 0x04 | subi | ALU_I | I-type | 3 | |
+| 0x05 | lui | LUI | I-type | 2 | 唯一 2 操作数的 I-type |
+| 0x06 | muliu | ALU_I | I-type | 3 | |
+| 0x07 | diviu | ALU_I | I-type | 3 | |
+| 0x08 | remiu | ALU_I | I-type | 3 | |
+| 0x11 | add | ALU_R | R-type | 3 | |
+| 0x12 | cmp | ALU_R | R-type | 3 | |
+| 0x13 | and | ALU_R | R-type | 3 | |
+| 0x14 | or | ALU_R | R-type | 3 | |
+| 0x15 | shl | ALU_R | R-type | 3 | 别名 `shr` |
+| 0x16 | rol | ALU_R | R-type | 3 | |
+| 0x17 | sub | ALU_R | R-type | 3 | |
+| 0x18 | xor | ALU_R | R-type | 3 | |
+| 0x19 | nor | ALU_R | R-type | 3 | 汇编器已分配，**微码未实现**，执行行为未定义 |
+| 0x1A | cmpu | ALU_R | R-type | 3 | |
+| 0x1B | mulu | ALU_R | R-type | 3 | |
+| 0x1C | divu | ALU_R | R-type | 3 | |
+| 0x1D | remu | ALU_R | R-type | 3 | |
+| 0x1F | not | SPECIAL | R-type | 2 | |
+| 0x20 | jalr | JUMP | I-type | 3 | |
+| 0x21 | beq | BRANCH | SW-type | 3 | |
+| 0x22 | bneq | BRANCH | SW-type | 3 | |
+| 0x23 | bgt | BRANCH | SW-type | 3 | |
+| 0x24 | blt | BRANCH | SW-type | 3 | |
+| 0x25 | bge | BRANCH | SW-type | 3 | |
+| 0x26 | ble | BRANCH | SW-type | 3 | |
+| 0x2F | jal | JUMP | I-type | 3 | |
+| 0x31 | lw | LOAD | I-type | 3 | |
+| 0x32 | lb | LOAD | I-type | 3 | |
+| 0x41 | sw | STORE | SW-type | 3 | |
+| 0x42 | sb | STORE | SW-type | 3 | |
+| 0x50 | iret | ZERO | — | 0 | |
+| 0xFE | unknown | NONE | — | 0 | 非指令，lexer 用于表示"未找到" |
+
+## 说明
+
+- `0x19 nor` 在汇编器中已分配（`instruct_def.h` 中标注为"预留，未实现"），但
+  `tools/mcode_processor/mcode_srcs/` 中没有对应微码，因此**当前无法执行**。
+- `shri` / `shr` 分别是 `shli` / `shl` 的别名，见 `tools/assembler/src/lexer.c` 的
+  `lookup_insn()`，不占用额外 opcode。
+- 表中未列出的 opcode 均为未定义（`g_insn_records` 中为 `{NULL, INSN_SEM_NONE}`）。
+- 本表需与 `instruct_def.c` 的 `g_insn_records` / `g_insn_sem` 保持一致；
+  新增或修改指令时请同步更新本文件。
