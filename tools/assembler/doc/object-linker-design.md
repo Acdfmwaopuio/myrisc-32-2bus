@@ -1,6 +1,6 @@
 # 支持目标代码的汇编器设计
 
-> 状态：设计稿（未实现）
+> 状态：设计中，O1–O2 已实现（见 §10 进度表）
 > 关联：`assembler-workflow.md`（现有流水线）、`agent/IMPLEMENTATION_PLAN.md` Phase 2（TCC 多 section）
 
 ## 0. 目标与范围
@@ -469,13 +469,24 @@ diff out.hex ab.hex        # 期望无差异
 
 每一步单独可验证、单独可提交。
 
-| 步 | 内容 | 改动文件 | 验收 |
-|---|---|---|---|
-| **O1** | 动态化：token 数组、符号表、字节缓冲去上限 | `parser.c` | 判据 (a) 全绿（纯内部重构） |
-| **O2** | 引入真段：每段独立碎片缓冲、段切换真的换缓冲、`.org` 读写段内偏移 | `parser.c` | 判据 (a) 全绿 |
-| **O3** | 引入对象结构 + 内部链接：pass2 改发重定位，旧路径 = `compile → 内存对象 → ldcore_link → hex` | `parser.c`、新增 `object.h`、`ldcore.c` | **判据 (a) 全绿 —— 最关键的一步** |
-| **O4** | 文件化 + 独立 ld：`.mo` 读写、`-c`、`bin/myrisc32-ld`、段序、`-e`、溢出硬错误 | 新增 `object_json.c`、`ldmain.c`、`Makefile` | 判据 (b)、(c) |
-| **O5** | 基址选项、`--map`、`.globl`/可见性、`base` 字段 | 各文件 | `test-instr/*.asm` 全部通过 |
+| 步 | 内容 | 改动文件 | 验收 | 状态 |
+|---|---|---|---|---|
+| **O1** | 动态化：token 数组、符号表、字节缓冲去上限 | `parser.c` | 判据 (a) 全绿（纯内部重构） | ✅ `b2b7488` |
+| **O2** | 引入真段：每段独立碎片缓冲、段切换真的换缓冲、`.org` 读写段内偏移 | `parser.c` | 判据 (a) 全绿 | ✅ `7cbaee8` |
+| **O3** | 引入对象结构 + 内部链接：pass2 改发重定位，旧路径 = `compile → 内存对象 → ldcore_link → hex` | `parser.c`、新增 `object.h`、`ldcore.c` | **判据 (a) 全绿 —— 最关键的一步** | 待做 |
+| **O4** | 文件化 + 独立 ld：`.mo` 读写、`-c`、`bin/myrisc32-ld`、段序、`-e`、溢出硬错误 | 新增 `object_json.c`、`ldmain.c`、`Makefile` | 判据 (b)、(c) | 待做 |
+| **O5** | 基址选项、`--map`、`.globl`/可见性、`base` 字段 | 各文件 | `test-instr/*.asm` 全部通过 | 待做 |
+
+### 实施中发现并顺带修掉的问题
+
+| 问题 | 位置 | 修于 |
+|---|---|---|
+| `emit_byte` 完全不查边界，超过固定 64KB 缓冲就静默越界写堆（实测旧二进制在 131071 字节的程序上段错误） | `parser.c` `emit_byte` | O1 |
+| 符号表 `strncpy` 未封口，源串不短于 63 字符时目标可能无终止符 | `parser.c` `symtab_add` | O1 |
+| token 数硬上限 8192，超出静默截断 token 流 | `parser.c` `parser_file` | O1 |
+| pass1 与 pass2 都登记 `.label`，第二次必然撞名（实测打印"重复定义"但退出码仍为 0；无人使用故未暴露） | `parser.c` pass2 | O2 |
+| `.text`/`.rodata`/`.data` 只是枚举标记，三段共用一条线性 pc；`.data` 内联在代码流里 | `parser.c` | O2 |
+
 
 **O3 是风险集中的一步**：它同时改动"标签值怎么算"和"字节最终怎么落地"。所以 O1、O2 先把上限和段的架子搭好、且各自保持产出不变，O3 才有可能一次对齐。
 
