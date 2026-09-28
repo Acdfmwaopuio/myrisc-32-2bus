@@ -1,0 +1,32 @@
+// Tang Nano 20K 引脚约束 —— UART 控内存 原型
+//
+//   clk     = pin 4    27 MHz 晶振
+//   rst     = pin 88   KEY, 板上有下拉, 按下为高（官方例程验证过的脚）
+//   uart_rx = pin 70   调试器 FT2232H UART 通道 -> FPGA   (已实测连通)
+//   uart_tx = pin 69   FPGA -> 调试器 FT2232H UART 通道   (已实测连通)
+//   led*    = pin 15/16/17  板载 LED, 低电平点亮
+//
+// 与 tops/uart-test/uart_test.cst 完全一致（那份已在板上跑通）。
+// rst 不再写 PULL_MODE: 板上有外部下拉, 官方那份也没写。
+// uart_rx 给 PULL_MODE=UP: 调试器未接时保持空闲高, 避免悬空起假起始位。
+
+IO_LOC  "clk"      4;
+IO_PORT "clk"      PULL_MODE=NONE IO_TYPE=LVCMOS33;
+
+IO_LOC  "rst"      88;
+IO_PORT "rst"      IO_TYPE=LVCMOS33;
+
+IO_LOC  "uart_rx"  70;
+IO_PORT "uart_rx"  PULL_MODE=UP IO_TYPE=LVCMOS33;
+
+IO_LOC  "uart_tx"  69;
+IO_PORT "uart_tx"  PULL_MODE=NONE IO_TYPE=LVCMOS33;
+
+IO_LOC  "led0_n"   15;
+IO_PORT "led0_n"   PULL_MODE=NONE IO_TYPE=LVCMOS33;
+
+IO_LOC  "led1_n"   16;
+IO_PORT "led1_n"   PULL_MODE=NONE IO_TYPE=LVCMOS33;
+
+IO_LOC  "led2_n"   17;
+IO_PORT "led2_n"   PULL_MODE=NONE IO_TYPE=LVCMOS33;

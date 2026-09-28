@@ -17,7 +17,9 @@ ROOT ?= .
 RTL_DIR = $(ROOT)/rtl-design
 
 # 公共 RTL：综合与仿真共用；不含板级顶层，也不含 testbench
-rtl_srcs = \
+# 板卡目录可在 include 之前用 `rtl_srcs := ...` 整份覆盖（如不例化 CPU 的
+# 原型），下面 board_srcs 是递归变量，会跟着用上覆盖后的值。
+rtl_srcs ?= \
   $(addprefix $(RTL_DIR)/,instruction_decoder.v pcptr.v cpu_2bus_ver.v instr_reg.v \
     regf.v mcode_ctrl_v2.v soc.v intr_ctrl.v north_bridge.v \
     alu.v div32.v mul32.v handshake_bus_ram_64K.v virt_sram.v) \
