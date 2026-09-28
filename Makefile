@@ -21,7 +21,7 @@ RTL_DIR = $(ROOT)/rtl-design
 # 原型），下面 board_srcs 是递归变量，会跟着用上覆盖后的值。
 rtl_srcs ?= \
   $(addprefix $(RTL_DIR)/,instruction_decoder.v pcptr.v cpu_2bus_ver.v instr_reg.v \
-    regf.v mcode_ctrl_v2.v soc.v intr_ctrl.v north_bridge.v \
+    regf.v mcode_ctrl_v2.v soc_v2.v intr_ctrl.v north_bridge_v2.v gpio_reg.v \
     alu.v div32.v mul32.v handshake_bus_ram_64K.v virt_sram.v) \
   $(addprefix $(ROOT)/devices/usart/,fifo_32B.v usart-controller.v usart-rx.v usart-tx.v)
 
