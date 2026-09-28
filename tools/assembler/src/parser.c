@@ -7,12 +7,32 @@
 #include <string.h>
 #include <stdbool.h>
 
+// ========== 段 ==========
+// 原来 .text/.rodata/.data 只是个枚举标记：三段共用一条线性 pc，段切换只改
+// 一个变量。现在每段有自己的缓冲、游标、大小和基址 —— 这是让 ld 能按段排布
+// 的前提。枚举顺序即段的布局顺序，省掉一张额外的映射表。
+typedef enum { SEC_TEXT = 0, SEC_RODATA = 1, SEC_DATA = 2, SEC_COUNT = 3 } SecId;
+
+typedef struct {
+    uint8_t *bytes;
+    uint32_t *addrs;
+    size_t count;
+    size_t cap;
+    uint32_t cursor;   // 段内游标；段切换时保存/恢复
+    uint32_t size;     // pass1 量出的段范围（游标到过的最大位置）
+    uint32_t base;     // 基址，pass1 之后统一分配
+} Section;
+
 // ========== 符号表 ==========
 #define MAX_LABEL_LEN 64
 
+// pass1 走完之前不知道段基址，所以符号只能先记 (段, 段内偏移)，
+// 等 assign_bases() 定了基址再由 symtab_resolve() 算出绝对地址。
 typedef struct {
     char name[MAX_LABEL_LEN];
-    uint32_t address;
+    uint8_t section;    // SecId
+    uint32_t offset;    // 段内偏移
+    uint32_t address;   // base[section] + offset
 } Symbol;
 
 // 动态数组。原来是 entries[MAX_SYMBOLS] 定长 1024 —— 多文件链接必然超。
@@ -35,7 +55,8 @@ static void symtab_free(SymbolTable *st) {
     st->cap = 0;
 }
 
-static bool symtab_add(SymbolTable *st, const char *name, uint32_t addr) {
+static bool symtab_add(SymbolTable *st, const char *name, uint8_t section,
+                       uint32_t offset) {
     for (size_t i = 0; i < st->count; i++) {
         if (strcmp(st->entries[i].name, name) == 0) {
             fprintf(stderr, "错误：标签 '%s' 重复定义\n", name);
@@ -58,9 +79,19 @@ static bool symtab_add(SymbolTable *st, const char *name, uint32_t addr) {
     // strncpy 在源串不短于 n 时不补 '\0'，而这里的目标是未初始化的堆内存，
     // 所以必须自己封口，否则 strcmp 会读过界
     st->entries[st->count].name[MAX_LABEL_LEN - 1] = '\0';
-    st->entries[st->count].address = addr;
+    st->entries[st->count].section = section;
+    st->entries[st->count].offset = offset;
+    st->entries[st->count].address = 0;   // 等 symtab_resolve()
     st->count++;
     return true;
+}
+
+// 段基址分配完以后，把 (段, 段内偏移) 兑现成绝对地址
+static void symtab_resolve(SymbolTable *st, const Section *secs) {
+    for (size_t i = 0; i < st->count; i++) {
+        st->entries[i].address = secs[st->entries[i].section].base
+                               + st->entries[i].offset;
+    }
 }
 
 static bool symtab_find(SymbolTable *st, const char *name, uint32_t *addr) {
@@ -79,19 +110,13 @@ typedef struct {
     size_t pos;
     size_t count;
     SymbolTable *symtab;
+    
+    // 当前段的段内游标。它不再是绝对地址：绝对地址 = secs[cur].base + pc
     uint32_t pc;
-    uint32_t org_addr;
+    SecId current_section;
+    Section secs[SEC_COUNT];
     
-    // 字节流输出。动态增长：旧代码是固定 MAX_CODE_BYTES(65536) 且
-    // emit_byte 不查边界，超过 64KB 就静默越界写堆。
-    uint8_t *code_bytes;
-    uint32_t *byte_addrs;
-    size_t byte_count;
-    size_t byte_cap;
     bool oom;               // 分配失败置位，由 pass 结束后统一检查
-    
-    // 段跟踪（预留）
-    enum { SEC_TEXT, SEC_DATA, SEC_RODATA } current_section;
 } Parser;
 
 // ========== Token 流操作 ==========
@@ -191,26 +216,70 @@ static bool parse_operand(Parser *p, Operand *op) {
     }
 }
 
+// ========== 当前写入位置 ==========
+// 绝对地址。pc 现在只是段内游标，所以要加上当前段的基址。
+static uint32_t cur_addr(const Parser *p) {
+    return p->secs[p->current_section].base + p->pc;
+}
+
+// 段切换：先把本段游标存回去，再载入目标段的游标。
+// 基址为 0 的单段程序永远不会走到这里，所以对现有程序是零影响。
+static void switch_section(Parser *p, SecId id) {
+    p->secs[p->current_section].cursor = p->pc;
+    p->current_section = id;
+    p->pc = p->secs[id].cursor;
+}
+
+// 两趟扫描开始时各调一次
+static void sections_reset(Parser *p) {
+    for (int i = 0; i < SEC_COUNT; i++) {
+        p->secs[i].cursor = 0;
+        p->secs[i].size = 0;
+    }
+    p->current_section = SEC_TEXT;
+    p->pc = 0;
+}
+
+// pass1 每处理完一个 token 调一次：段的"大小"是游标到过的最大位置
+static void section_bump_size(Parser *p) {
+    Section *s = &p->secs[p->current_section];
+    if (p->pc > s->size) s->size = p->pc;
+}
+
+// 段基址：按枚举顺序（.text → .rodata → .data）依次排布，各段 4 字节对齐。
+// 这就是 O3 里 ld 要做的同一件事，先在汇编器内部做一遍 —— 单段、.text 基址
+// 为 0 时与旧行为完全一致。
+static void assign_bases(Parser *p) {
+    uint32_t addr = 0;
+    for (int i = 0; i < SEC_COUNT; i++) {
+        addr = (addr + 3u) & ~3u;
+        p->secs[i].base = addr;
+        addr += p->secs[i].size;
+    }
+}
+
 // ========== 字节发射辅助函数 ==========
-// 按需倍增。分配失败时不逐个调用点判 bool —— 那样 14 处 emit_byte 会把编码
-// 逻辑淹没在错误处理里 —— 而是置 oom 停写，pass 结束后统一检查一次。理由：
-// OOM 一旦发生，整个 pass 的结果已经作废，中途多写几个字节毫无意义。
+// 写进"当前段"的缓冲，按需倍增。分配失败时不逐个调用点判 bool —— 那样 14 处
+// emit_byte 会把编码逻辑淹没在错误处理里 —— 而是置 oom 停写，pass 结束后统一
+// 检查一次。理由：OOM 一旦发生，整个 pass 的结果已经作废，中途多写几个字节
+// 毫无意义。
 static void emit_byte(Parser *p, uint8_t val) {
-    if (p->byte_count == p->byte_cap) {
-        size_t ncap = p->byte_cap ? p->byte_cap * 2 : 4096;
+    Section *s = &p->secs[p->current_section];
+    if (s->count == s->cap) {
+        size_t ncap = s->cap ? s->cap * 2 : 4096;
         // 注意：realloc 成功后旧指针即失效，所以必须立刻回写，不能等第二次
         // realloc 也成功了再一起赋值
-        uint8_t *nb = realloc(p->code_bytes, ncap);
+        uint8_t *nb = realloc(s->bytes, ncap);
         if (!nb) { p->oom = true; return; }
-        p->code_bytes = nb;
-        uint32_t *na = realloc(p->byte_addrs, ncap * sizeof(uint32_t));
+        s->bytes = nb;
+        uint32_t *na = realloc(s->addrs, ncap * sizeof(uint32_t));
         if (!na) { p->oom = true; return; }
-        p->byte_addrs = na;
-        p->byte_cap = ncap;
+        s->addrs = na;
+        s->cap = ncap;
     }
-    p->code_bytes[p->byte_count] = val;
-    p->byte_addrs[p->byte_count] = p->pc;
-    p->byte_count++;
+    s->bytes[s->count] = val;
+    s->addrs[s->count] = cur_addr(p);
+    s->count++;
     p->pc++;
 }
 
@@ -331,7 +400,7 @@ static bool handle_sem_alu_i(Parser *p, uint8_t opcode, uint32_t *instr, size_t 
                 fprintf(stderr, "错误：未定义标签 '%s' (行 %zu)\n", lbl, line);
                 return false;
             }
-            imm = (int16_t)(label_addr - p->pc);
+            imm = (int16_t)(label_addr - cur_addr(p));
             advance(p);
             break;
         }
@@ -393,7 +462,7 @@ static bool parse_offset(Parser *p, int16_t *imm, bool lo12_labels, size_t line)
                 fprintf(stderr, "错误：未定义标签 '%s' (行 %zu)\n", lbl, line);
                 return false;
             }
-            *imm = (int16_t)(label_addr - p->pc);
+            *imm = (int16_t)(label_addr - cur_addr(p));
             advance(p);
             return true;
         }
@@ -572,7 +641,7 @@ static bool handle_sem_branch(Parser *p, uint8_t opcode, uint32_t *instr, size_t
                 fprintf(stderr, "错误：未定义标签 '%s' (行 %zu)\n", operand.label, line);
                 return false;
             }
-            imm = (int16_t)(label_addr - p->pc);
+            imm = (int16_t)(label_addr - cur_addr(p));
             break;
         }
         case OP_IMM:
@@ -719,7 +788,7 @@ static bool parse_instruction(Parser *p, uint32_t *instr) {
 // ========== 第一趟扫描：收集符号 ==========
 static bool pass1_collect_symbols(Parser *p) {
     p->pos = 0;
-    p->pc = p->org_addr;
+    sections_reset(p);
     
     while (true) {
         Token *tok = current_token(p);
@@ -733,8 +802,10 @@ static bool pass1_collect_symbols(Parser *p) {
                     fprintf(stderr, "错误：.org 后需要立即数 (行 %zu)\n", tok ? tok->line : 0);
                     return false;
                 }
-                p->org_addr = (uint32_t)tok->value.imm_val;
-                p->pc = p->org_addr;
+                // .org 现在只设"本段游标"。对 .text（基址 0）而言与原来的绝对
+                // 地址等价；多文件时各 .o 里的 .org 0 才是"从本段开头"，
+                // 否则多个文件的 .text 必然在地址 0 处重叠
+                p->pc = (uint32_t)tok->value.imm_val;
                 advance(p);
                 break;
             
@@ -742,7 +813,7 @@ static bool pass1_collect_symbols(Parser *p) {
                 Token *next = peek_token(p, 1);
                 if (next && next->type == TOK_COLON) {
                     // 标签定义
-                    symtab_add(p->symtab, tok->lexeme, p->pc);
+                    symtab_add(p->symtab, tok->lexeme, p->current_section, p->pc);
                     advance(p);
                     advance(p);
                 } else if (tok->lexeme[0] == '.') {
@@ -762,7 +833,7 @@ static bool pass1_collect_symbols(Parser *p) {
                 if (next && next->type == TOK_COLON) {
                     // 指令名用作标签 (e.g. "add:")
                     const char *lbl = opcode_to_mnemonic_str(tok->value.opcode);
-                    symtab_add(p->symtab, lbl, p->pc);
+                    symtab_add(p->symtab, lbl, p->current_section, p->pc);
                     advance(p);
                     advance(p);
                 } else {
@@ -835,9 +906,17 @@ static bool pass1_collect_symbols(Parser *p) {
                 }
                 break;
             }
+            // pass1 必须跟着切段，否则各段的 size 量不准（旧代码这里只 advance）
             case TOK_DATA:
+                switch_section(p, SEC_DATA);
+                advance(p);
+                break;
             case TOK_RODATA:
+                switch_section(p, SEC_RODATA);
+                advance(p);
+                break;
             case TOK_TEXT:
+                switch_section(p, SEC_TEXT);
                 advance(p);
                 break;
             
@@ -848,7 +927,7 @@ static bool pass1_collect_symbols(Parser *p) {
                     fprintf(stderr, "错误：.label 后需要名称 (行 %zu)\n", tok ? tok->line : 0);
                     return false;
                 }
-                symtab_add(p->symtab, tok->lexeme, p->pc);
+                symtab_add(p->symtab, tok->lexeme, p->current_section, p->pc);
                 advance(p);
                 break;
             }
@@ -857,6 +936,9 @@ static bool pass1_collect_symbols(Parser *p) {
                 advance(p);
                 break;
         }
+        
+        // 段的"大小"= 游标到过的最大位置（.org 会直接跳游标，所以要在这里取）
+        section_bump_size(p);
     }
     
     return true;
@@ -865,9 +947,7 @@ static bool pass1_collect_symbols(Parser *p) {
 // ========== 第二趟扫描：生成代码 ==========
 static bool pass2_generate_code(Parser *p) {
     p->pos = 0;
-    p->pc = p->org_addr;
-    p->byte_count = 0;
-    p->current_section = SEC_TEXT;
+    sections_reset(p);
     
     while (true) {
         Token *tok = current_token(p);
@@ -881,8 +961,10 @@ static bool pass2_generate_code(Parser *p) {
                     fprintf(stderr, "错误：.org 后需要立即数 (行 %zu)\n", tok ? tok->line : 0);
                     return false;
                 }
-                p->org_addr = (uint32_t)tok->value.imm_val;
-                p->pc = p->org_addr;
+                // .org 现在只设"本段游标"。对 .text（基址 0）而言与原来的绝对
+                // 地址等价；多文件时各 .o 里的 .org 0 才是"从本段开头"，
+                // 否则多个文件的 .text 必然在地址 0 处重叠
+                p->pc = (uint32_t)tok->value.imm_val;
                 advance(p);
                 break;
             
@@ -893,7 +975,8 @@ static bool pass2_generate_code(Parser *p) {
                     fprintf(stderr, "错误：.label 后需要名称 (行 %zu)\n", tok ? tok->line : 0);
                     return false;
                 }
-                symtab_add(p->symtab, tok->lexeme, p->pc);
+                // 符号在 pass1 已经收集过了，这里不能再 add —— 原来两趟都调
+                // symtab_add，于是任何 .label 都必然撞名报"重复定义"
                 advance(p);
                 break;
             
@@ -991,13 +1074,18 @@ static bool pass2_generate_code(Parser *p) {
                 break;
             }
             
+            // 切段：存回本段游标、载入目标段游标。旧代码这里只改了一个枚举值，
+            // 所以 .text/.rodata/.data 实际共用一条线性 pc
             case TOK_DATA:
+                switch_section(p, SEC_DATA);
+                advance(p);
+                break;
             case TOK_RODATA:
+                switch_section(p, SEC_RODATA);
+                advance(p);
+                break;
             case TOK_TEXT:
-                // 段标记（记录段类型，预留）
-                if (tok->type == TOK_DATA) p->current_section = SEC_DATA;
-                else if (tok->type == TOK_RODATA) p->current_section = SEC_RODATA;
-                else p->current_section = SEC_TEXT;
+                switch_section(p, SEC_TEXT);
                 advance(p);
                 break;
             
@@ -1031,6 +1119,60 @@ static int output_hex(const char *path, uint8_t *bytes, uint32_t *addrs, size_t 
     
     fclose(out);
     return 0;
+}
+
+// ========== 镜像拼装 ==========
+// 把各段按布局顺序（枚举顺序 = .text → .rodata → .data）拼成扁平镜像。
+// 单段程序就是原样拷贝，所以这一步对现有程序无影响；多段时它给出了"段被
+// 排到哪里"的唯一答案，O3 的 ld 做的是同一件事。
+typedef struct {
+    uint8_t *bytes;
+    uint32_t *addrs;
+    size_t count;
+} Image;
+
+static void image_free(Image *img) {
+    free(img->bytes);
+    free(img->addrs);
+    img->bytes = NULL;
+    img->addrs = NULL;
+    img->count = 0;
+}
+
+static bool build_image(Parser *p, Image *img) {
+    size_t total = 0;
+    for (int i = 0; i < SEC_COUNT; i++) total += p->secs[i].count;
+    
+    img->bytes = malloc(total ? total : 1);
+    img->addrs = malloc((total ? total : 1) * sizeof(uint32_t));
+    if (!img->bytes || !img->addrs) {
+        fprintf(stderr, "错误：内存分配失败\n");
+        image_free(img);
+        return false;
+    }
+    
+    size_t n = 0;
+    for (int i = 0; i < SEC_COUNT; i++) {
+        Section *s = &p->secs[i];
+        if (s->count) {
+            memcpy(img->bytes + n, s->bytes, s->count);
+            memcpy(img->addrs + n, s->addrs, s->count * sizeof(uint32_t));
+            n += s->count;
+        }
+    }
+    img->count = n;
+    return true;
+}
+
+static void sections_free(Parser *p) {
+    for (int i = 0; i < SEC_COUNT; i++) {
+        free(p->secs[i].bytes);
+        free(p->secs[i].addrs);
+        p->secs[i].bytes = NULL;
+        p->secs[i].addrs = NULL;
+        p->secs[i].count = 0;
+        p->secs[i].cap = 0;
+    }
 }
 
 // ========== 主入口 ==========
@@ -1112,40 +1254,41 @@ int parser_file(const char *input_path, const char *output_path, OutputFormat fo
     Parser parser = {0};
     parser.tokens = tokens;
     parser.count = token_count;
-    parser.org_addr = 0;
-    parser.pc = 0;
     
     SymbolTable symtab;
     symtab_init(&symtab);
     parser.symtab = &symtab;
     
-    // 字节流缓冲区交给 emit_byte 按需分配，这里只清零状态
-    parser.code_bytes = NULL;
-    parser.byte_addrs = NULL;
-    parser.byte_count = 0;
-    parser.byte_cap = 0;
+    // 各段缓冲由 emit_byte 按需分配，这里只需清 oom
     parser.oom = false;
-    parser.current_section = SEC_TEXT;
-    
-    uint32_t initial_org = parser.org_addr;
     
     if (!pass1_collect_symbols(&parser)) {
         fprintf(stderr, "第一趟扫描失败\n");
-        free(parser.code_bytes);
-        free(parser.byte_addrs);
+        sections_free(&parser);
         symtab_free(&symtab);
         free(tokens);
         free(src);
         return -1;
     }
     
-    parser.org_addr = initial_org;
+    // 段基址只能在 pass1 量完各段大小之后才分配；基址定了，符号才能从
+    // (段, 段内偏移) 兑现成绝对地址
+    assign_bases(&parser);
+    symtab_resolve(&symtab, parser.secs);
     
     if (!pass2_generate_code(&parser) || parser.oom) {
         fprintf(stderr, parser.oom ? "错误：生成代码时内存分配失败\n"
                                    : "第二趟扫描失败\n");
-        free(parser.code_bytes);
-        free(parser.byte_addrs);
+        sections_free(&parser);
+        symtab_free(&symtab);
+        free(tokens);
+        free(src);
+        return -1;
+    }
+    
+    Image img = {0};
+    if (!build_image(&parser, &img)) {
+        sections_free(&parser);
         symtab_free(&symtab);
         free(tokens);
         free(src);
@@ -1154,25 +1297,24 @@ int parser_file(const char *input_path, const char *output_path, OutputFormat fo
     
     int result;
     if (format == FORMAT_HEX) {
-        result = output_hex(output_path, parser.code_bytes, parser.byte_addrs,
-                            parser.byte_count);
+        result = output_hex(output_path, img.bytes, img.addrs, img.count);
     } else {
         FILE *out = fopen(output_path, "wb");
         if (!out) {
             fprintf(stderr, "错误：无法打开输出文件 '%s'\n", output_path);
-            free(parser.code_bytes);
-            free(parser.byte_addrs);
+            image_free(&img);
+            sections_free(&parser);
             symtab_free(&symtab);
             free(tokens);
             free(src);
             return -1;
         }
-        fwrite(parser.code_bytes, 1, parser.byte_count, out);
+        fwrite(img.bytes, 1, img.count, out);
         fclose(out);
         result = 0;
     }
     
-    printf("汇编成功：生成 %zu 字节\n", parser.byte_count);
+    printf("汇编成功：生成 %zu 字节\n", img.count);
     
     printf("\n符号表:\n");
     for (size_t i = 0; i < symtab.count; i++) {
@@ -1186,8 +1328,8 @@ int parser_file(const char *input_path, const char *output_path, OutputFormat fo
         }
     }
     free(tokens);
-    free(parser.code_bytes);
-    free(parser.byte_addrs);
+    image_free(&img);
+    sections_free(&parser);
     symtab_free(&symtab);
     free(src);
     return result;
