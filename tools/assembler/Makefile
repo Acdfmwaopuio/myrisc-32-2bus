@@ -29,7 +29,7 @@ INSTRUCT_TEST = $(BIN_DIR)/instruct_test
 all: $(AS)
 
 # 链接汇编器
-$(AS): $(BUILD_DIR)/main.o $(BUILD_DIR)/parser.o $(BUILD_DIR)/lexer.o $(BUILD_DIR)/instruct_def.o $(BUILD_DIR)/preprocessor.o $(BUILD_DIR)/disassembler.o
+$(AS): $(BUILD_DIR)/main.o $(BUILD_DIR)/parser.o $(BUILD_DIR)/lexer.o $(BUILD_DIR)/instruct_def.o $(BUILD_DIR)/preprocessor.o $(BUILD_DIR)/disassembler.o $(BUILD_DIR)/object.o $(BUILD_DIR)/ldcore.o
 	@mkdir -p $(BIN_DIR)
 	$(CC) $(CFLAGS) -o $@ $^
 
