@@ -82,13 +82,15 @@ Image（字节 + 地址对）
 新文件：
 
 ```
-src/object.h          对象数据结构（ObjFile/ObjSection/ObjSymbol/ObjReloc）
-src/object_json.c     .mo 读写（schema 专用解析器 + 严格 JSON 写出）
-src/ldcore.c          链接核心：段排布、符号解析、重定位回填
-src/ldmain.c          bin/myrisc32-ld 的 CLI
+src/object.h          段/符号/重定位/镜像的数据结构，汇编器与链接器的唯一接口 ✅ O3
+src/object.c          符号表与内存回收                                      ✅ O3
+src/ldcore.c          链接核心：段排布、符号解析、重定位回填、拼镜像        ✅ O3
+src/object_json.c     .mo 读写（schema 专用解析器 + 严格 JSON 写出）        O4
+src/ldmain.c          bin/myrisc32-ld 的 CLI                                O4
 ```
 
 `parser.c` 的 `parser_file()` 拆成两半：`compile_file()`（出 `ObjFile`）+ 一个薄壳（`-c` 写文件，否则直接进 `ldcore_link`）。
+O3 已完成后半：`parser_file()` 现在是 `pass1 → pass2 → ldcore_link → output`。
 
 ---
 
@@ -473,7 +475,7 @@ diff out.hex ab.hex        # 期望无差异
 |---|---|---|---|---|
 | **O1** | 动态化：token 数组、符号表、字节缓冲去上限 | `parser.c` | 判据 (a) 全绿（纯内部重构） | ✅ `b2b7488` |
 | **O2** | 引入真段：每段独立碎片缓冲、段切换真的换缓冲、`.org` 读写段内偏移 | `parser.c` | 判据 (a) 全绿 | ✅ `7cbaee8` |
-| **O3** | 引入对象结构 + 内部链接：pass2 改发重定位，旧路径 = `compile → 内存对象 → ldcore_link → hex` | `parser.c`、新增 `object.h`、`ldcore.c` | **判据 (a) 全绿 —— 最关键的一步** | 待做 |
+| **O3** | 引入对象结构 + 内部链接：pass2 改发重定位，旧路径 = `compile → 内存对象 → ldcore_link → hex` | `parser.c`、新增 `object.h`/`object.c`、`ldcore.c` | **判据 (a) 全绿 —— 最关键的一步** | ✅ `479f335` |
 | **O4** | 文件化 + 独立 ld：`.mo` 读写、`-c`、`bin/myrisc32-ld`、段序、`-e`、溢出硬错误 | 新增 `object_json.c`、`ldmain.c`、`Makefile` | 判据 (b)、(c) | 待做 |
 | **O5** | 基址选项、`--map`、`.globl`/可见性、`base` 字段 | 各文件 | `test-instr/*.asm` 全部通过 | 待做 |
 
@@ -486,6 +488,17 @@ diff out.hex ab.hex        # 期望无差异
 | token 数硬上限 8192，超出静默截断 token 流 | `parser.c` `parser_file` | O1 |
 | pass1 与 pass2 都登记 `.label`，第二次必然撞名（实测打印"重复定义"但退出码仍为 0；无人使用故未暴露） | `parser.c` pass2 | O2 |
 | `.text`/`.rodata`/`.data` 只是枚举标记，三段共用一条线性 pc；`.data` 内联在代码流里 | `parser.c` | O2 |
+| `PCREL16` 超范围时 `(int16_t)` 静默截断，算出错地址然后跑飞（实测 `beq` 跳回自身而不是 0x10000） | `parser.c` → `ldcore.c` | O3 |
+
+### 实现中定下的、必须在 O4 记住的一条
+
+`Reloc` 在**内存里**存的是**字节下标**（`s->bytes[]` 的下标），不是段内偏移。
+两者因为 `.org` 造成的地址空洞而不相等 —— `tools/assembler/test/test_verilog.asm`
+里 `.org 0x1000` 之后第 4 条指令的段内偏移是 `0x100C`，字节下标却只有 12。
+回填要的是下标，段内偏移由 `addrs[bidx]` 得到。
+
+**O4 写 `.mo` 时要把下标换算成段内偏移**（格式里 `relocs` 的第二个元素是偏移，
+见 §3.2）；读回来时反向换算。搞反了会读到别的指令，或者误报"超出段范围"。
 
 
 **O3 是风险集中的一步**：它同时改动"标签值怎么算"和"字节最终怎么落地"。所以 O1、O2 先把上限和段的架子搭好、且各自保持产出不变，O3 才有可能一次对齐。
