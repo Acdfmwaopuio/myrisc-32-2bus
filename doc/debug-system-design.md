@@ -2,7 +2,11 @@
 
 > 目标：一块固定的 bitstream 上，通过一条双向通信总线**在线下载微码与数据、导出 RAM 与寄存器状态、并按微码步/指令步受控执行**，不再为每次微码或程序改动重新综合。
 >
-> 状态：设计思路（未实现）。文中所有"改动点"均以现有 RTL 为准。
+> 状态：**部分实现**。`rtl-design/dbg_top.v`（调试模块 DM）与 `rtl-design/soc_v2.v`
+> 里的 `` `ifdef DBG `` 块已经落地，并在 iverilog 里端到端自查通过
+> （`make dbg-sim`，39 项检查）：**停机 → 流式下载程序到 RAM → 复位从头跑起来**
+> 这条最小闭环是通的，还没上板。
+> 断点、单步、寄存器读写、微码热更新仍是设计。文中未标"已实现"的部分以现有 RTL 为准。
 >
 > 延伸阅读：`doc/debug-system-mcu-bridge.md` —— 用 MCU（MicroPython）作调试中介、
 > 以 SPI/并行链路替代 UART 的方案分析，以及 FPGA/MCU 的职责再划分。
@@ -15,16 +19,16 @@
 
 | 含义 | 是否能做到 | 说明 |
 |------|-----------|------|
-| 改**微码**不重综合 | ✅ 可以 | 前提是把 `mcode` / `opcode_entries_map` 从只读初值存储改成**可写 BRAM**，由调试器写入 |
-| 改**程序镜像**（RAM 内容）不重综合 | ✅ 可以 | 前提是调试器能作为**总线主机**写内存（现在程序靠 `virt_sram.v` 的 `$readmemh` 在综合时烧进去） |
+| 改**微码**不重综合 | ✅ 可以 | 前提是把 `mcode` / `opcode_entries_map` 从只读初值存储改成**可写 BRAM**，由调试器写入（**尚未实现**，见 §3.3 / P4） |
+| 改**程序镜像**（RAM 内容）不重综合 | ✅ 可以 | 前提是调试器能作为**总线主机**写内存（现在程序靠 `virt_sram.v` 的 `$readmemh` 在综合时烧进去）。**已实现、仿真里已闭环**，见 §3.2 / §6 P2 |
 | 改**RTL**不重综合 | ❌ 不可能 | 调试基础设施本身要一次性加进去；但加完之后，日常迭代只动微码和内存 |
 
 所以真正的工作模式是：
 
 ```
 一次性：加调试模块 + 可写微码 RAM ──► 综合一次
-之后：  mcode_srcs → mcode_packer → 主机下载 ──► 直接跑（秒级）
-        汇编 → hex → 主机下载到 RAM ──► 直接跑（秒级）
+之后：  mcode_srcs → mcode_packer → 主机下载 ──► 直接跑（秒级）   ← 微码热更新，尚未实现
+        汇编 → hex → 主机下载到 RAM ──► 直接跑（秒级）           ← 已实现（仿真已验，待上板）
 ```
 
 这会把现在"改一个微码字 → 重跑 yosys/nextpnr → 烧板"的分钟级循环压到秒级，是这套系统最大的收益。
@@ -35,20 +39,21 @@
 
 ```
                          PC 主机 (mrdb)
-                              │  USB / UART,  帧协议 + CRC
+                              │  USB / UART,  帧协议 + 校验和 + 重传
                               ▼
 ┌───────────────────────────────────────────────────────────────┐
-│ FPGA (pico_top / soc)                                          │
+│ FPGA (tops/dbg/pico_dbg_top / soc_v2)                          │
 │                                                                │
-│  dbg_uart ──► dbg_module (DM)                                  │
-│                ├─ 命令状态机 / 帧解析                           │
-│                ├─ 断点比较器 (PC / 总线地址)                     │
-│                ├─ 单步控制器 (stall_req)                        │
-│                ├─ 总线主机 (读/写 RAM，批量流式)  ──┐            │
-│                ├─ 微码写口 (mcode/oem)            │            │
-│                └─ CPU 状态口 (stall / PC / regA / 状态回读)      │
+│  dbg_rx ──► dbg_top (DM)                                        │
+│                ├─ 命令状态机 / 帧解析            ← 已实现        │
+│                ├─ 总线主机 (读/写 RAM，流式下载)  ← 已实现        │
+│                ├─ 停机控制 (debug_stop → CPU 时钟门控) ← 已实现  │
+│                ├─ 断点比较器 (PC / 总线地址)      ← 待做         │
+│                ├─ 单步控制器                      ← 待做         │
+│                ├─ 微码写口 (mcode/oem)            ← 待做         │
+│                └─ CPU 状态口 (PC / regA / 状态回读) ← 待做        │
 │                                                   │            │
-│   cpu (可被 stall)  ──req──►  [总线 mux] ──► north_bridge ──► hsb_ram / usart / intr_ctrl
+│   cpu ◄── clk|debug_stop ──req──► [总线 mux] ──► north_bridge ──► hsb_ram / usart / intr_ctrl
 │                                        ▲                       │
 │                                        └── DM 作为第二主机 ─────┘
 └───────────────────────────────────────────────────────────────┘
@@ -56,10 +61,15 @@
 
 四个关键接口，全部是**加性改动**，不动现有微码语义：
 
-1. **停机口**：`dbg_stall` 进 CPU，冻结微程序与所有写使能（见 §3.1）
+1. **停机口**：DM 拉高 `debug_stop`，`soc_v2` 里把 `cpu` 的时钟换成 `clk | debug_stop`
+   （**掐时钟，不是拉复位、也不是逻辑冻结**，见 §3.1）
 2. **总线口**：DM 作为第二主机接入 `north_bridge`，CPU 停时独占总线（见 §3.2）
 3. **微码口**：`mcode` / `oem` 增加写端口（见 §3.3）
 4. **状态口**：`regf` 已有 `regA/regV` 调试读口可直接复用；再加 PC/mpc/opcode 回读（见 §3.4）
+
+> 命名：最早的稿子里 DM 叫 `dbg_module`、UART 叫 `dbg_uart`、停机信号叫 `dbg_stall`；
+> 实际落地的是**一个文件** `rtl-design/dbg_top.v`（UART 复用 `devices/std-uart` 的两个引脚级实现，
+> 没有另写 `dbg_uart`），停机信号叫 `debug_stop`。本文档下面混用这几个名字，指的是同一个东西。
 
 ---
 
@@ -68,10 +78,42 @@
 ### 2.1 物理层
 
 - **独立调试 UART**，不要复用 SoC 里的 `usart1`。理由：调试通道必须在 CPU 停机、甚至 CPU 被跑飞时依然可用，不能依赖 CPU 去读写串口寄存器。
-- 板级前提：`tops/pico_top.v` 现在只引出 `gpio`、`mclk`，`tops/pico.cst` 也只有 clk/rst/gpio。**需要从 Tang Nano 20K 原理图确认 BL616 桥的 UART 对应哪两个 FPGA 引脚，加进 cst**，否则无法建立这条链路。
-- 波特率取 1–3 Mbaud（`usart-tx/rx` 的分频器足够）。64KB dump 在 3Mbaud 下理论约 0.17s，加帧开销约 0.3s，可接受。
+- 板级前提（**已解决**）：`tops/uart-mem/uart_mem.cst` 已经实测打通 —— 板载调试器的 UART 通道对应
+  **`dbg_rx` = pin 70 / `dbg_tx` = pin 69**，和 `tops/uart-test` 用的是同一对脚。剩下的是新开一个
+  `tops/dbg/` 顶层把 soc 和这对脚接起来（`pico.cst` 现在只有 clk/rst/gpio/mclk）。
+  顺带记一条踩过的：`tops/blinky/pico.cst` 里的 `rst = pin 87` 是错的（`tops/uart-test/uart_test.cst`
+  注释里写了"外壳被反复复位"），官方验证过的是 **88**，新顶层要用 88。
+- 波特率要按**真实的 `cpu_clk`** 算。`tops/uart-mem` 没有 CPU、时钟是 27MHz 直连，所以
+  `RELOAD=233`（115200）；接进 SoC 后 `pico_top` 默认二分频 → 13.5MHz，同一个 RELOAD 会掉到 57600。
+  13.5MHz 下的整数分频：115200 → `RELOAD=116`（+0.16%），**500 kbaud → `RELOAD=26`（零误差）**；
+  而 **1 Mbaud 除不尽**（13.5 拍/位，取 12 或 13 都是 ±3.7%，很勉强），要 1 Mbaud 就得 `-D CLK_27M` 直连。
+  调试链路的位周期在 RTL 里是 `dbg_reload` 参数（见 `soc_v2.v`），仿真传一个小值跑得快。
+- 吞吐的现实感：64KB 全量 dump 在 115200 下约 5.7s，500 kbaud 下约 1.3s。**瓶颈从来不是波特率**，
+  而是"每字一问一答"的主机往返（Python + USB 1~3ms/笔）；所以第一批要做的不是提频，是流式块传输（§2.2）。
 
 ### 2.2 帧格式
+
+#### 已实现（沿用 `tops/uart-mem` 那一套，已在板上验证过）
+
+```
+请求 10 字节: op(1) │ addr(4,LE) │ data(4,LE) │ sum(1)
+响应  6 字节: status(1) │ data(4,LE) │ sum(1)
+sum = 帧内除 sum 自身以外所有字节之和 & 0xFF
+```
+
+- 帧首收到不属于已知 op 集合的字节就丢掉、留在帧首（重同步），于是线上杂字节会被一个个吃掉。
+- **块长度复用 `data` 字段**：`BURST_W` 的 `addr` 是基址、`data` 是长度，所以加流式传输一个字都没改帧格式。
+- 流式下载的完整性靠三条互补的机制，不是靠帧级 CRC：
+  1. 帧内 `sum` 抓单帧的传输错误；
+  2. `BURST_W` 的响应回 `{收到的字节数, 16 位累加和}`，主机跟本地镜像比对 ——
+     丢字节会让字节数不足，错字节会让累加和不等；
+  3. **整条重发**：`BURST_W` 失败就从基址重发整条，绝不从中间续传（自增地址本身不是幂等的）。
+- **为什么暂时不需要 SEQ + CRC16 + ARQ**：当前所有命令都是可整体重发的幂等操作
+  （读、写同址同值、整条块写），被噪声毁掉的一帧只会让主机重发、不产生副作用，序号无事可做。
+  一旦加入**非幂等**命令（自增地址的续传、读清标志、FIFO 出队），就必须上 `SEQ` 才能区分
+  "重传的响应"和"上一笔迟到的响应" —— `tops/uart-mem/test_mem.py` 顶部有一段专门讲这件事的注释。
+
+#### 更远的目标（长链路 + 大量 dump）
 
 ```
 SOF(7E) │ CMD(1) │ SEQ(1) │ LEN(2,LE) │ PAYLOAD[LEN] │ CRC16(2,LE)
@@ -81,7 +123,30 @@ SOF(7E) │ CMD(1) │ SEQ(1) │ LEN(2,LE) │ PAYLOAD[LEN] │ CRC16(2,LE)
 - 停等 ARQ：`SEQ` + 应答帧，主机超时重传。UART 会丢字节，没有重传的调试链路在长时间 dump 时一定会出错。
 - 批量操作不要"每字一问一答"，用**流式阶段**：一条命令给出首地址和长度，随后连续发数据帧，DM 内部地址自增，最后回一条带校验结果的应答。
 
-### 2.3 命令集（建议）
+### 2.3 命令集
+
+#### 已实现（`rtl-design/dbg_top.v`）
+
+| op | 命令 | 说明 |
+|----|------|------|
+| `0x00` | `PING` | `data = 0x0011_4514`，链路存活 |
+| `0x10` | `LB` | `data = {24'h0, mem[addr]}` |
+| `0x20` | `SB` | 写一个字节，`data = {24'h0, 写入值}` |
+| `0x30` | `HALT` | 掐停 CPU 时钟（状态保留，可原地继续） |
+| `0x31` | `RESUME` | 放开 CPU 时钟，原地继续 |
+| `0x32` | `RESET` | CPU 复位并从 PC=0 重新跑 |
+| `0x40` | `BURST_W` | `addr`=基址、`data`=长度；随后连续 `len` 个字节，DM 内部地址自增；<br>响应 `data = {字节数[15:0], 累加和[15:0]}` |
+
+状态码：`00 OK / 01 SUM_ERR / 02 BAD_OP / 03 TMO / 04 BAD_ADDR / 05 NOT_HALT`。
+
+两条硬规则：
+
+- **所有碰总线的命令都要求 `debug_stop == 1`**，否则回 `NOT_HALT` —— 免得主机脚本写错时跟正在跑的 CPU 抢总线。
+- **地址必须落在 RAM 窗口内**（`BURST_W` 还要 `base + len <= RAM_LIMIT`）。北桥对未译码地址是
+  "静默成功"（`north_bridge_v2.v` 的 default 给 `done=ready=1`），DM 不自己查一遍，
+  "镜像里有个 `0x0001_0000`"就会变成"下载成功但不跑"，极难查。
+
+#### 后续（建议）
 
 | 组 | 命令 | 说明 |
 |----|------|------|
@@ -101,38 +166,67 @@ SOF(7E) │ CMD(1) │ SEQ(1) │ LEN(2,LE) │ PAYLOAD[LEN] │ CRC16(2,LE)
 
 ## 3. 关键技术决策
 
-### 3.1 停机：用"冻结"而不是门控时钟（最重要的一条）
+### 3.1 停机：掐 CPU 的时钟（已实现；不是拉复位，也不是逻辑冻结）
 
-最直觉的做法是给 CPU 门控时钟。但在这个设计里它有一串麻烦：
+三个候选先摆在一起，因为"停机"这个动作决定了后面所有东西：
 
-- CPU 内部**正负沿都在用**：`mcode_ctrl_v2` 用 `negedge`，`pcptr` 用 `posedge ~clk`，`regf` 用 `~clk`。门控时钟要保证两个相位都不出毛刺，容易翻车。
-- 门控 cpu 时钟的同时，`north_bridge` / `hsb_ram` **不能被门控**（否则 DM 访问不到 RAM），于是调试期出现双时钟域，微码 BRAM 的读口在 gated 域、写口在自由域，需要真双口 BSRAM 且要保证 yosys 能推断出来。
+| | 拉复位 | 逻辑冻结（本文档原来的方案） | **掐时钟（现方案）** |
+|---|---|---|---|
+| CPU 状态（PC/寄存器/mpc） | 全清 | 保留 | 保留 |
+| `div32`/`mul32` | 清 | **拦不住**：`start` 是 `operate` 的组合函数，会自己跑完并置 `done` | 跟 CPU 一起停住 |
+| 要改的 RTL | 0 | `mcode_ctrl` + `mctrl_bitmap` + `pcptr` + `regf` 逐个加 `stall` | **一行**：给 `cpu` 换一个门控时钟 |
+| 时钟域 | 单 | 单 | 只有 `cpu` 在门控域，DM/RAM 在自由域 |
+| 停机点 | — | 得挑安全点（微指令边界） | 任意半周期，状态自洽 |
 
-**推荐做法：不门控时钟，改为"冻结"。** CPU 时钟一直跑，`dbg_stall` 一拉高：
+**先否掉拉复位**：复位会把 PC / 通用寄存器 / `mpc` 全清掉，只能"下载完从头跑"。
+而这里真正要的是**运行时**改数据或改程序再**原地继续**，所以必须保留状态。
 
-| 位置 | 冻结内容 |
-|------|---------|
-| `mcode_ctrl_v2` | `mpc` 不前进、`opcode` 不更新、`entry` 不更新、`ctrl_signal` 不重载 |
-| `mctrl_signal_bitmap_v2.vh` | `req_valid`、`rf_we`、`ir_we`、`dtmp_we`、`pc_branch_en` 全部与 `~dbg_stall` 相与 |
-| `pcptr` | `branch_en` 被屏蔽，PC 不动 |
-| `regf` | 写使能 `rf_we` 被屏蔽，寄存器组保持 |
+**为什么不用原来的"逻辑冻结"**：CPU 内部正负沿混用（`mcode_ctrl_v2` 的 `mpc` 在 `negedge`、
+`pcptr` 用 `posedge ~clk`、`regf` 用 `~clk`、`div32`/`mul32` 两个沿都占），
+逻辑冻结要在每个模块里把写使能、`mpc`、`entry`、`ctrl_signal`、`pc_pointing` 逐个门住，
+**漏一个就是"半冻结"**，而且 `div32`/`mul32` 的 `start` 是 `operate` 的组合函数，逻辑上拦不住。
+相比之下，掐时钟是"一个门控对全部时序逻辑同时生效"，而那两处正是逻辑冻结的软肋。
 
-这样：
+**掐时钟为什么不会把状态掐坏**：门控停在"某个上升沿之后"，恢复时第一个沿正好是配对的下降沿，
+正负沿的交替顺序不变 —— 状态既不丢，也不会被重复应用。这不是巧合，是时钟门控的固有性质；
+也正因为如此，"每个模块都加一遍 stall"才能换成"一行门控"。
 
-- ✅ 无门控时钟、无双时钟域、无 BSRAM 双口推断风险；
-- ✅ 停机期间 `req_valid=0`，总线空闲，DM 可以安全地当第二主机；
-- ✅ 停机期间 CPU 状态是静止的，DM 可以**慢慢**（几十个 UART 往返）读寄存器而不用担心不一致——**不需要任何快照硬件**；
-- ✅ 需要让 CPU 走一步时，只是把 `dbg_stall` 放开若干个时钟，逻辑上完全等价于"停-走"。
+已实现的形态（`rtl-design/soc_v2.v`，`dbg_top.v` 产出 `debug_stop`）：
 
-已知限制（写进文档，别踩）：
+```verilog
+// 只喂 cpu：DM / 北桥 / hsb_ram / virt_sram 必须留在自由时钟上，
+// 否则时钟一停 DM 自己也动不了、RAM 也写不进去。
+wire cpu_clk = clk | dbg_stop;
+cpu cu(.clk(cpu_clk), .rst(rst | dbg_cpu_rst), ...);
+```
 
-1. **多周期功能单元不受 stall 冻结**。`divider_32`/`multiplier_32` 的 `start` 是 `operate` 的组合函数，而 `operate` 来自被冻结的 `ctrl_signal`，所以 stall 期间除法器会自己跑完、`done` 置起。结果是：复位运行后那条等待 `alu_done` 的微指令会立即满足。对单步调试无碍（那一步会正常完成），但"精确冻结在除法中途"做不到，除非额外给 `div32/mul32` 加 stall。
-2. **`alu_res` 是每拍无条件更新的流水寄存器**（`always@(posedge clk) alu_res = alu_res_comb;`）。停机期间它照旧翻转。它只喂 `req_addr`，而 `req_valid` 已被屏蔽，所以无副作用。若 DM 要读它做状态导出，需注意它不是冻结值。
-3. `dbg_stall` 必须能**异步于停机点**生效一次，且要在下列安全点才允许被拉高，否则可能停在半笔总线事务上——见 §3.5。
+必须守住三条（每条都对应一个会真出问题的坑）：
+
+1. **门控只加在 `cpu` 上。** 这是本方案唯一的新时钟域边界，且只在停机期间存在：
+   门控打开时 `cpu_clk` 与自由时钟同沿，所以 CPU↔从机 的握手在正常运行下没有 CDC 问题；
+   停机期间 CPU 既不驱动 `valid` 也不采样 `done`，更没有。
+2. **`debug_stop` 必须是自由时钟域里上升沿打出来的寄存器。** DM 按 `clk` 上升沿更新它，
+   于是它变化时 `clk` 已经是 1，`clk | debug_stop` 不产生毛刺、也不会让 CPU 多挨一个"早沿"
+   （否则 CPU 会在相位不对的时刻采到从机正在变化的 `ready/done`）。另外，DM 自己也必须吃**自由**时钟，
+   否则它没法把自己停掉的时钟再放开 —— 这是"用 MCU 供时钟"那条路（`debug-system-mcu-bridge.md` §6.1）
+   的同一个雷。
+3. **释放顺序：先把总线事务跑完（等 `req_ready` 回 1）再撤 `debug_stop`。**
+   DM 只在 `P_EXEC` 里动这个位，那时它不在事务中，所以这条自动成立。
+
+残余风险（写下来，别忘）：CPU 冻结时若正卡在 `req_valid=1` 等 `done`，恢复后那一笔会被**重放**
+（CPU 的地址/写数据都是冻结值）。对内存是幂等的，无副作用；但若恰好停在"写中断控制器"这类
+**非幂等寄存器**的瞬间，那一笔也会被重放一次。要彻底避免就得让 DM 先等 CPU 走到微指令边界
+（也就是下面 §3.5 的 `STEP_MICRO` 语义）；本轮不做。
+
+> 保留一句：如果将来真要"精确停在微指令边界"或者要统计周期数，逻辑冻结那套还是绕不开的。
+> 掐时钟解决的是"停机/继续"这一类需求，它不提供停机点的选择权。
+>
+> 下文（§3.2~§3.6、§4、§7）里写的 `dbg_stall` 一律读作本节的 `debug_stop`，
+> "放开 stall"就是"放开时钟"。
 
 ### 3.2 DM 作为第二总线主机
 
-CPU 只有一个主机口（`cpu.req_*`），`north_bridge` 是从机。让 DM 也能访问内存，最省事的位置是 **`soc.v` 里 `north_bridge` 之前加一层 mux**：
+CPU 只有一个主机口（`cpu.req_*`），`north_bridge` 是从机。让 DM 也能访问内存，最省事的位置是 **`soc_v2.v` 里 `north_bridge` 之前加一层 mux**：
 
 ```verilog
 wire dbg_owns_bus = dbg_stall;              // 只有 CPU 停住时 DM 才独占
@@ -149,7 +243,19 @@ assign dbg_req_ready = nb_req_ready;
 assign dbg_req_rdata = nb_req_rdata;
 ```
 
-因为互斥由 `dbg_stall` 保证，**不需要仲裁器**，也就没有死锁风险。将来若要"不停机偷看内存"，再升级为带优先级的仲裁。
+因为互斥由 `dbg_stall`（= 实现里的 `debug_stop`）保证，**不需要仲裁器**，也就没有死锁风险。
+将来若要"不停机偷看内存"，再升级为带优先级的仲裁。
+
+> **已实现**（`rtl-design/soc_v2.v`，`` `ifdef DBG `` 块）：就是上面这段，`dbg_owns_bus` 取 `debug_stop`。
+> 三处与上图不同，都是实现时才发现该这么写：
+> - 应答侧**不用额外三行 assign**：`nb_req_ready/done/rdata` 是北桥的输出、CPU 和 DM 都直接接上去即可
+>   （CPU 被钳住时它不采样，DM 事务期间 CPU 的 `req_valid` 已经被 mux 切掉了）。
+> - `dbg_owns_bus` **不需要对 `debug_stop` 做延迟**。看起来该延迟一拍、免得在切换那一拍让 CPU 采到
+>   DM 的地址译码结果，实际上不用：`debug_stop` 是 `clk` 上升沿打出来的，它变化时那个上升沿已经
+>   被 CPU 吃掉了（那一刻 mux 还指着 CPU），此后 CPU 再也拿不到沿。释放方向同理 ——
+>   mux 是在 `debug_stop` 落下的瞬间就切回 CPU，而 CPU 恢复后的第一个沿是**下降沿**，更晚。
+> - `dbg_rx`/`dbg_tx` 是 `soc_v2` 新增的两个端口；不定义 `DBG` 时整块裁掉、
+>   `dbg_tx` 恒 1、`dbg_rx` 不用，所以现有 8 个 tb 和 `pico_top` 一行都不改。
 
 DM 侧做一笔总线事务（以写为例）：
 
@@ -215,7 +321,7 @@ initial begin $readmemh("./data/mcode_init.hex", mcode); ... end
 
 - `inst_done` 建议由 `mcode_ctrl_v2` 显式给出。现有微码里**每条指令最后一个微码字都把 `mctl_nrst` 拉低**（例如 `addi` 的第二字 `0x00002154`，bit26=0），于是 `mpc` 被复位到 0。所以 `inst_done` 可以是"`!mctl_nrst && mpc != 0`"的一拍脉冲，精确表示一条指令结束。这比在 tb 里用 `prtf`（`mc.step==0 && opcode!=0`）更干净，也不依赖 `ifdef test`。
 - `STEP_MICRO` 的"锁存 mpc、跑到变化"定义，天然避开了"停在半笔总线事务上"的问题：mpc 发生变化说明上一微指令的等待条件已满足。停机后 `req_valid` 又被 stall 屏蔽，总线干净。
-- `RUN` 到断点：在自由运行状态下比较 `pc_pointing`，命中即拉 `dbg_stall`。为了不错停，可以先用 `pc` 比较器请求停机，再用 §3.1 的屏蔽逻辑瞬间冻结；因为停机只是冻结、不需要等安全点，命中即可停。
+- `RUN` 到断点：在自由运行状态下比较 `pc_pointing`，命中即拉 `debug_stop`（= 掐时钟）。掐时钟不需要等安全点，命中即可停 —— 停了以后状态是冻结的、不是复位的。
 - `RUN_UNTIL addr`：临时断点，用于实现 step over（把返回地址设为临时断点）。
 
 ### 3.6 微码级断点与 semihosting（顺手就能拿到）
@@ -244,20 +350,33 @@ assign dbg_trap = (wait_sig_num == wtype_dbg);
 
 ## 4. RTL 改动清单（加性，逐文件）
 
+**已完成**（这一列的行就是本次落地的全部改动）：
+
+| 文件 | 改动 | 状态 |
+|------|------|------|
+| **新增** `rtl-design/dbg_top.v` | DM 本体：UART 帧链路（复用 `devices/std-uart` 两个标准实现）、命令状态机、握手总线主机 FSM、字节间超时、`HALT/RESUME/RESET`、`BURST_W` | ✅ 已实现（约 540 行，含大段注释） |
+| `rtl-design/soc_v2.v` | `` `ifdef DBG `` 块：例化 `dbg_top`、主机口 mux、`wire cpu_clk = clk \| debug_stop`、`rst \| dbg_cpu_rst`；新增 `dbg_rx`/`dbg_tx` 端口与 `dbg_reload` 参数 | ✅ 已实现 |
+| **新增** `tbs/dbg-tb.v` | 引脚级 UART 主机模型 + 39 项端到端检查（`make dbg-sim`） | ✅ 已实现 |
+| `virt_sram.v` / `handshake_bus_ram_64K.v` | **不用改**（DM 走总线访问） | ✅ 果然没改 |
+| `north_bridge_v2.v` | 也不用改：DM 是挂在**它的主机侧**，从机侧（含片选）不受影响 | ✅ 果然没改 |
+| `Makefile` | 新增 `dbg-sim`；`rtl_srcs` 加 `dbg_top.v` + `devices/std-uart/*` | ✅ 已实现 |
+
+**待做**：
+
 | 文件 | 改动 | 量级 |
 |------|------|------|
-| `cpu_2bus_ver.v` | 加 `dbg_stall` 输入；`regA` 改接 DM；`regf` 写口 mux；加 `dbg_state` 输出（pc/mpc/opcode/iret_addr/isr_running/flags）；`req_valid` 等屏蔽 | 中 |
-| `mctrl_signal_bitmap_v2.vh` | 各写使能与 `req_valid` 相与 `~dbg_stall` | 小 |
-| `mcode_ctrl_v2.v` | 抽 `mcode_ram` 双口存储；加 `stall` 冻结 mpc/opcode/entry/ctrl_signal；加 `wtype_dbg` + `dbg_trap`；加 `inst_done`；`step` 常开 | 中 |
-| `pcptr.v` | 恢复并限定调试用的 `fw_en/fw_val` | 小 |
+| **新增** `tops/dbg/pico_dbg_top.v` + `.cst` | 板级顶层：`clk 4 / rst 88 / dbg_rx 70 / dbg_tx 69 / gpio 15`，`extra_flags := -D DBG` | 小 |
+| `cpu_2bus_ver.v` | `regA` 改接 DM；`regf` 写口 mux；加 `dbg_state` 输出（pc/mpc/opcode/iret_addr/isr_running/flags） | 中 |
+| `mcode_ctrl_v2.v` | 抽 `mcode_ram` 双口存储；加 `wtype_dbg` + `dbg_trap`；加 `inst_done`；`step` 常开 | 中 |
+| `pcptr.v` | 恢复并限定调试用的 `fw_en/fw_val`（`SET_PC`） | 小 |
 | `regf.v` | 已有 `regA/regV` 调试读口，可能只需接线 | 极小 |
-| `soc.v` | 例化 `dbg_top`；加总线 mux；引出调试 UART 引脚；`dbg_rst` 并入 cpu 复位 | 中 |
-| **新增** `debug/dbg_uart.v` | 裸 UART tx/rx + 小 FIFO（比现有 handshake-bus 包一层的 usart 更适合 DM 内部用） | 中 |
-| **新增** `debug/dbg_module.v` | 帧解析、命令状态机、总线主机、断点比较、单步控制、微码写口、状态口 | 大 |
-| `virt_sram.v` / `handshake_bus_ram_64K.v` | **不用改**（DM 走总线访问） | — |
-| `tops/pico_top.v` + `pico.cst` | 引出 UART 引脚；时钟改成自由运行；（可选）加一颗 halt 指示灯 | 小 |
 
-调试基础设施建议整体用 `` `ifdef DBG `` 包住，这样默认综合结果与现在完全一致，出问题可以一键退回。
+注意这一列**没有** `mctrl_signal_bitmap_v2.vh` 和"给 `mcode_ctrl_v2` 加 stall"——
+按 §3.1 选掐时钟之后，那一整类改动都不需要了。
+
+调试基础设施整体用 `` `ifdef DBG `` 包住，默认综合结果与加调试之前一致，出问题可以一键退回。
+`dbg_top` 的 UART 没有另写（原计划是新增 `debug/dbg_uart.v`）：`devices/std-uart` 里那两个引脚级实现
+已经为这个用途写好了，直接复用，也省得再维护一份。
 
 ---
 
@@ -269,51 +388,88 @@ assign dbg_trap = (wait_sig_num == wtype_dbg);
 
 ```
 仿真：always #5 clk = ~clk;          // 自由运行
-      输入源 = VPI FIFO（现成 vpi_fifo.c）
-      被测对象 = soc + dbg_module（真实 RTL）
+      输入源 = 引脚级 UART 主机模型（tbs/dbg-tb.v）
+      被测对象 = soc + dbg_top（真实 RTL，-D DBG）
 硬件：clk = 板载时钟自由运行
-      输入源 = 调试 UART
-      被测对象 = soc + dbg_module（同一份 RTL）
+      输入源 = 调试 UART（pin 70/69）
+      被测对象 = soc + dbg_top（同一份 RTL）
 ```
+
+> **已实现，但取了更省的一条路**：`tbs/dbg-tb.v` 没有走 VPI FIFO，而是照
+> `tops/uart-mem/uart_mem_tb.v` 的办法写了一个**引脚级 UART 主机模型**（`host_send`/`host_recv`
+> 直接按位周期驱动 `dbg_rx`），并且**下载镜像由汇编器现场生成**（Makefile 里
+> `gpio_blink.s → $(SIM_DIR)/dbg_program.hex`，tb 用 `$readmemh` 读）。好处是：
+> 不需要 socket / VPI 任何新基建，而"帧格式 + 字节序 + 时序"被完整覆盖 ——
+> 唯一没被覆盖的就是物理链路本身，而那条链路已经由 `tops/uart-mem` 在板上验过了。
 
 这样：
 
-- `dbg_module` / `dbg_uart` 可以在 iverilog 里完整自测（包括 §3.3 的微码下载、§3.5 的单步），**上板前先把调试器自己调通**；
-- 主机 CLI（`mrdb`）一份代码，`--sim <socket>` 和 `--tty /dev/ttyUSB1` 两个后端，命令集与输出格式完全相同；
-- 现有的 `test_dbgr.sh` / `demo_regression.sh` 可以改造成回归脚本，跑 sim 后端；
+- `dbg_top` 可以在 iverilog 里完整自测（`make dbg-sim`，39 项），**上板前先把调试器自己调通**；
+- 主机 CLI（`mrdb`）一份代码，仿真和板子共用同一套命令语义；
+- 现有的 `test_dbgr.sh` / `demo_regression.sh` 可以改造成回归脚本；
 - `force`/`release` 那套层次引用（`soc.cu.mc.step`）正式退役，改为 DM 端口，仿真与硬件行为一致。
 
 ---
 
 ## 6. 分阶段路线图（每阶段可独立验收）
 
-| 阶段 | 内容 | 验收标准 |
-|------|------|---------|
-| **P0** | 帧协议 + `dbg_uart` + `dbg_module` 骨架；仿真后端 + `mrdb` CLI；`PING/ID/GET_STATUS` | iverilog 里 ping 通，CRC 与重传自测通过 |
-| **P1** | `dbg_stall` 冻结 + 状态导出（PC/mpc/opcode/寄存器读，全部只读）；`STEP_CYCLE` | 上板能 halt、能读回 PC 与 r1–r15，与预期一致 |
-| **P2** | DM 总线主机 + `MEM_READ/WRITE` 流式 | **主机下载程序 hex 到 RAM 并运行 → 不再重综合**（第一个大收益） |
-| **P3** | `STEP_MICRO` / `STEP_INST` / `inst_done` / `SET_PC` / `RUN_UNTIL`；PC 断点 | 能逐微码步、逐指令步；step over 可用 |
-| **P4** | `mcode_ram` 双口可写 + `MC_WRITE/READ` + `oem` 可写 | **改一段微码 → 下载 → 上板生效，不重综合**（第二个大收益）；并用 §3.6 的 `wtype_dbg` 做微码断点 |
-| **P5** | 数据 watchpoint；环形 trace 缓冲（pc/mpc/opcode/总线地址）；`TRACE_DUMP` | 能抓"跑飞前 N 步"的现场 |
-| **P6** | 主机侧 GDB RSP stub（`g/G/m/M/Z0`……） | `gdb` 直接 attach；源码级断点靠汇编器符号表 |
+| 阶段 | 内容 | 验收标准 | 状态 |
+|------|------|---------|------|
+| **P0** | 帧协议 + `dbg_uart` + `dbg_module` 骨架；`PING` | iverilog 里 ping 通 | ✅ 帧/链路/`PING` 通（用 `tops/uart-mem` 那套 10 字节帧，不是 CRC16）；主机 CLI 还没写 |
+| **P1** | 停机 + 状态导出（PC/mpc/opcode/寄存器读，全部只读）；`STEP_CYCLE` | 能 halt；能读回 PC 与 r1–r15 | 🟡 停机（掐时钟）已实现并在 sim 里验过（停机期间 `cpu_clk` 沿计数不涨）；**状态导出未做** —— 这是上板前最该补的一步 |
+| **P2** | DM 总线主机 + 流式 `MEM_WRITE` | **主机下载程序 hex 到 RAM 并运行 → 不再重综合**（第一个大收益） | ✅ sim 里已闭环：下载 `gpio_blink.s` 前 4 条指令 → 逐字节回读一致 → 校验和一致 → `RESET` 后 gpio 变 1；**板上未验** |
+| **P3** | `STEP_MICRO` / `STEP_INST` / `inst_done` / `SET_PC` / `RUN_UNTIL`；PC 断点 | 能逐微码步、逐指令步；step over 可用 | ⬜ |
+| **P4** | `mcode_ram` 双口可写 + `MC_WRITE/READ` + `oem` 可写 | **改一段微码 → 下载 → 上板生效，不重综合**（第二个大收益）；并用 §3.6 的 `wtype_dbg` 做微码断点 | ⬜ |
+| **P5** | 数据 watchpoint；环形 trace 缓冲（pc/mpc/opcode/总线地址）；`TRACE_DUMP` | 能抓"跑飞前 N 步"的现场 | ⬜ |
+| **P6** | 主机侧 GDB RSP stub（`g/G/m/M/Z0`……） | `gdb` 直接 attach；源码级断点靠汇编器符号表 | ⬜ |
 
-P0–P2 是"能用"，P3–P4 是你这次问的核心，P5 解决单步太慢、太扰动现场的问题，P6 是体验。
+P0–P2 是"能用"（P0/P2 已通，P1 只差状态导出），P3–P4 是核心收益，P5 解决单步太慢、太扰动现场的问题，P6 是体验。
+
+**眼下最该做的两件**：① `tops/dbg/` 板级顶层 + 主机侧 Python 工具（读 hex、组帧、重传），把 P2 在板上验掉；
+② P1 的状态导出（只读 PC/mpc/opcode/寄存器）——它决定"出错时能不能看见现场"。
 
 ---
 
 ## 7. 针对本设计的风险与坑
 
-1. **微码 BSRAM 双口推断**（最高风险）。`mcode` 1024×32、`oem` 256×16，必须落 BSRAM 不能落 LUTRAM。综合后**一定看 `nextpnr` 报告**。若推断失败，退路是把 `mcode_ram` 写成单口、只用自由时钟，地址在 `mpc` 与 DM 写地址之间 mux——因为停机时 CPU 不需要读微码，写优先完全安全。
-2. **BRAM 资源**。`hsb_ram` 是 64KB×8 ≈ 512Kbit，在 GW2AR-18 上要吃掉约 29 块 BSRAM（共 46 块），已经是大头。微码 2 块、oem 1 块还行，**trace 缓冲要省着用**（例如 512×64b = 2 块），别一上来就 4KB 深。
-3. **时序**。`tops/pico_top.v` 注释里写明 fmax ≈ 26.5MHz 而输入 27MHz 已属临界。加 DM 和总线 mux 会让时序更紧。缓解：DM 全部输出打拍、总线 mux 保持扁平、必要时把 DM 放在自由时钟的更慢分频域（跨域只走"请求/应答"握手，天然同步）。
-4. **双沿时钟**。`mcode_ctrl_v2` 用 negedge、`pcptr`/`regf` 用 `~clk`。所有调试侧对这些模块的读写都必须按它们的有效沿来对齐，仿真里对 `dbg_stall` 的建立/保持要单独测。选"冻结"而非门控，正是为了不碰这个雷。
-5. **`req_valid` 必须在停机时被强制为 0**，否则冻结的 CPU 会持续占用总线，`hsb_ram` 会停在 `st_done` 等 `req_valid` 撤销，DM 的事务就永远进不去。
-6. **上电微码问题**。若按 §3.3 去掉 `$readmemh`，板子单独上电时微码是空的。必须让 DM 的 `GET_STATUS` 报 `mcode_loaded`，未加载时拒绝 RUN，否则表现为"上电就死"且难查。
-7. **`pico_top` 的引脚前提**。当前只引出 `gpio`/`mclk`，串口引脚没引出来，这是要动手改板级约束的第一件事，建议先做掉再谈其他。
-8. **非侵入式读取**（CPU 运行时读内存）需要总线仲裁，本期不做；等 P5 的 trace 缓冲落地后，很多场景就不需要了。
+1. **字节间超时不能按 clk 拍数给**（本次踩出来的，最值得记的一条）。第一版把帧内超时定成 400 拍，
+   现象是**帧永远收不满**：13.5MHz/115200 下一位周期是 117 拍、一个字节是 1170 拍，
+   400 拍连一个字节都跨不过去 —— 每收完一个字节、下一个还没到，超时就把半截帧清了，`fcnt` 永远回 0。
+   现在阈值改按**位周期数**给（`TMO_FRAME_BITS = 16`），并在参数处注明两端都必须 **> 10**。
+   这个错与时钟频率、波特率都无关，是逻辑上就错的。教训一般化：
+   **凡是"按时间数拍"的参数，只要它跟波特率有关，就必须用位周期当单位**，否则换个 `RELOAD` 就失效。
+2. **微码 BSRAM 双口推断**（P4 的最高风险）。`mcode` 1024×32、`oem` 256×16，必须落 BSRAM 不能落 LUTRAM。综合后**一定看 `nextpnr` 报告**。若推断失败，退路是把 `mcode_ram` 写成单口、只用自由时钟，地址在 `mpc` 与 DM 写地址之间 mux——因为停机时 CPU 不需要读微码，写优先完全安全。
+3. **门控时钟的质量**（选掐时钟之后，这条顶替了原来的"双沿时钟"）。`cpu_clk = clk | debug_stop`
+   不产生毛刺、也不给 CPU 多一个"早沿"，**全靠 `debug_stop` 是 `clk` 上升沿打出来的寄存器**。
+   若它变成组合逻辑或异步（比如直接取 UART 帧译码的输出），门控就会在 `clk` 为低时提前拉起，
+   等于给 CPU 插一个相位不对的上升沿，它会在那一刻采到从机正在变化的 `ready/done`。
+   同理 **DM 必须吃自由时钟**，不能和被门控的 CPU 共用 —— 否则它没法把自己停掉的时钟再放开
+   （这与"让 MCU 提供主时钟"是同一个雷，见 `debug-system-mcu-bridge.md` §6.1）。
+4. **CPU 冻结时在途的那笔事务会被重放**。停机瞬间若 CPU 正卡在 `req_valid=1` 等 `done`，
+   恢复后它会用冻结的地址/写数据把那笔事务重发一次。对内存幂等、无害；
+   但若恰好停在"写中断控制器"这类**非幂等寄存器**的瞬间就会多写一次。
+   要彻底避免得先让 CPU 走到微指令边界（§3.5 的 `STEP_MICRO` 语义），本轮不做。
+5. **未译码地址是"静默成功"**。`north_bridge_v2.v` 的 default 给 `done=ready=1`、`rdata=0`，
+   地址写错不会报错、只会什么都没写 —— "下载成功但不跑"极难查。
+   DM 自己查 `RAM_LIMIT` 是必须的，不是可选的。
+6. **流式块中途超时必须回包**。丢一个字节会让 DM 一直等第 `len` 个字节。
+   帧收了一半超时可以静默丢帧（等主机重传），但流式块不能静默 —— 主机在等响应，不回它就死等。
+7. **BRAM 资源**。`hsb_ram` 是 64KB×8 ≈ 512Kbit，在 GW2AR-18 上要吃掉约 29 块 BSRAM（共 46 块），已经是大头。微码 2 块、oem 1 块还行，**trace 缓冲要省着用**（例如 512×64b = 2 块），别一上来就 4KB 深。
+8. **时序**。`tops/pico_top.v` 注释里写明 fmax ≈ 26.5MHz 而输入 27MHz 已属临界。
+   DM 的输出本来就是寄存器、主机口 mux 只有一级 LUT，代价不大；但**上板前要重新看时序报告**。
+9. **上电微码问题**（P4 相关）。若按 §3.3 去掉 `$readmemh`，板子单独上电时微码是空的。必须让 DM 报 `mcode_loaded`，未加载时拒绝 RUN，否则表现为"上电就死"且难查。
+10. **板级引脚**。调试 UART 是 pin 70/69（已由 `tops/uart-mem` 实测）。但 `pico.cst` 里的
+    `rst = 87` 是错的，要用官方验证过的 **88**；`gpio`(15) 与 LED(15/16/17) 抢脚，新顶层挑一个。
+11. **非侵入式读取**（CPU 运行时读内存）需要总线仲裁，本期不做；等 P5 的 trace 缓冲落地后，很多场景就不需要了。
 
 ---
 
 ## 8. 一句话总结
 
-> 用"**冻结**而不是门控时钟"拿到一个静止、可慢慢读的 CPU；用"**soc 里的总线 mux**"让调试模块在 CPU 停时当第二主机去读写 RAM 与下载程序；用"**可写微码 BSRAM**"把微码变成可热更新的固件层；用"**mpc 变化 / inst_done 脉冲**"两种精确定义实现逐微码步与逐指令步；再用一条**带 CRC 与重传的 UART 帧协议**把这些串到主机上。仿真与硬件共用同一份 `dbg_module` 和同一个主机 CLI，调试器自己先在仿真里被调试通过。
+> 用"**掐 CPU 时钟**"（不是拉复位，也不是逻辑冻结）拿到一个状态静止、可以慢慢读、还能原地继续的 CPU；
+> 用"**soc 里的主机口 mux**"让调试模块在 CPU 停住时当第二主机去读写 RAM、下载程序；
+> 用"**可写微码 BSRAM**"把微码变成可热更新的固件层；
+> 用"**mpc 变化 / inst_done 脉冲**"两种精确定义实现逐微码步与逐指令步；
+> 再用一条**带校验和与整条重传的 UART 帧协议**把这些串到主机上。
+> 最小闭环（停机 → 流式下载程序到 RAM → 复位重跑）已经落地并在仿真里端到端验过
+> （`make dbg-sim`）；仿真与硬件共用同一份 `dbg_top`，调试器自己先在仿真里被调试通过。

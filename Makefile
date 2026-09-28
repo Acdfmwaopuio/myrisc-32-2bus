@@ -2,7 +2,7 @@
         just_run flash board_clean clean clean-vvp \
         cputb-remote test_intr commit test_hscb_ram build_asm test_c_language \
         usart_ctrl_tb full_c_compile fifo vpi cputb-dbgr-v2-vpi \
-        cputb-dbgr-v2-vpi-run usart1_tty_use
+        cputb-dbgr-v2-vpi-run usart1_tty_use dbg-sim
 
 # 仓库根相对当前 Makefile 的位置。
 # 板卡目录（如 tops/blinky/）在 include 本文件之前把它覆盖为 ../..，
@@ -22,7 +22,8 @@ RTL_DIR = $(ROOT)/rtl-design
 rtl_srcs ?= \
   $(addprefix $(RTL_DIR)/,instruction_decoder.v pcptr.v cpu_2bus_ver.v instr_reg.v \
     regf.v mcode_ctrl_v2.v soc_v2.v intr_ctrl.v north_bridge_v2.v gpio_reg.v \
-    alu.v div32.v mul32.v handshake_bus_ram_64K.v virt_sram.v) \
+    alu.v div32.v mul32.v handshake_bus_ram_64K.v virt_sram.v dbg_top.v) \
+  $(addprefix $(ROOT)/devices/std-uart/,uart_rx_std_impl.v uart_tx_std_impl.v) \
   $(addprefix $(ROOT)/devices/usart/,fifo_32B.v usart-controller.v usart-rx.v usart-tx.v)
 
 # 仅仿真使用的设备模型（虚拟终端，被 tbs/debugger-v2/tb.v 等实例化）
@@ -120,6 +121,21 @@ full_c_compile:
 		-o $(dias)
 	@echo ""
 	@echo " 完成：$(main_src) → $(hex)"
+# ==== 硬件调试模块（dbg_top）的仿真自查 ====
+# 与 tops/uart-mem 同一套思路：引脚级 UART 主机模型 + 端到端
+# （下载程序 -> 复位 -> CPU 真的按下载的镜像跑起来）。
+# 镜像由汇编器现场生成到 $(SIM_DIR)（tmpfs），所以 gpio_blink.s 一改自动跟上。
+# vvp 必须从仓库根跑：镜像用绝对路径，而 mcode_ctrl_v2 用的是 ./data/*.hex。
+dbg_hex ?= $(SIM_DIR)/dbg_program.hex
+
+$(dbg_hex): tops/blinky/gpio_blink.s
+	$(assembler) -i tops/blinky/gpio_blink.s -o $(dbg_hex) -f hex
+
+dbg-sim: $(dbg_hex)
+	iverilog -D DBG -D test $(rtl_inc) -s dbg_tb \
+	  -o $(SIM_DIR)/dbg_tb.vvp $(srcs) tbs/dbg-tb.v
+	cd $(CURDIR) && vvp $(SIM_DIR)/dbg_tb.vvp
+
 fifo:
 	cd devices/virt-usart-term/ && rm in out -f && mkfifo in out
 

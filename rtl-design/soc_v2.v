@@ -2,19 +2,32 @@ module myrisc32_soc#
   (
     parameter 
    data_digits = 32,
-   data_bytes = 4
+   data_bytes = 4,
+   // 调试链路的位周期 = dbg_reload+1 个 clk。
+   // 默认 116 是给 13.5MHz（27MHz 二分频）下 115200 波特用的；
+   // 仿真里传一个很小的值跑得快（见 tbs/dbg-tb.v）。
+   parameter [15:0] dbg_reload = 16'd116
    )
    (
     input	clk,rst,
     output	usart1_tx, usart1_clkout,
     input	usart1_rx, usart1_clkin,
     input [4:0]	exti,
-    output	gpio		//简单 GPIO: CPU 写 0x0001_0800 的 bit0
+    output	gpio,		//简单 GPIO: CPU 写 0x0001_0800 的 bit0
+    //调试链路（板载 USB-UART：pin 70 -> dbg_rx, pin 69 <- dbg_tx）。
+    //不定义 DBG 时整块调试逻辑被裁掉，dbg_tx 恒为 1（串口空闲高）、dbg_rx 不用；
+    //所以现有的 tb / pico_top 不改一行也不受影响。
+    input	dbg_rx,
+    output	dbg_tx
     );
 
    wire        nb_req_done, nb_req_ready, nb_req_valid, nb_req_we;
    wire [31:0] nb_req_addr, nb_req_rdata, nb_req_wdata;
    wire [3:0]  nb_req_byte_en;
+   // CPU 的总线请求先落到 cpu_req_*，再由 dbg_stop 决定谁去驱动北桥
+   wire        cpu_req_valid, cpu_req_we;
+   wire [31:0] cpu_req_addr, cpu_req_wdata;
+   wire [3:0]  cpu_req_byte_en;
    wire [7:0]  nb_irq_lines;
    wire        nb_intr;
    wire [31:0] nb_isr_entry;
@@ -34,18 +47,69 @@ module myrisc32_soc#
    wire        gpio_valid, gpio_ready, gpio_done;
    wire [31:0] gpio_rdata;
       
+   // ---- 调试模块（DM）：第二总线主机 + CPU 时钟门控 ----
+`ifdef DBG
+   wire        dbg_req_valid, dbg_req_we;
+   wire [31:0] dbg_req_addr, dbg_req_wdata;
+   wire [3:0]  dbg_req_byte_en;
+   wire        dbg_stop, dbg_cpu_rst;
+
+   dbg_top #(.RELOAD(dbg_reload)) dbg(
+	     .clk(clk), .rst(rst),
+	     .uart_rx(dbg_rx), .uart_tx(dbg_tx),
+	     //执行控制
+	     .debug_stop(dbg_stop), .cpu_rst(dbg_cpu_rst),
+	     //总线主机口
+	     .req_valid(dbg_req_valid), .req_we(dbg_req_we),
+	     .req_addr(dbg_req_addr), .req_wdata(dbg_req_wdata),
+	     .req_byte_en(dbg_req_byte_en),
+	     .req_ready(nb_req_ready), .req_done(nb_req_done),
+	     .req_rdata(nb_req_rdata)
+	     );
+`else
+   // 不定义 DBG：调试模块整块裁掉，综合结果与加调试之前一致。
+   // dbg_req_* 仍然声明成常量 0 —— 下面那个 mux 因此在两种配置下都能编过，
+   // 且 dbg_stop 是常量 0，综合时会直接被折叠掉，不产生任何逻辑。
+   wire        dbg_stop    = 1'b0;
+   wire        dbg_cpu_rst = 1'b0;
+   wire        dbg_req_valid = 1'b0, dbg_req_we = 1'b0;
+   wire [31:0] dbg_req_addr = 32'h0, dbg_req_wdata = 32'h0;
+   wire [3:0]  dbg_req_byte_en = 4'h0;
+   assign      dbg_tx      = 1'b1;	//串口空闲高
+`endif
+
+   // ---- 主机口 mux ----
+   // 只有 CPU 时钟被钳住时 DM 才独占总线，互斥由 dbg_stop 保证，所以这里是纯 mux：
+   // 不需要仲裁器，也就没有"两个主机抢同一笔事务"的死锁面。
+   // 应答侧（nb_req_ready/done/rdata）是北桥的输出、两边都接，不用 mux：
+   // CPU 被钳住时它不采样；DM 事务期间 CPU 的 req_valid 也被这里切掉了。
+   assign nb_req_valid   = dbg_stop ? dbg_req_valid   : cpu_req_valid;
+   assign nb_req_we      = dbg_stop ? dbg_req_we      : cpu_req_we;
+   assign nb_req_addr    = dbg_stop ? dbg_req_addr    : cpu_req_addr;
+   assign nb_req_wdata   = dbg_stop ? dbg_req_wdata   : cpu_req_wdata;
+   assign nb_req_byte_en = dbg_stop ? dbg_req_byte_en : cpu_req_byte_en;
+
+   // ---- CPU 用被 dbg_stop 门控的时钟，其余所有模块留在自由时钟上 ----
+   //   * 门控只加在 cpu 上：DM / 北桥 / hsb_ram / virt_sram 必须一直跑，
+   //     否则时钟一停 DM 自己也动不了、RAM 也写不进去。
+   //   * dbg_stop 是 clk 上升沿打出来的寄存器，它变化时 clk 已经是 1，
+   //     所以这个或门不产生毛刺，也不会让 CPU 多挨一个"早沿"；
+   //     CPU 内部正负沿都在用（mcode_ctrl_v2 的 mpc 在 negedge、regf 用 ~clk），
+   //     恢复时第一个沿正好是配对的下降沿，交替顺序不变，状态不丢也不重复。
+   wire cpu_clk = clk | dbg_stop;
+
    cpu cu(
-	  .clk(clk),
-	  .rst(rst),
+	  .clk(cpu_clk),
+	  .rst(rst | dbg_cpu_rst),
 	  //内存接口
 	  .req_done(nb_req_done),
 	  .req_ready(nb_req_ready),
-	  .req_valid(nb_req_valid),
-	  .req_we(nb_req_we),
-	  .req_addr(nb_req_addr),
+	  .req_valid(cpu_req_valid),
+	  .req_we(cpu_req_we),
+	  .req_addr(cpu_req_addr),
 	  .req_rdata_in(nb_req_rdata),
-	  .req_wdata(nb_req_wdata),
-	  .req_byte_en(nb_req_byte_en),
+	  .req_wdata(cpu_req_wdata),
+	  .req_byte_en(cpu_req_byte_en),
 	  //中断接口
 	  .intr(nb_intr),
 	  .irq_lines(nb_irq_lines),

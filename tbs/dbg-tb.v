@@ -1,0 +1,334 @@
+//=============================================================================
+// dbg-tb.v —— 硬件调试模块（dbg_top）的仿真自查
+//
+// 给 myrisc32_soc(-D DBG) 配一个"主机模型"：一个独立的 UART 收发器接在
+// dbg_rx / dbg_tx 上，位周期与 DUT 一致。于是不必上板就能验证整条路：
+//
+//   A. PING                       链路通不通、帧格式/字节序对不对
+//   B. 没停机时不许碰总线          LB/SB 在 debug_stop=0 时必须回 ST_NOT_HALT
+//   C. HALT 真的停住               cpu_clk 的上升沿计数在停机期间不许变
+//   D. SB + LB + byte_en 隔离      写 0x25，0x24/0x26/0x27 必须还是 0
+//   E. 越界地址要报错              北桥对未译码地址是"静默成功"，得 DM 自己查
+//   F. 帧内超时 + 重同步           发半帧就不发了，之后一帧必须仍能被正确解析
+//   G. sum 校验错                  故意坏 sum -> SUM_ERR，且下一帧仍能解析
+//   H. BURST_W 下载 + 校验         字节数与 16 位累加和要和主机侧算的一致
+//   I. RESUME 真的放开             计数恢复增长
+//   J. RESET 后 CPU 跑下载的程序    把 gpio_blink.s 前 4 条指令下载进去，
+//                                  RESET 之后 gpio 必须在若干拍内变 1
+//
+// 关于 RAM 初值
+// -------------
+//   virt_sram 的 $readmemh("/tmp/main.hex") 会让"上电就有程序"，那样 J 项
+//   （下载之后才跑起来）就验不出东西了。所以本 tb 在复位期间**直接把 RAM 清零**
+//   （层次写），CPU 复位后执行的全 0 字是取指公操作，gpio 一直是 0 ——
+//   于是"gpio 变 1"只可能来自刚下载进去的那几条指令。
+//
+// 运行（或直接 make dbg-sim）
+// --------------------------
+//   tools/assembler/bin/myrisc32-none-abi-as -i tops/blinky/gpio_blink.s \
+//        -o /tmp/dbg_program.hex -f hex
+//   iverilog -D DBG -D test -I rtl-design -s dbg_tb -o /tmp/dbg_tb.vvp \
+//        <rtl_srcs + sim_dev_srcs> tbs/dbg-tb.v
+//   cd <仓库根> && vvp /tmp/dbg_tb.vvp
+//   （vvp 必须从仓库根跑：镜像用绝对路径 /tmp/dbg_program.hex，
+//     而 mcode_ctrl_v2 用的是相对路径 ./data/*.hex）
+//=============================================================================
+`timescale 1ns/1ps
+module dbg_tb;
+
+   // DUT 的位周期 = RELOAD+1 个 clk。取 63 而不是上板的 116，是为了跑得快；
+   // 仍远大于一笔总线事务（约 10 拍），不会撞上"收发期间到达的字节被丢掉"。
+   localparam [15:0] RELOAD = 16'd63;
+   localparam        BIT    = RELOAD + 1;
+
+   localparam [7:0]  ST_OK       = 8'h00,
+                     ST_SUM_ERR  = 8'h01,
+                     ST_BAD_ADDR = 8'h04,
+                     ST_NOT_HALT = 8'h05;
+
+   localparam [31:0] PING_MAGIC  = 32'h0011_4514;
+
+   // gpio_blink.s 的前 4 条指令（lui / addi / addi / sw）足以让 gpio 变 1；
+   // 后面的延时循环不下载 —— PC 走到 0x10 会落进全 0 的取指循环，gpio 保持在 1。
+   localparam [31:0] PLEN = 32'd16;
+
+   reg  clk = 0;
+   always #5 clk = ~clk;             // 自由运行时钟（自由时钟域，不门控）
+
+   reg  rst     = 1;
+   reg  host_tx = 1;                 // 主机 -> DUT.dbg_rx
+   wire dut_tx;                      // DUT.dbg_tx -> 主机
+   wire gpio;
+
+   myrisc32_soc #(.dbg_reload(RELOAD)) soc
+     (
+      .clk(clk), .rst(rst),
+      // 本测试只用 GPIO 观察 CPU 是否真的跑起来，片上 usart 不打开
+      .usart1_tx(), .usart1_clkout(),
+      .usart1_rx(1'b1), .usart1_clkin(1'b0),
+      .exti(5'b0), .gpio(gpio),
+      .dbg_rx(host_tx), .dbg_tx(dut_tx)
+      );
+
+   // cpu_clk 的上升沿计数：直接观察"CPU 到底有没有在走"。
+   // cpu_clk = clk | debug_stop，所以停机期间这里一个沿都不该有。
+   reg [31:0] cpu_edges = 0;
+   always@(posedge soc.cpu_clk) cpu_edges <= cpu_edges + 32'd1;
+
+   //--------------------------------------------------------------------------
+   // 主机侧 UART 发送：起始位 + 8 位数据（LSB 先）+ 停止位
+   //--------------------------------------------------------------------------
+   task host_send(input [7:0] b);
+      integer i;
+      begin
+         host_tx = 1'b0;  repeat(BIT) @(posedge clk);
+         for (i = 0; i < 8; i = i + 1) begin
+            host_tx = b[i];
+            repeat(BIT) @(posedge clk);
+         end
+         host_tx = 1'b1;  repeat(BIT) @(posedge clk);
+      end
+   endtask
+
+   //--------------------------------------------------------------------------
+   // 主机侧 UART 接收：等起始位下降沿 -> 半位对齐 -> 位中央采样 -> 查停止位
+   //--------------------------------------------------------------------------
+   task host_recv(output [7:0] b, output ok);
+      integer i, n;
+      begin
+         b = 8'hxx;  ok = 1'b1;  n = 0;
+         while (dut_tx !== 1'b0 && n < 40*BIT) begin @(posedge clk); n = n + 1; end
+         if (dut_tx !== 1'b0) ok = 1'b0;
+         else begin
+            repeat(BIT/2) @(posedge clk);
+            if (dut_tx !== 1'b0) ok = 1'b0;
+            for (i = 0; i < 8; i = i + 1) begin
+               repeat(BIT) @(posedge clk);
+               b[i] = dut_tx;
+            end
+            repeat(BIT) @(posedge clk);
+            if (dut_tx !== 1'b1) ok = 1'b0;
+         end
+      end
+   endtask
+
+   //--------------------------------------------------------------------------
+   // 主机侧组帧发送：op(1) | addr(4,LE) | data(4,LE) | sum(1)
+   //--------------------------------------------------------------------------
+   task send_frame(input [7:0] op, input [31:0] addr, input [31:0] data, input bad);
+      reg [7:0] s;
+      begin
+         s = op
+           + addr[7:0] + addr[15:8] + addr[23:16] + addr[31:24]
+           + data[7:0] + data[15:8] + data[23:16] + data[31:24];
+         if (bad) s = s + 8'h5A;
+         host_send(op);
+         host_send(addr[7:0]);   host_send(addr[15:8]);
+         host_send(addr[23:16]); host_send(addr[31:24]);
+         host_send(data[7:0]);   host_send(data[15:8]);
+         host_send(data[23:16]); host_send(data[31:24]);
+         host_send(s);
+      end
+   endtask
+
+   //--------------------------------------------------------------------------
+   // 主机侧收响应：status(1) | data(4,LE) | sum(1)，顺便校验响应的 sum
+   //--------------------------------------------------------------------------
+   task recv_resp(output [7:0] st, output [31:0] data, output ok);
+      reg [7:0] b0, b1, b2, b3, b4, b5, s;
+      reg       okb;
+      begin
+         ok = 1'b1;
+         host_recv(b0, okb); if (!okb) ok = 1'b0;
+         host_recv(b1, okb); if (!okb) ok = 1'b0;
+         host_recv(b2, okb); if (!okb) ok = 1'b0;
+         host_recv(b3, okb); if (!okb) ok = 1'b0;
+         host_recv(b4, okb); if (!okb) ok = 1'b0;
+         host_recv(b5, okb); if (!okb) ok = 1'b0;
+         st   = b0;
+         data = {b4, b3, b2, b1};
+         s    = b0 + b1 + b2 + b3 + b4;
+         if (s !== b5) ok = 1'b0;
+      end
+   endtask
+
+   //--------------------------------------------------------------------------
+   // 响应之后线上必须是空闲（高）。
+   // 专抓"多发/少发一个字节"：曾经因为 tx_start 不是严格单拍脉冲，发送器发完
+   // 回到空闲时 start 还是高的，于是把同一个字节又发了一遍。
+   //--------------------------------------------------------------------------
+   task expect_idle(output ok);
+      integer n;
+      begin
+         ok = 1'b1;  n = 0;
+         while (n < 20*BIT) begin
+            @(posedge clk);
+            if (dut_tx !== 1'b1) ok = 1'b0;
+            n = n + 1;
+         end
+      end
+   endtask
+
+   //--------------------------------------------------------------------------
+   // 一笔完整的"请求 -> 响应"，并比对 status/data
+   //--------------------------------------------------------------------------
+   integer errors = 0;
+
+   task cmd(input [7:0] op, input [31:0] addr, input [31:0] data,
+            input [7:0] est, input [31:0] edata, input integer id);
+      reg [7:0]  st;
+      reg [31:0] d;
+      reg        ok;
+      begin
+         send_frame(op, addr, data, 1'b0);
+         recv_resp(st, d, ok);
+         if (!ok) begin
+            $display("FAIL[%0d] 响应帧没收到 / 响应 sum 不对", id);
+            errors = errors + 1;
+         end else if (st !== est || d !== edata) begin
+            $display("FAIL[%0d] op=%02x status=%02x(期望 %02x) data=%08x(期望 %08x)",
+                     id, op, st, est, d, edata);
+            errors = errors + 1;
+         end else
+            $display("ok  [%0d] op=%02x status=%02x data=%08x", id, op, st, d);
+      end
+   endtask
+
+   task chk32(input [31:0] got, input [31:0] exp, input integer id);
+      begin
+         if (got !== exp) begin
+            $display("FAIL[%0d] got=%08x exp=%08x", id, got, exp);
+            errors = errors + 1;
+         end else
+            $display("ok  [%0d] %08x", id, got);
+      end
+   endtask
+
+   //--------------------------------------------------------------------------
+   // 主流程
+   //--------------------------------------------------------------------------
+   reg [7:0]  prog [0:63];
+   reg [15:0] bsum;
+   reg [31:0] e0;
+   reg [7:0]  st;
+   reg [31:0] d;
+   reg        ok;
+   integer    k, n;
+
+   initial begin
+      $display("=== dbg_tb: 硬件调试模块仿真自查 ===");
+
+      $readmemh("/tmp/dbg_program.hex", prog, 0, 63);
+      if (^prog[0] === 1'bx) begin
+         $display("FAIL: /tmp/dbg_program.hex 没加载成功（先跑汇编那一步，见文件头）");
+         errors = errors + 1;
+      end
+
+      // 复位期间把 RAM 清零：让"上电就有程序"这件事不存在（见文件头）
+      #200;
+      for (k = 0; k < 1024; k = k + 1) soc.mem.sram.data[k] = 8'h00;
+      rst = 0;
+      repeat(20) @(posedge clk);
+
+      //---- A. 链路 ------------------------------------------------------------------
+      cmd(8'h00, 32'h0, 32'h0, ST_OK, PING_MAGIC, 0);
+
+      //---- B. 没停机就不许碰总线 ----------------------------------------------------
+      cmd(8'h10, 32'h0000_0020, 32'h0,         ST_NOT_HALT, 32'h0, 1);
+      cmd(8'h20, 32'h0000_0020, 32'h0000_00A5, ST_NOT_HALT, 32'h0, 2);
+
+      //---- C. HALT -----------------------------------------------------------------
+      cmd(8'h30, 32'h0, 32'h0, ST_OK, 32'h0, 3);
+      repeat(50) @(posedge clk);
+
+      // 停机后 cpu_clk 不该再有上升沿
+      e0 = cpu_edges;
+      repeat(500) @(posedge clk);
+      chk32(cpu_edges, e0, 4);
+
+      //---- D. 字节读写 + byte_en 隔离 ------------------------------------------------
+      cmd(8'h20, 32'h0000_0025, 32'h0000_0077, ST_OK, 32'h0000_0077, 5);
+      cmd(8'h10, 32'h0000_0025, 32'h0,         ST_OK, 32'h0000_0077, 6);
+      cmd(8'h10, 32'h0000_0024, 32'h0,         ST_OK, 32'h0000_0000, 7);
+      cmd(8'h10, 32'h0000_0026, 32'h0,         ST_OK, 32'h0000_0000, 8);
+      cmd(8'h10, 32'h0000_0027, 32'h0,         ST_OK, 32'h0000_0000, 9);
+
+      //---- E. 越界地址 --------------------------------------------------------------
+      cmd(8'h20, 32'h0001_0000, 32'h0000_0055, ST_BAD_ADDR, 32'h0, 10);
+
+      //---- F. 帧内超时 + 重同步 ------------------------------------------------------
+      // 只发 3 个字节就不发了。DM 必须在超时内把半截帧丢掉，否则这 3 个字节会被
+      // 吸进下面一帧、拼出一个假帧。等 2000 拍 ≫ 16 个位周期(16*64=1024 拍)。
+      host_send(8'h20); host_send(8'h01); host_send(8'h02);
+      repeat(2000) @(posedge clk);
+      cmd(8'h00, 32'h0, 32'h0, ST_OK, PING_MAGIC, 11);
+
+      //---- G. 坏 sum ----------------------------------------------------------------
+      send_frame(8'h00, 32'h0, 32'h0, 1'b1);
+      recv_resp(st, d, ok);
+      chk32({24'h0, st}, 32'h0000_0001, 12);
+      cmd(8'h00, 32'h0, 32'h0, ST_OK, PING_MAGIC, 13);
+
+      //---- H. 下载之前，CPU 跑的是全 0 的取指循环，gpio 必须是 0 ----------------------
+      // 这一条是给下面"下载完 gpio 才变 1"做对照的：没有它，"gpio=1"可能来自别处。
+      chk32({31'h0, gpio}, 32'h0, 14);
+
+      //---- I. BURST_W 下载 ----------------------------------------------------------
+      bsum = 16'h0;
+      send_frame(8'h40, 32'h0, PLEN, 1'b0);
+      for (k = 0; k < PLEN; k = k + 1) begin
+         host_send(prog[k]);
+         bsum = bsum + {8'h0, prog[k]};
+      end
+      recv_resp(st, d, ok);
+      if (!ok) begin
+         $display("FAIL[15] 下载响应帧没收到 / sum 不对");
+         errors = errors + 1;
+      end else begin
+         chk32({24'h0, st}, 32'h0000_0000, 15);
+         chk32({16'h0, d[15:0]},  {16'h0, bsum}, 16);   // 字节累加和
+         chk32({16'h0, d[31:16]}, PLEN,          17);   // 字节数
+         expect_idle(ok);
+         if (!ok) begin
+            $display("FAIL[18] 响应之后线上不是空闲（多发/少发了字节）");
+            errors = errors + 1;
+         end else
+            $display("ok  [18] 响应之后线上空闲");
+      end
+
+      // 逐字节回读整个镜像
+      for (k = 0; k < PLEN; k = k + 1)
+         cmd(8'h10, k, 32'h0, ST_OK, {24'h0, prog[k]}, 19 + k);
+
+      //---- J. RESUME：时钟放开 --------------------------------------------------------
+      e0 = cpu_edges;
+      cmd(8'h31, 32'h0, 32'h0, ST_OK, 32'h0, 35);
+      repeat(200) @(posedge clk);
+      if (cpu_edges <= e0) begin
+         $display("FAIL[36] RESUME 之后 cpu_clk 还是没有沿（n=%0d）", cpu_edges - e0);
+         errors = errors + 1;
+      end else
+         $display("ok  [36] RESUME 之后 CPU 恢复走了 %0d 拍", cpu_edges - e0);
+
+      //---- K. RESET：从 PC=0 跑刚下载的程序 --------------------------------------------
+      // 注意必须 RESET 而不是 RESUME：停时钟保留的是"停机那一刻的 PC"，
+      // 原地继续只会接着跑老的取指循环，不会去执行刚下载的镜像。
+      cmd(8'h32, 32'h0, 32'h0, ST_OK, 32'h0, 37);
+      n = 0;
+      while (gpio !== 1'b1 && n < 2000) begin
+         repeat(10) @(posedge clk);
+         n = n + 1;
+      end
+      if (gpio !== 1'b1) begin
+         $display("FAIL[38] RESET 之后 gpio 没变 1：下载的程序没跑起来");
+         errors = errors + 1;
+      end else
+         $display("ok  [38] RESET 之后 gpio 变 1（RESET 后约 %0d 拍内）", n*10);
+
+      //---- 汇总 ---------------------------------------------------------------------
+      if (errors == 0) $display("=== PASS ===");
+      else             $display("=== FAIL: %0d 项 ===", errors);
+      $finish;
+   end
+
+endmodule
