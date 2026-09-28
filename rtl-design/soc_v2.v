@@ -20,17 +20,18 @@ module myrisc32_soc#
    wire [31:0] nb_isr_entry;
    // （原来这里还有一根 nb_uc1_rdata，声明了但从来没接，顺手删掉）
 
-   //北桥 <-> 从机：公共通路 + 每个从机自己的 valid/sel/ready/done/rdata
+   //北桥 <-> 从机：公共通路 + 每个从机自己的 valid/ready/done/rdata
+   //（片选在北桥内部生成，不出端口，所以这里没有 *_sel）
    wire [31:0] s_addr, s_wdata;
    wire [3:0]  s_byte_en;
    wire        s_we;
-   wire        mem_valid,  mem_sel,  mem_ready,  mem_done;
+   wire        mem_valid,  mem_ready,  mem_done;
    wire [31:0] mem_rdata;
-   wire        ic_valid,   ic_sel,   ic_ready,   ic_done;
+   wire        ic_valid,   ic_ready,   ic_done;
    wire [31:0] ic_rdata;
-   wire        uc1_valid,  uc1_sel,  uc1_ready,  uc1_done;
+   wire        uc1_valid,  uc1_ready,  uc1_done;
    wire [31:0] uc1_rdata;
-   wire        gpio_valid, gpio_sel, gpio_ready, gpio_done;
+   wire        gpio_valid, gpio_ready, gpio_done;
    wire [31:0] gpio_rdata;
       
    cpu cu(

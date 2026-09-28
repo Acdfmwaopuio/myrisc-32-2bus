@@ -58,8 +58,9 @@ run:
 	$(cputb)
 
 # 远程调试测试平台（文件 IPC，配合 debug_cli.py 使用）
+# 注意必须带 -D test：tb 用 soc.cu.mc.step 判指令边界，而 step 只在 ifdef test 里存在（mcode_ctrl_v2.v:64）
 cputb-remote:
-	iverilog $(rtl_inc) -g 2012 -s cputb_remote -o $(SIM_DIR)/a_remote.vvp \
+	iverilog $(rtl_inc) -D test -g 2012 -s cputb_remote -o $(SIM_DIR)/a_remote.vvp \
 	$(srcs) tbs/cputb-remote.v
 	@echo "编译成功：$(SIM_DIR)/a_remote.vvp"
 	@echo "运行：vvp $(SIM_DIR)/a_remote.vvp"

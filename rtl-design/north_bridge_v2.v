@@ -11,9 +11,9 @@
 //     都接同一份 req_addr/req_wdata/req_we"完全等价。
 //   - 每个从机一根门控 valid（= req_valid && 该设备片选）：one-hot，同一拍最多
 //     一根为 1。原来这个与是写在例化处的 `req_valid && mem_sel`。
-//   - 另外把 4 根原始片选 *_sel 也引出来：它们本来就是文件内部的线，提成端口
-//     是为了让 tbs 里现有的 `soc.nb.mem_sel` 之类层次引用只需删掉 `.nb`；
-//     原始片选只有地址信息、不含 valid，语义与改动前完全一致。
+//   - 片选（mem_sel/ic_sel/uc1_sel/gpio_sel）只在本模块内部生成，并与 req_valid
+//     相与得到上面那些 valid。片选不引出端口：地址译码是桥的内部实现，外面
+//     （包括 tb）不该依赖它；设备侧只看到"这一拍这笔事务是不是我的"。
 module north_bridge_v2 #
   (
     parameter 

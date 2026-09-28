@@ -148,10 +148,10 @@ module cputb_dbgr;
          $display("===== Memory (addr:word) =====");
          for (mi = 0; mi < word_count; mi = mi + 1) begin
             addr = start_addr + (mi << 2);
-            dword[7:0]   = soc.nb.mem.sram.data[addr];
-            dword[15:8]  = soc.nb.mem.sram.data[addr+1];
-            dword[23:16] = soc.nb.mem.sram.data[addr+2];
-            dword[31:24] = soc.nb.mem.sram.data[addr+3];
+            dword[7:0]   = soc.mem.sram.data[addr];
+            dword[15:8]  = soc.mem.sram.data[addr+1];
+            dword[23:16] = soc.mem.sram.data[addr+2];
+            dword[31:24] = soc.mem.sram.data[addr+3];
             $display("  0x%08h: 0x%08h", addr, dword);
          end
       end
@@ -213,9 +213,9 @@ module cputb_dbgr;
       input integer addr;
       input [31:0]  val;
       begin
-	 if(soc.nb.mem_sel)
+	 if((addr & 32'hFFFF_0000) == 32'h0)	//片选不外露，这里直接判地址: 只写 RAM 窗口(<64K)
 	   begin
-`define wrmem_debug(idx) soc.nb.mem.sram.data[addr + idx] = val[(idx+1) * 8 - 1 : idx * 8]
+`define wrmem_debug(idx) soc.mem.sram.data[addr + idx] = val[(idx+1) * 8 - 1 : idx * 8]
 	      `wrmem_debug(0);
 	      `wrmem_debug(1);
 	      `wrmem_debug(2);
@@ -348,7 +348,7 @@ module cputb_dbgr;
                           release soc.cu.pc.branch_sign;
                           release soc.cu.pc.branch_offset;
                           // 重置微码状态机 + 指令寄存器，重新 fetch
-                          soc.cu.mc.step = 0;
+                          soc.cu.mc.mpc = 0;	//旧的 soc.cu.mc.step = 0 不能用: step 在 mcode_ctrl_v2.v:65 是 mpc 的派生 wire；opcode 归 0 时把 mpc 归零即等价
                           soc.cu.mc.opcode = 0;
                           soc.cu.ir.instruct_out = 0;
                           $display(">> PC set to 0x%h", soc.cu.pc.pointing);

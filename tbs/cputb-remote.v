@@ -87,10 +87,10 @@ module cputb_remote();
             $fwrite(rsp_fd, "mem:\n");
             for (mi = 0; mi < cnt; mi = mi + 1) begin
                addr = start + (mi << 2);
-               dword[7:0]   = soc.nb.mem.sram.data[addr];
-               dword[15:8]  = soc.nb.mem.sram.data[addr+1];
-               dword[23:16] = soc.nb.mem.sram.data[addr+2];
-               dword[31:24] = soc.nb.mem.sram.data[addr+3];
+               dword[7:0]   = soc.mem.sram.data[addr];
+               dword[15:8]  = soc.mem.sram.data[addr+1];
+               dword[23:16] = soc.mem.sram.data[addr+2];
+               dword[31:24] = soc.mem.sram.data[addr+3];
                $fwrite(rsp_fd, "%h:%h\n", addr, dword);
             end
             $fwrite(rsp_fd, ".\n");

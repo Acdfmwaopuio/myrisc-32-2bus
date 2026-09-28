@@ -15,8 +15,8 @@ module cputb();
    assign soc.usart1_rx = loopback;
    assign soc.usart1_clkin = soc.usart1_clkout;
 
-   always@(posedge soc.nb.uc1.urx.req_ready)
-     $write("%c", soc.nb.uc1.urx.data_buffer);
+   always@(posedge soc.uc1.urx.req_ready)
+     $write("%c", soc.uc1.urx.data_buffer);
   
    initial begin
       //$dumpfile("/tmp/wave.vcd");
