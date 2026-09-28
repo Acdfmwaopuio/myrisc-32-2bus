@@ -283,7 +283,7 @@ int main(int argc, char *argv[]) {
     }
 
     Image img = {0};
-    if (ok && !ldcore_link(objs, ninput, &img)) ok = false;
+    if (ok && !ldcore_link(objs, ninput, &img, NULL)) ok = false;
     if (ok && !(format == FORMAT_HEX ? image_write_hex(&img, output_path)
                                      : image_write_bin(&img, output_path))) {
         ok = false;

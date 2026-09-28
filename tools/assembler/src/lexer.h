@@ -30,6 +30,10 @@ typedef enum {
     TOK_ASCII,
     TOK_ALIGN,
     TOK_STRING,  // "..." 字符串字面量
+    // 可见性伪指令。必须放在 TOK_DATA..TOK_ALIGN 这个连续区间**之外** ——
+    // parser.c 的 pass1 用 `>= TOK_DATA && <= TOK_ALIGN` 判断数据伪指令
+    TOK_GLOBL,
+    TOK_LOCAL,
 } TokenType;
 
 // Token 结构

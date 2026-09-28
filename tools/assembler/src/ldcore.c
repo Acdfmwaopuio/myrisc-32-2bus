@@ -22,11 +22,14 @@ static uint32_t align_up(uint32_t v, uint32_t a) {
 //
 // 单段程序（现有全部程序都是）cursor 从 0 起、段内最小偏移也是 0，于是
 // base = 0 —— 与引入段之前的行为完全一致。
-static void assign_bases(ObjFile **objs, size_t nobj) {
+static void assign_bases(ObjFile **objs, size_t nobj, const LdOpts *opts) {
     for (int si = 0; si < SEC_COUNT; si++) {
         uint32_t cursor = 0;
+        if (opts && opts->base_set[si]) cursor = opts->base[si];
         for (size_t o = 0; o < nobj; o++) {
             Section *s = &objs[o]->secs[si];
+            // .mo 里的 "base" 与 --*-base 是同一个机制：改本段起点
+            if (s->req_base_set) cursor = s->req_base;
             cursor = align_up(cursor, s->align ? s->align : 4);
 
             uint32_t min_at = 0, max_end = 0;
@@ -250,9 +253,9 @@ static bool build_image(ObjFile **objs, size_t nobj, Image *img) {
     return true;
 }
 
-bool ldcore_link(ObjFile **objs, size_t nobj, Image *img) {
+bool ldcore_link(ObjFile **objs, size_t nobj, Image *img, const LdOpts *opts) {
     if (!check_duplicate_globals(objs, nobj)) return false;
-    assign_bases(objs, nobj);
+    assign_bases(objs, nobj, opts);
     for (size_t o = 0; o < nobj; o++) symtab_resolve(&objs[o]->syms, objs[o]->secs);
     for (size_t o = 0; o < nobj; o++)
         if (!apply_relocations(objs, nobj, o)) return false;

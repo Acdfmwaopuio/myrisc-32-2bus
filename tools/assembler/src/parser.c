@@ -11,6 +11,13 @@
 // 段 / 符号 / 重定位的数据结构在 object.h；符号表操作在 object.c；
 // 段排布与重定位回填在 ldcore.c。这里只做"源文件 → ObjFile"。
 
+// .globl / .local 收集到的名字。`.globl foo` 可以出现在 `foo:` 之前，所以先
+// 记下来，pass1 走完再统一施加到符号表上。
+typedef struct {
+    char name[MAX_SYM_LEN];
+    bool global;
+} SymMark;
+
 // ========== Parser 状态 ==========
 typedef struct {
     Token *tokens;
@@ -23,6 +30,9 @@ typedef struct {
     // 当前段的段内游标。它不再是绝对地址：绝对地址 = obj.secs[cur].base + pc
     uint32_t pc;
     SecId current_section;
+    
+    SymMark *marks;
+    size_t nmark, capmark;
     
     bool oom;               // 分配失败置位，由 pass 结束后统一检查
 } Parser;
@@ -152,6 +162,45 @@ static void sections_reset(Parser *p, bool keep_size) {
 static void section_bump_size(Parser *p) {
     Section *s = &p->obj.secs[p->current_section];
     if (p->pc > s->size) s->size = p->pc;
+}
+
+// 段内偏移 → 字节下标在 object.c 的 section_index_of()
+
+// ========== 可见性标记 ==========
+static bool mark_add(Parser *p, const char *name, bool global) {
+    if (p->nmark == p->capmark) {
+        size_t ncap = p->capmark ? p->capmark * 2 : 16;
+        SymMark *nm = realloc(p->marks, ncap * sizeof(SymMark));
+        if (!nm) { p->oom = true; return false; }
+        p->marks = nm;
+        p->capmark = ncap;
+    }
+    SymMark *m = &p->marks[p->nmark++];
+    strncpy(m->name, name, MAX_SYM_LEN - 1);
+    m->name[MAX_SYM_LEN - 1] = '\0';
+    m->global = global;
+    return true;
+}
+
+// pass1 走完、符号齐了，才能把标记施加上去（后写覆盖先写，所以 .local 能撤销
+// 前面的 .globl）
+static bool marks_apply(Parser *p) {
+    for (size_t i = 0; i < p->nmark; i++) {
+        bool found = false;
+        for (size_t k = 0; k < p->obj.syms.count; k++) {
+            Symbol *s = &p->obj.syms.entries[k];
+            if (strcmp(s->name, p->marks[i].name) == 0) {
+                s->global = p->marks[i].global;
+                found = true;
+            }
+        }
+        if (!found) {
+            fprintf(stderr, "错误：%s 指定的标签 '%s' 没有定义\n",
+                    p->marks[i].global ? ".globl" : ".local", p->marks[i].name);
+            return false;
+        }
+    }
+    return true;
 }
 
 // ========== 字节发射辅助函数 ==========
@@ -703,7 +752,7 @@ static bool pass1_collect_symbols(Parser *p) {
                 Token *next = peek_token(p, 1);
                 if (next && next->type == TOK_COLON) {
                     // 标签定义
-                    symtab_add(&p->obj.syms, tok->lexeme, p->current_section, p->pc, true);
+                    symtab_add(&p->obj.syms, tok->lexeme, p->current_section, p->pc, false);
                     advance(p);
                     advance(p);
                 } else if (tok->lexeme[0] == '.') {
@@ -723,7 +772,7 @@ static bool pass1_collect_symbols(Parser *p) {
                 if (next && next->type == TOK_COLON) {
                     // 指令名用作标签 (e.g. "add:")
                     const char *lbl = opcode_to_mnemonic_str(tok->value.opcode);
-                    symtab_add(&p->obj.syms, lbl, p->current_section, p->pc, true);
+                    symtab_add(&p->obj.syms, lbl, p->current_section, p->pc, false);
                     advance(p);
                     advance(p);
                 } else {
@@ -796,6 +845,23 @@ static bool pass1_collect_symbols(Parser *p) {
                 }
                 break;
             }
+            // .globl name / .local name —— 只收集名字，pass1 走完再统一施加
+            // （`.globl foo` 可以出现在 `foo:` 之前）
+            case TOK_GLOBL:
+            case TOK_LOCAL: {
+                bool g = (tok->type == TOK_GLOBL);
+                advance(p);
+                Token *t = current_token(p);
+                if (!t || !token_label(t)) {
+                    fprintf(stderr, "错误：%s 后需要标签名 (行 %zu)\n",
+                            g ? ".globl" : ".local", t ? t->line : 0);
+                    return false;
+                }
+                if (!mark_add(p, token_label(t), g)) return false;
+                advance(p);
+                break;
+            }
+            
             // pass1 必须跟着切段，否则各段的 size 量不准（旧代码这里只 advance）
             case TOK_DATA:
                 switch_section(p, SEC_DATA);
@@ -817,7 +883,7 @@ static bool pass1_collect_symbols(Parser *p) {
                     fprintf(stderr, "错误：.label 后需要名称 (行 %zu)\n", tok ? tok->line : 0);
                     return false;
                 }
-                symtab_add(&p->obj.syms, tok->lexeme, p->current_section, p->pc, true);
+                symtab_add(&p->obj.syms, tok->lexeme, p->current_section, p->pc, false);
                 advance(p);
                 break;
             }
@@ -964,6 +1030,13 @@ static bool pass2_generate_code(Parser *p) {
                 break;
             }
             
+            // .globl/.local 在 pass2 无事可做，但要连名字一起跳过
+            case TOK_GLOBL:
+            case TOK_LOCAL:
+                advance(p);
+                if (current_token(p)) advance(p);
+                break;
+            
             // 切段：存回本段游标、载入目标段游标。旧代码这里只改了一个枚举值，
             // 所以 .text/.rodata/.data 实际共用一条线性 pc
             case TOK_DATA:
@@ -1076,6 +1149,9 @@ ObjFile *parser_compile(const char *input_path) {
     bool ok = pass1_collect_symbols(&parser);
     if (!ok) fprintf(stderr, "第一趟扫描失败\n");
     
+    // 符号齐了才能施加 .globl / .local（标记可以写在定义之前）
+    if (ok && !marks_apply(&parser)) ok = false;
+    
     // pass2 不再算标签值 —— 它只发占位字节 + 重定位。段基址、符号兑现、回填
     // 全部交给 ldcore_link()，由调用者决定什么时候做
     if (ok && (!pass2_generate_code(&parser) || parser.oom)) {
@@ -1092,6 +1168,7 @@ ObjFile *parser_compile(const char *input_path) {
     }
     free(tokens);
     free(src);
+    free(parser.marks);
     
     if (!ok) {
         sections_free(&parser.obj);
@@ -1118,7 +1195,7 @@ int parser_file(const char *input_path, const char *output_path, OutputFormat fo
     
     Image img = {0};
     ObjFile *objs[1] = { obj };
-    if (!ldcore_link(objs, 1, &img)) {
+    if (!ldcore_link(objs, 1, &img, NULL)) {
         obj_file_free(obj);
         return -1;
     }

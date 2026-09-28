@@ -311,6 +311,10 @@ bool object_write(const ObjFile *obj, const char *path, const char *src_file) {
         static const char *names[SEC_COUNT] = { ".text", ".rodata", ".data" };
         fprintf(f, "      \"name\": \"%s\",\n", names[si]);
         fprintf(f, "      \"align\": %u,\n", s->align ? s->align : 4);
+        // 段起点。汇编器自己不会设（命令行 --*-base 才是常规做法），
+        // 但手写的 .mo 可以用它把一段钉在固定地址
+        if (s->req_base_set)
+            fprintf(f, "      \"base\": \"0x%X\",\n", s->req_base);
 
         // 字节碎片：地址连续的一段写成一个 { at, hex }
         fputs("      \"bytes\": [", f);
@@ -649,6 +653,12 @@ static bool p_section(JLex *L, ObjFile *obj) {
             uint32_t a = 4;
             if (!jint(L, &a)) break;
             if (s) s->align = a;
+        } else if (!strcmp(key, "base")) {
+            if (!s) { jerr(L, "base 必须出现在 name 之后", NULL); break; }
+            uint32_t b = 0;
+            if (!jint(L, &b)) break;
+            s->req_base_set = true;
+            s->req_base = b;
         } else if (!strcmp(key, "bytes")) {
             if (!s) { jerr(L, "bytes 必须出现在 name 之后", NULL); break; }
             if (!p_bytes(L, s)) break;

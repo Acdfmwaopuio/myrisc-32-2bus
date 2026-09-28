@@ -14,29 +14,78 @@ static void usage(const char *prog) {
     fprintf(stderr, "  -o, --output FILE  输出文件（必需）\n");
     fprintf(stderr, "  -f, --format FMT   hex（默认，Verilog $readmemh）或 bin\n");
     fprintf(stderr, "  -e, --entry SYM    入口符号，默认 _start\n");
+    fprintf(stderr, "      --text-base N    .text 段起点（默认 0）\n");
+    fprintf(stderr, "      --rodata-base N  .rodata 段起点（默认紧随 .text）\n");
+    fprintf(stderr, "      --data-base N    .data 段起点（默认紧随 .rodata）\n");
+    fprintf(stderr, "      --map            打印段布局与符号表\n");
     fprintf(stderr, "  -h, --help         显示此帮助\n");
     fprintf(stderr, "\n");
     fprintf(stderr, "段间顺序固定 .text → .rodata → .data，段内按命令行给的顺序。\n");
 }
 
+// 接受 0x 十六进制和十进制
+static bool parse_u32(const char *s, uint32_t *out) {
+    char *end;
+    unsigned long v = strtoul(s, &end, 0);
+    if (end == s || *end) return false;
+    *out = (uint32_t)v;
+    return true;
+}
+
+// --map：多文件链接出错时最有用的一张表
+static void print_map(ObjFile **objs, size_t nobj) {
+    static const char *names[SEC_COUNT] = { ".text", ".rodata", ".data" };
+    printf("\n段布局:\n");
+    for (int si = 0; si < SEC_COUNT; si++) {
+        for (size_t o = 0; o < nobj; o++) {
+            const Section *s = &objs[o]->secs[si];
+            if (!s->count) continue;
+            printf("  %-8s 0x%08X - 0x%08X  (%6u B)  %s\n",
+                   names[si], s->base, s->base + s->size, s->size, objs[o]->name);
+        }
+    }
+}
+
 int main(int argc, char **argv) {
     static struct option long_options[] = {
-        {"output", required_argument, 0, 'o'},
-        {"format", required_argument, 0, 'f'},
-        {"entry",  required_argument, 0, 'e'},
-        {"help",   no_argument,       0, 'h'},
+        {"output",      required_argument, 0, 'o'},
+        {"format",      required_argument, 0, 'f'},
+        {"entry",       required_argument, 0, 'e'},
+        {"text-base",   required_argument, 0, 10},
+        {"rodata-base", required_argument, 0, 11},
+        {"data-base",   required_argument, 0, 12},
+        {"map",         no_argument,       0, 13},
+        {"help",        no_argument,       0, 'h'},
         {0, 0, 0, 0}
     };
 
     const char *out_path = NULL;
     const char *entry = "_start";
     bool hex = true;
+    bool want_map = false;
+    LdOpts opts;
+    memset(&opts, 0, sizeof(opts));
 
     int opt;
     while ((opt = getopt_long(argc, argv, "o:f:e:h", long_options, NULL)) != -1) {
         switch (opt) {
             case 'o':
                 out_path = optarg;
+                break;
+            case 10:
+            case 11:
+            case 12: {
+                SecId si = (opt == 10) ? SEC_TEXT
+                         : (opt == 11) ? SEC_RODATA : SEC_DATA;
+                if (!parse_u32(optarg, &opts.base[si])) {
+                    fprintf(stderr, "错误：%s 不是合法的地址\n", optarg);
+                    return 1;
+                }
+                opts.base_set[si] = true;
+                break;
+            }
+            case 13:
+                want_map = true;
                 break;
             case 'f':
                 if (strcmp(optarg, "hex") == 0) hex = true;
@@ -90,7 +139,7 @@ int main(int argc, char **argv) {
     if (ok && !ldcore_check_entry(objs, nobj, entry)) ok = false;
 
     Image img = {0};
-    if (ok && !ldcore_link(objs, nobj, &img)) ok = false;
+    if (ok && !ldcore_link(objs, nobj, &img, &opts)) ok = false;
 
     if (ok && !(hex ? image_write_hex(&img, out_path)
                     : image_write_bin(&img, out_path))) {
@@ -99,6 +148,7 @@ int main(int argc, char **argv) {
 
     if (ok) {
         printf("链接完成：%zu 个目标文件 → %zu 字节\n", nobj, img.count);
+        if (want_map) print_map(objs, nobj);
         printf("\n符号表:\n");
         for (size_t i = 0; i < nobj; i++) {
             for (size_t k = 0; k < objs[i]->syms.count; k++) {

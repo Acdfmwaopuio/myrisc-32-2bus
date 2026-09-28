@@ -225,6 +225,14 @@ Token lexer_next_token(Lexer *lex) {
             tok.type = TOK_ALIGN;
             strcpy(tok.lexeme, ".align");
             return tok;
+        } else if (strcmp(word, "globl") == 0 || strcmp(word, "global") == 0) {
+            tok.type = TOK_GLOBL;
+            strcpy(tok.lexeme, ".globl");
+            return tok;
+        } else if (strcmp(word, "local") == 0) {
+            tok.type = TOK_LOCAL;
+            strcpy(tok.lexeme, ".local");
+            return tok;
         } else {
             tok.type = TOK_IDENT;
             snprintf(tok.lexeme, sizeof(tok.lexeme), ".%s", word);
@@ -326,6 +334,8 @@ const char *token_type_str(TokenType type) {
         case TOK_ASCII:   return "tok_ascii";
         case TOK_ALIGN:   return "tok_align";
         case TOK_STRING:  return "tok_string";
+        case TOK_GLOBL:   return "tok_globl";
+        case TOK_LOCAL:   return "tok_local";
 
         default:          return "tok_unknown";
     }
@@ -358,6 +368,8 @@ void print_token(FILE *out, const Token *tok) {
         case TOK_ASCIZ:
         case TOK_ASCII:
         case TOK_ALIGN:
+        case TOK_GLOBL:
+        case TOK_LOCAL:
             fprintf(out, "%s\n", token_type_str(tok->type));
             break;
         case TOK_INSN:

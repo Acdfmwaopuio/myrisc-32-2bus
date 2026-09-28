@@ -73,6 +73,10 @@ typedef struct {
     Reloc *relocs;
     size_t nreloc;
     size_t capreloc;
+    // .mo 里可选的 "base"：本段从哪个绝对地址起。与 LdOpts 是同一个机制，
+    // 只是一个来自文件、一个来自命令行
+    bool     req_base_set;
+    uint32_t req_base;
 } Section;
 
 // 一个编译单元的全部产物。O4 里它会被序列化成 .mo
@@ -121,12 +125,19 @@ bool object_write(const ObjFile *obj, const char *path, const char *src_file);
 // 失败返回 NULL，并把原因写进 err
 ObjFile *object_read(const char *path, char *err, size_t errcap);
 
+// ========== 链接选项 ==========
+// 段的起点。不设时 .text 从 0 起，其余段紧随前一段（各自对齐后）。
+typedef struct {
+    bool     base_set[SEC_COUNT];
+    uint32_t base[SEC_COUNT];
+} LdOpts;
+
 // ========== 链接核心 ==========
 // 段排布 → 符号解析 → 重定位回填 → 拼镜像。
 // 旧路径（as 直接出 hex）就是拿"只有一个元素"的数组调它一次，所以现有全部
-// 测试从第一天起就在覆盖这段代码。
+// 测试从第一天起就在覆盖这段代码。opts 可为 NULL（全默认基址）。
 // 报错用各 .o 自己的 name 字段，所以不需要再传诊断名。
-bool ldcore_link(ObjFile **objs, size_t nobj, Image *img);
+bool ldcore_link(ObjFile **objs, size_t nobj, Image *img, const LdOpts *opts);
 
 // 入口符号校验：当前硬件复位向量硬连线到 0（rtl-design/pcptr.v:35），镜像从
 // 别处启动根本跑不起来，所以入口不是 0 要报错而不是默默生成。
