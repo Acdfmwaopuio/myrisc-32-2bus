@@ -8,7 +8,6 @@
 #include <stdbool.h>
 
 // ========== 符号表 ==========
-#define MAX_SYMBOLS 1024
 #define MAX_LABEL_LEN 64
 
 typedef struct {
@@ -16,13 +15,24 @@ typedef struct {
     uint32_t address;
 } Symbol;
 
+// 动态数组。原来是 entries[MAX_SYMBOLS] 定长 1024 —— 多文件链接必然超。
 typedef struct {
-    Symbol entries[MAX_SYMBOLS];
+    Symbol *entries;
     size_t count;
+    size_t cap;
 } SymbolTable;
 
 static void symtab_init(SymbolTable *st) {
+    st->entries = NULL;
     st->count = 0;
+    st->cap = 0;
+}
+
+static void symtab_free(SymbolTable *st) {
+    free(st->entries);
+    st->entries = NULL;
+    st->count = 0;
+    st->cap = 0;
 }
 
 static bool symtab_add(SymbolTable *st, const char *name, uint32_t addr) {
@@ -33,12 +43,21 @@ static bool symtab_add(SymbolTable *st, const char *name, uint32_t addr) {
         }
     }
     
-    if (st->count >= MAX_SYMBOLS) {
-        fprintf(stderr, "错误：符号表已满\n");
-        return false;
+    if (st->count == st->cap) {
+        size_t ncap = st->cap ? st->cap * 2 : 64;
+        Symbol *ne = realloc(st->entries, ncap * sizeof(Symbol));
+        if (!ne) {
+            fprintf(stderr, "错误：内存分配失败（符号表）\n");
+            return false;
+        }
+        st->entries = ne;
+        st->cap = ncap;
     }
     
     strncpy(st->entries[st->count].name, name, MAX_LABEL_LEN - 1);
+    // strncpy 在源串不短于 n 时不补 '\0'，而这里的目标是未初始化的堆内存，
+    // 所以必须自己封口，否则 strcmp 会读过界
+    st->entries[st->count].name[MAX_LABEL_LEN - 1] = '\0';
     st->entries[st->count].address = addr;
     st->count++;
     return true;
@@ -55,9 +74,6 @@ static bool symtab_find(SymbolTable *st, const char *name, uint32_t *addr) {
 }
 
 // ========== Parser 状态 ==========
-#define MAX_CODE_WORDS 4096
-#define MAX_CODE_BYTES (65536)
-
 typedef struct {
     Token *tokens;
     size_t pos;
@@ -66,10 +82,13 @@ typedef struct {
     uint32_t pc;
     uint32_t org_addr;
     
-    // 字节流输出
+    // 字节流输出。动态增长：旧代码是固定 MAX_CODE_BYTES(65536) 且
+    // emit_byte 不查边界，超过 64KB 就静默越界写堆。
     uint8_t *code_bytes;
     uint32_t *byte_addrs;
     size_t byte_count;
+    size_t byte_cap;
+    bool oom;               // 分配失败置位，由 pass 结束后统一检查
     
     // 段跟踪（预留）
     enum { SEC_TEXT, SEC_DATA, SEC_RODATA } current_section;
@@ -173,7 +192,22 @@ static bool parse_operand(Parser *p, Operand *op) {
 }
 
 // ========== 字节发射辅助函数 ==========
+// 按需倍增。分配失败时不逐个调用点判 bool —— 那样 14 处 emit_byte 会把编码
+// 逻辑淹没在错误处理里 —— 而是置 oom 停写，pass 结束后统一检查一次。理由：
+// OOM 一旦发生，整个 pass 的结果已经作废，中途多写几个字节毫无意义。
 static void emit_byte(Parser *p, uint8_t val) {
+    if (p->byte_count == p->byte_cap) {
+        size_t ncap = p->byte_cap ? p->byte_cap * 2 : 4096;
+        // 注意：realloc 成功后旧指针即失效，所以必须立刻回写，不能等第二次
+        // realloc 也成功了再一起赋值
+        uint8_t *nb = realloc(p->code_bytes, ncap);
+        if (!nb) { p->oom = true; return; }
+        p->code_bytes = nb;
+        uint32_t *na = realloc(p->byte_addrs, ncap * sizeof(uint32_t));
+        if (!na) { p->oom = true; return; }
+        p->byte_addrs = na;
+        p->byte_cap = ncap;
+    }
     p->code_bytes[p->byte_count] = val;
     p->byte_addrs[p->byte_count] = p->pc;
     p->byte_count++;
@@ -1036,7 +1070,13 @@ int parser_file(const char *input_path, const char *output_path, OutputFormat fo
     Lexer lex;
     lexer_init(&lex, src);
     
-    Token *tokens = malloc(sizeof(Token) * 8192);
+    // token 数组动态增长。上界用"源字符数"当断言而不是随手定一个数：每个
+    // token 至少吃掉一个字符，所以 token 数超过字符数只可能是词法器没有
+    // 前进（内部错误）—— 据此报错，而不是像原来那样靠 8192 这个魔数兜底
+    // （那个上限一超就静默截断 token 流）
+    size_t src_len = strlen(src);
+    size_t token_cap = 1024;
+    Token *tokens = malloc(sizeof(Token) * token_cap);
     if (!tokens) {
         fprintf(stderr, "错误：内存分配失败\n");
         free(src);
@@ -1045,10 +1085,29 @@ int parser_file(const char *input_path, const char *output_path, OutputFormat fo
     
     size_t token_count = 0;
     Token tok;
-    do {
+    for (;;) {
+        if (token_count == token_cap) {
+            if (token_count > src_len) {
+                fprintf(stderr, "错误：词法分析未前进（token 数已超过源字符数 %zu）\n",
+                        src_len);
+                free(tokens);
+                free(src);
+                return -1;
+            }
+            token_cap *= 2;
+            Token *nt = realloc(tokens, sizeof(Token) * token_cap);
+            if (!nt) {
+                fprintf(stderr, "错误：内存分配失败\n");
+                free(tokens);
+                free(src);
+                return -1;
+            }
+            tokens = nt;
+        }
         tok = lexer_next_token(&lex);
         tokens[token_count++] = tok;
-    } while (tok.type != TOK_EOF && token_count < 8192);
+        if (tok.type == TOK_EOF) break;
+    }
     
     Parser parser = {0};
     parser.tokens = tokens;
@@ -1060,22 +1119,21 @@ int parser_file(const char *input_path, const char *output_path, OutputFormat fo
     symtab_init(&symtab);
     parser.symtab = &symtab;
     
-    // 字节流缓冲区
-    uint8_t *code_bytes = malloc(MAX_CODE_BYTES);
-    if (!code_bytes) { fprintf(stderr, "错误：内存分配失败\n"); free(tokens); free(src); return -1; }
-    uint32_t *byte_addrs = malloc(MAX_CODE_BYTES * sizeof(uint32_t));
-    if (!byte_addrs) { fprintf(stderr, "错误：内存分配失败\n"); free(code_bytes); free(tokens); free(src); return -1; }
-    parser.code_bytes = code_bytes;
-    parser.byte_addrs = byte_addrs;
+    // 字节流缓冲区交给 emit_byte 按需分配，这里只清零状态
+    parser.code_bytes = NULL;
+    parser.byte_addrs = NULL;
     parser.byte_count = 0;
+    parser.byte_cap = 0;
+    parser.oom = false;
     parser.current_section = SEC_TEXT;
     
     uint32_t initial_org = parser.org_addr;
     
     if (!pass1_collect_symbols(&parser)) {
         fprintf(stderr, "第一趟扫描失败\n");
-        free(code_bytes);
-        free(byte_addrs);
+        free(parser.code_bytes);
+        free(parser.byte_addrs);
+        symtab_free(&symtab);
         free(tokens);
         free(src);
         return -1;
@@ -1083,10 +1141,12 @@ int parser_file(const char *input_path, const char *output_path, OutputFormat fo
     
     parser.org_addr = initial_org;
     
-    if (!pass2_generate_code(&parser)) {
-        fprintf(stderr, "第二趟扫描失败\n");
-        free(code_bytes);
-        free(byte_addrs);
+    if (!pass2_generate_code(&parser) || parser.oom) {
+        fprintf(stderr, parser.oom ? "错误：生成代码时内存分配失败\n"
+                                   : "第二趟扫描失败\n");
+        free(parser.code_bytes);
+        free(parser.byte_addrs);
+        symtab_free(&symtab);
         free(tokens);
         free(src);
         return -1;
@@ -1094,18 +1154,20 @@ int parser_file(const char *input_path, const char *output_path, OutputFormat fo
     
     int result;
     if (format == FORMAT_HEX) {
-        result = output_hex(output_path, code_bytes, parser.byte_addrs, parser.byte_count);
+        result = output_hex(output_path, parser.code_bytes, parser.byte_addrs,
+                            parser.byte_count);
     } else {
         FILE *out = fopen(output_path, "wb");
         if (!out) {
             fprintf(stderr, "错误：无法打开输出文件 '%s'\n", output_path);
-            free(code_bytes);
-            free(byte_addrs);
+            free(parser.code_bytes);
+            free(parser.byte_addrs);
+            symtab_free(&symtab);
             free(tokens);
             free(src);
             return -1;
         }
-        fwrite(code_bytes, 1, parser.byte_count, out);
+        fwrite(parser.code_bytes, 1, parser.byte_count, out);
         fclose(out);
         result = 0;
     }
@@ -1124,8 +1186,9 @@ int parser_file(const char *input_path, const char *output_path, OutputFormat fo
         }
     }
     free(tokens);
-    free(code_bytes);
-    free(byte_addrs);
+    free(parser.code_bytes);
+    free(parser.byte_addrs);
+    symtab_free(&symtab);
     free(src);
     return result;
 }
