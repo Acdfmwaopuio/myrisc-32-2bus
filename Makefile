@@ -2,7 +2,7 @@
         just_run flash board_clean clean clean-vvp \
         cputb-remote test_intr commit test_hscb_ram build_asm test_c_language \
         usart_ctrl_tb full_c_compile fifo vpi cputb-dbgr-v2-vpi \
-        cputb-dbgr-v2-vpi-run usart1_tty_use dbg-sim
+        cputb-dbgr-v2-vpi-run usart1_tty_use dbg-sim jal-tb
 
 # 仓库根相对当前 Makefile 的位置。
 # 板卡目录（如 tops/blinky/）在 include 本文件之前把它覆盖为 ../..，
@@ -154,6 +154,17 @@ dbg-sim: $(dbg_hex)
 	iverilog -D DBG -D test $(rtl_inc) -s dbg_tb \
 	  -o $(SIM_DIR)/dbg_tb.vvp $(srcs) $(dbg_srcs) $(ROOT)/tbs/dbg-tb.v
 	cd $(ROOT) && vvp $(SIM_DIR)/dbg_tb.vvp
+
+# ==== jal 返回地址回写的回归测试 ====
+# 仓库里所有程序都只用 `jal zero` 当跳转，所以这个 bug 一直测不出来；
+# 这支程序（tops/dbg/prog/jal_call.s）真的做了函数调用与返回。
+# 程序走 virt_sram 的 /tmp/main.hex 约定，所以这里会覆盖那个文件（它是 tmpfs 里的
+# 中间产物，综合规则每次都会重新 cp 过去）。
+# -D test 必须带：virt_sram 先把 RAM 清零，否则程序没写过的字是 x，判据失效。
+jal-tb:
+	$(assembler) -i $(ROOT)/tops/dbg/prog/jal_call.s -o /tmp/main.hex -f hex
+	iverilog -D test $(rtl_inc) -s jal_tb -o $(SIM_DIR)/jal_tb.vvp $(srcs) $(ROOT)/tbs/jal-tb.v
+	cd $(ROOT) && vvp $(SIM_DIR)/jal_tb.vvp
 
 fifo:
 	cd devices/virt-usart-term/ && rm in out -f && mkfifo in out
