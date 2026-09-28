@@ -28,7 +28,9 @@
 //   tools/assembler/bin/myrisc32-none-abi-as -i tops/blinky/gpio_blink.s \
 //        -o /tmp/dbg_program.hex -f hex
 //   iverilog -D DBG -D test -I rtl-design -s dbg_tb -o /tmp/dbg_tb.vvp \
-//        <rtl_srcs + sim_dev_srcs> tbs/dbg-tb.v
+//        <rtl_srcs + sim_dev_srcs + dbg_srcs> tbs/dbg-tb.v
+//   （dbg_srcs = tops/dbg/dbg_top.v + devices/std-uart/*，见 Makefile：
+//     DM 自成一套放在 tops/dbg/ 下，不进公共 rtl_srcs）
 //   cd <仓库根> && vvp /tmp/dbg_tb.vvp
 //   （vvp 必须从仓库根跑：镜像用绝对路径 /tmp/dbg_program.hex，
 //     而 mcode_ctrl_v2 用的是相对路径 ./data/*.hex）

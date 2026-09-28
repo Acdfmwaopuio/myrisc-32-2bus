@@ -1,0 +1,48 @@
+# Tang Nano 20K 板级构建 —— 带硬件调试模块（DM）的 CPU
+#
+#   cd tops/dbg && make              综合+布局布线+打包 (产物默认在 /tmp)
+#   make build_save=1                产物落到 build/ 留档（要烧写/复用比特流时用）
+#   make just_run                    下载到 SRAM（掉电即失）
+#   make flash                       烧到 Flash（掉电保留）
+#   make check                       iverilog 语法/连接检查
+#   make dbg-sim                     DM 的仿真自查（不需要板子，39 项检查）
+#   make user_flags="-D CLK_27M"     CPU 时钟直连 27MHz（fmax 临界）
+#   make user_flags="-D USE_USART"   带上片上 usart
+#
+# 本板卡与 tops/blinky 的差异有四处：
+#   1. 顶层 pico_dbg_top.v：多引出 dbg_rx/dbg_tx，rst 换成验证过的 88；
+#   2. 约束 dbg.cst：新增 pin 70/69；
+#   3. 固定打开 -D DBG（见下面的 extra_flags），并因此把 DM 的源文件
+#      （tops/dbg/dbg.v + devices/std-uart/*，即根 Makefile 里的 dbg_srcs）
+#      并进源文件清单 —— 用 board_extra_srcs，必须在 include 之前给（递归变量）。
+#   4. 产物名前缀换成 pico_dbg，免得和 blinky 的产物在 /tmp 下混在一起。
+#
+# 程序镜像：prog 指定的 hex 会在综合前拷到 /tmp/main.hex，作为**上电缺省镜像**
+# （virt_sram.v 的 $readmemh("/tmp/main.hex")）。默认复用 blinky 的 gpio_blink.s
+# —— 它写 0x0001_0800 的 bit0，正好是 pin 15 上的 LED0，下载完一眼能看出跑没跑。
+# 注意：这里的镜像**不是**唯一的程序来源，日常迭代走主机下载（HALT → BURST_W → RESET），
+# 下载只是把 RAM 覆盖掉。
+#
+# 源文件清单、工具链与 Gowin 规则都在仓库根 Makefile 里，本文件只描述板级差异。
+# 相对路径以「执行 make 的目录」为基准，故须在本目录内执行。
+
+ROOT := ../..
+.DEFAULT_GOAL := bit
+
+top_src := pico_dbg_top.v
+cst     := dbg.cst
+out_tag := pico_dbg
+
+# 本板卡要 DM，所以把 dbg_srcs 并进来。
+# 用递归变量（= 而不是 :=）：dbg_srcs 是在 include 进来的根 Makefile 里定义的，
+# 立即展开会拿到空值。
+board_extra_srcs = $(dbg_srcs)
+
+# -D DBG 固定加上；其它开关用 user_flags 传，**不要直接覆盖 extra_flags** ——
+# 那样会把 -D DBG 冲掉，DM 会被整块裁掉，现象是"串口完全没反应"，很难查。
+user_flags  ?=
+extra_flags := -D DBG $(user_flags)
+
+board_asm := $(ROOT)/tops/blinky/gpio_blink.s
+
+include $(ROOT)/Makefile

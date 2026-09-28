@@ -1,0 +1,567 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""dbg 主机工具 —— 通过板载串口和硬件调试模块（tops/dbg/dbg.v）对话
+
+两件事都在这个脚本里：
+    1. 验收自检：链路 / 停机互斥 / RAM 读写自检
+    2. 分时换程序：把多支程序分别下载进 RAM 各跑 N 秒（"换程序不重综合"的现场演示）
+
+链路
+----
+    PC --USB--> 板载调试器 --pin 70/69--> FPGA 的 dbg_rx / dbg_tx
+
+    115200 是板级顶层里 dbg_reload 的值换算出来的（13.5MHz / 117）。
+    若用 `make user_flags="-D CLK_27M"` 重新综合过，波特率不变（那边换成了 233），
+    不用改本脚本。
+
+协议（与 tops/uart-mem 同一套，小端）
+------------------------------------
+    请求 10 字节: op(1) | addr(4) | data(4) | sum(1)
+    响应  6 字节: status(1) | data(4) | sum(1)
+    sum = 帧内除 sum 自身以外所有字节之和 & 0xFF
+
+    0x00 PING      data = 0x0011_4514
+    0x10 LB        data = {24'h0, mem[addr]}
+    0x20 SB        写一个字节，data = {24'h0, 写入值}
+    0x30 HALT      掐停 CPU 时钟（状态保留）
+    0x31 RESUME    放开时钟，原地继续
+    0x32 RESET     CPU 复位并从 PC=0 重跑
+    0x40 BURST_W   addr=基址、data=长度；随后 len 个字节流式写入
+                   响应 data = {收到的字节数[15:0], 16 位累加和[15:0]}
+
+    status: 00 OK / 01 SUM_ERR / 02 BAD_OP / 03 TMO / 04 BAD_ADDR / 05 NOT_HALT
+
+为什么要整笔重传
+----------------
+    板载串口没有 CRC、没有差分，实测会偶发单字节错位（tops/uart-mem/test_mem.py
+    顶部记录了现象）。这里所有命令都是可整体重发的幂等操作，所以失败就整笔重发。
+
+    但**流式块失败之后必须先等 DM 的字节间超时到点**再重发：丢字节时 DM 还在
+    P_RXL 等第 len 个字节，这时把重发的请求帧发过去，它的头几个字节会被当成
+    上一块的残余载荷吃掉，于是越重越乱。dbg.v 的 TMO_BURST 是 1600 个位周期
+    （13.5MHz/115200 下约 14ms），这里统一等 50ms。
+
+它测什么
+--------
+    [1] PING                        链路通不通、帧格式/字节序对不对
+    [2] 运行中 LB/SB -> NOT_HALT     DM 的总线互斥保护生效（CPU 跑着时不许抢总线）
+    [3] HALT 之后总线才可用          停机是真的停住了（否则 [4][5] 都会回 NOT_HALT）
+    [4] RAM 字节读写自检             含 byte_en 隔离与"不许别名"两条，专抓整字被写
+    [5] BURST_W 下载程序             字节数与 16 位累加和要和主机侧算的一致
+    [6] 逐字节回读比对               下载进去的东西和本地镜像完全一致
+    [7] RESET -> 跑起来              人眼确认：下载的程序真的在跑
+    [8] 跑起来之后又回 NOT_HALT     放开时钟是真的放开了（对称于 [2]）
+
+    [5]~[8] 对**每一支**程序各做一遍，也就是"分时换程序"：每支都是
+        HALT -> 流式下载 -> 逐字节回读校验 -> RESET -> 跑 N 秒。
+        默认那两支（prog/blink_2x.s、prog/blink_half.s）与 tops/blinky/gpio_blink.s
+        只差两处延时立即数（偏移 18/38），所以 LED 节奏的变化只可能来自那一笔下载 ——
+        这是"换程序不重综合"最直观的现场演示：全程同一个比特流，没有烧板。
+
+    --dark 会追加一条最能说明问题的判定测试：往 RAM 下载全 0 再 RESET，
+    LED 应该**停止闪烁**（因为全 0 指令是取指公操作，程序再也不写 gpio 了）；
+    跑完自动把真镜像装回去，LED 恢复闪。这条不依赖任何机器码语义，纯看现象，
+    是"RAM 里的内容真的决定了 CPU 在跑什么"的直接证据。
+
+用法
+----
+    python3 tops/dbg/dbg_host.py                       # 默认 /dev/ttyUSB1，两支程序各 5 秒
+    python3 tops/dbg/dbg_host.py --secs 8              # 每支跑 8 秒
+    python3 tops/dbg/dbg_host.py --prog a.s --prog b.s # 换成自己的程序（可重复）
+    python3 tops/dbg/dbg_host.py --dark                # 追加全 0 判定测试
+    python3 tops/dbg/dbg_host.py --restore             # 跑完把 gpio_blink 装回去
+    python3 tops/dbg/dbg_host.py --no-download         # 只验链路与 RAM 自检
+"""
+
+import argparse
+import os
+import subprocess
+import sys
+import time
+
+try:
+    import serial
+    from serial.tools import list_ports
+except ImportError:
+    sys.exit("需要 pyserial：pip install pyserial")
+
+# ---------------------------------------------------------------- 协议常量
+OP_PING   = 0x00
+OP_LB     = 0x10
+OP_SB     = 0x20
+OP_HALT   = 0x30
+OP_RESUME = 0x31
+OP_RESET  = 0x32
+OP_BW     = 0x40
+
+ST_OK       = 0x00
+ST_SUM_ERR  = 0x01
+ST_BAD_OP   = 0x02
+ST_TMO      = 0x03
+ST_BAD_ADDR = 0x04
+ST_NOT_HALT = 0x05
+
+ST_NAME = {ST_OK: "OK", ST_SUM_ERR: "SUM_ERR", ST_BAD_OP: "BAD_OP",
+           ST_TMO: "TMO", ST_BAD_ADDR: "BAD_ADDR", ST_NOT_HALT: "NOT_HALT"}
+
+PING_MAGIC = 0x00114514
+
+# dbg.v 里 RAM_LIMIT 默认 0x0001_0000：只有低 64KB 是内存窗口
+RAM_LIMIT = 0x00010000
+
+# 必须 > dbg.v 的 TMO_BURST（1600 个位周期 ≈ 14ms @13.5MHz/115200）。
+# 流式块失败后要等 DM 自己超时退出 P_RXL，再重发整条。
+BURST_TMO_S = 0.05
+
+
+def sum8(bs):
+    return sum(bs) & 0xFF
+
+
+def frame(op, addr=0, data=0):
+    """组一个 10 字节请求帧（小端）"""
+    b = [op,
+         addr & 0xFF, (addr >> 8) & 0xFF, (addr >> 16) & 0xFF, (addr >> 24) & 0xFF,
+         data & 0xFF, (data >> 8) & 0xFF, (data >> 16) & 0xFF, (data >> 24) & 0xFF]
+    return bytes(b + [sum8(b)])
+
+
+# ---------------------------------------------------------------- 主机侧
+class Dbg:
+    def __init__(self, port, baud, tries, verbose):
+        self.baud = baud
+        self.tries = tries
+        self.verbose = verbose
+        self.tmo_resp = 0.5          # 一笔响应最多等这么久（含 USB 往返）
+        try:
+            self.ser = serial.Serial(port, baud, timeout=0.05)
+        except serial.SerialException as e:
+            others = "\n    ".join(
+                "%s  %s" % (p.device, p.description) for p in list_ports.comports())
+            sys.exit("打不开 %s：%s\n  当前可见串口：\n    %s\n"
+                     "  （调试器通常是第二个通道：FT2232 的 .1 -> /dev/ttyUSB1）"
+                     % (port, e, others))
+        self.n_retry = 0
+
+    def drain(self, t=0.05):
+        """丢掉半截/错位的残留字节。
+
+        不丢的话，上一笔剩下的几个字节会被当成下一笔响应的开头，一路错位下去 ——
+        实测里"偶发错误"很容易因此变成"连续几笔都对不上"。
+        """
+        t0 = time.time()
+        while time.time() - t0 < t:
+            if not self.ser.read(64):
+                time.sleep(0.001)
+
+    def _read_n(self, n, timeout):
+        buf = b""
+        t0 = time.time()
+        while len(buf) < n and time.time() - t0 < timeout:
+            buf += self.ser.read(n - len(buf))
+        return buf
+
+    def _raw(self, payload, timeout):
+        self.ser.reset_input_buffer()
+        self.ser.write(payload)
+        self.ser.flush()
+        return self._read_n(6, timeout)
+
+    def _ok_resp(self, r):
+        return len(r) == 6 and sum8(r[:5]) == r[5]
+
+    def cmd(self, op, addr=0, data=0, tries=None):
+        """一笔请求 -> (status, data, 尝试次数)；帧坏/超时返回 (None, None, n)"""
+        tries = tries or self.tries
+        r = b""
+        for i in range(1, tries + 1):
+            r = self._raw(frame(op, addr, data), self.tmo_resp)
+            if self.verbose:
+                print("      tx=%s rx=%s" % (frame(op, addr, data).hex(), r.hex() or "(无)"))
+            if self._ok_resp(r):
+                if i > 1:
+                    self.n_retry += i - 1
+                return r[0], int.from_bytes(r[1:5], "little"), i
+            self.drain()
+        self.n_retry += tries - 1
+        return None, None, tries
+
+    # ---- 语义化的几个 ----
+    def ping(self):
+        return self.cmd(OP_PING)
+
+    def halt(self):
+        return self.cmd(OP_HALT)
+
+    def resume(self):
+        return self.cmd(OP_RESUME)
+
+    def reset(self):
+        return self.cmd(OP_RESET)
+
+    def lb(self, addr):
+        return self.cmd(OP_LB, addr)
+
+    def sb(self, addr, val):
+        return self.cmd(OP_SB, addr, val & 0xFFFFFFFF)
+
+    def burst_w(self, base, payload, tries=None):
+        """流式写一段连续字节。返回 (count, sum16, 尝试次数, 最后一次 status)
+
+        请求帧和载荷**一次 write 出去**：不给中间留空隙，DM 那边就不必靠长超时兜。
+        """
+        tries = tries or self.tries
+        req = frame(OP_BW, base, len(payload))
+        tmo = 1.0 + len(payload) * 10.0 / self.baud
+        status = None
+        for i in range(1, tries + 1):
+            r = self._raw(req + payload, tmo)
+            if self.verbose:
+                print("      burst tx=%d+%d rx=%s" % (len(req), len(payload), r.hex() or "(无)"))
+            if self._ok_resp(r):
+                status = r[0]
+                if status == ST_OK:
+                    d = int.from_bytes(r[1:5], "little")
+                    if i > 1:
+                        self.n_retry += i - 1
+                    return (d >> 16) & 0xFFFF, d & 0xFFFF, i, status
+            # 失败：DM 可能还卡在 P_RXL 等剩余的载荷，等它自己超时退出再重发整条
+            time.sleep(BURST_TMO_S)
+            self.drain()
+        self.n_retry += tries - 1
+        return None, None, tries, status
+
+
+# ---------------------------------------------------------------- hex 解析
+def load_hex(path):
+    """读汇编器输出的 byte-level hex（带 @addr 与 // 注释），返回 {addr: byte}
+
+    这就是 virt_sram.v 用 $readmemh 读的那份格式：`@` 给地址，之后每行一个字节。
+    行内超过 2 个十六进制数字的按**大端**拆成多个字节（与 $readmemh 对"字"的处理一致）。
+    """
+    mem = {}
+    addr = 0
+    with open(path) as f:
+        for lineno, line in enumerate(f, 1):
+            line = line.split("//")[0].strip()
+            if not line:
+                continue
+            if line.startswith("@"):
+                try:
+                    addr = int(line[1:].strip(), 16)
+                except ValueError:
+                    sys.exit("%s:%d: 坏的 @ 地址：%r" % (path, lineno, line))
+                continue
+            for tok in line.split():
+                if len(tok) % 2:
+                    tok = "0" + tok
+                try:
+                    bs = bytes.fromhex(tok)
+                except ValueError:
+                    sys.exit("%s:%d: 坏的十六进制：%r" % (path, lineno, tok))
+                for b in bs:
+                    mem[addr] = b
+                    addr += 1
+    if not mem:
+        sys.exit("%s: 一个字节都没读到" % path)
+    return mem
+
+
+def image_bytes(mem, base=None, end=None):
+    """把 {addr: byte} 压成连续的一段字节；空洞补 0（并报告）"""
+    lo = min(mem) if base is None else base
+    hi = max(mem) + 1 if end is None else end
+    holes = [a for a in range(lo, hi) if a not in mem]
+    if holes:
+        print("    注意：镜像在 %d 个地址上有空洞，按 0 填（$readmemh 是保留原值，"
+              "这里为了流式写只能填 0）" % len(holes))
+    return lo, bytes(mem.get(a, 0) for a in range(lo, hi))
+
+
+def assemble(as_src, out_hex):
+    """现场汇编一份 .s（与 Makefile 里 board_hex 那一步等价）"""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    asm = os.path.join(root, "tools/assembler/bin/myrisc32-none-abi-as")
+    if not os.path.exists(asm):
+        sys.exit("找不到汇编器 %s；程序必须能汇编才能下载" % asm)
+    r = subprocess.run([asm, "-i", as_src, "-o", out_hex, "-f", "hex"],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit("汇编失败：\n%s%s" % (r.stdout, r.stderr))
+    print("    汇编 %s -> %s" % (as_src, out_hex))
+    return out_hex
+
+
+# ---------------------------------------------------------------- 测试脚手架
+class T:
+    def __init__(self):
+        self.n = 0
+        self.bad = 0
+
+    def ok(self, msg=u""):
+        print(u"ok  [%d] %s" % (self.n, msg))
+        self.n += 1
+
+    def fail(self, msg):
+        print(u"FAIL[%d] %s" % (self.n, msg))
+        self.n += 1
+        self.bad += 1
+
+    def chk(self, cond, msg, failmsg):
+        if cond:
+            self.ok(msg)
+        else:
+            self.fail(failmsg)
+        return cond
+
+
+def st_name(s):
+    return "----" if s is None else "%02x %s" % (s, ST_NAME.get(s, "?"))
+
+
+# ---------------------------------------------------------------- 主流程
+def main():
+    ap = argparse.ArgumentParser(
+        description="dbg 主机工具：链路 / 停机 / RAM 自检 + 分时换程序",
+        formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--port", default="/dev/ttyUSB1", help="默认 /dev/ttyUSB1")
+    ap.add_argument("--baud", type=int, default=115200)
+    ap.add_argument("--prog", action="append", default=None,
+                    help="要下载的 .s，可重复；默认 prog/blink_2x.s 和 prog/blink_half.s")
+    ap.add_argument("--secs", type=float, default=5.0, help="每支程序跑多久，默认 5 秒")
+    ap.add_argument("--no-download", action="store_true", help="只验链路与 RAM，不下载程序")
+    ap.add_argument("--dark", action="store_true",
+                    help="追加判定测试：下载全 0 -> RESET -> LED 应停住不闪（跑完自动恢复）")
+    ap.add_argument("--restore", action="store_true",
+                    help="跑完把 tops/blinky/gpio_blink.s 装回去（否则停在最后一支）")
+    ap.add_argument("--tries", type=int, default=10, help="单笔最多重传次数，默认 10")
+    ap.add_argument("-v", "--verbose", action="store_true", help="打印每笔的原始字节")
+    args = ap.parse_args()
+
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    t = T()
+
+    progs = args.prog or [os.path.join(root, "tops/dbg/prog/blink_2x.s"),
+                          os.path.join(root, "tops/dbg/prog/blink_half.s")]
+    for p in progs:
+        if not os.path.exists(p):
+            sys.exit("找不到 %s" % p)
+
+    print("端口 %s @ %d baud（单笔最多重传 %d 次）" % (args.port, args.baud, args.tries))
+    d = Dbg(args.port, args.baud, args.tries, args.verbose)
+    d.drain(0.3)
+
+    # ---- [1] 链路 ------------------------------------------------------------
+    st, dat, n = d.ping()
+    if not t.chk(st == ST_OK and dat == PING_MAGIC,
+                 "PING -> data=%08x" % (dat or 0),
+                 "PING 失败（status=%s data=%s）—— 先查串口是不是第二个通道、"
+                 "波特率是不是 115200" % (st_name(st), dat)):
+        print("\n=== FAIL: 链路就不通，后面的不用测了 ===")
+        return 1
+
+    # ---- [2] 运行中不许碰总线 -------------------------------------------------
+    st, _, _ = d.lb(0)
+    t.chk(st == ST_NOT_HALT, "运行中 LB -> NOT_HALT（DM 的总线互斥生效）",
+          "运行中 LB 竟然回了 %s；应该被 debug_stop 挡住" % st_name(st))
+    st, _, _ = d.sb(0, 0xA5)
+    t.chk(st == ST_NOT_HALT, "运行中 SB -> NOT_HALT",
+          "运行中 SB 竟然回了 %s" % st_name(st))
+
+    # ---- [3] HALT ------------------------------------------------------------
+    st, _, _ = d.halt()
+    t.chk(st == ST_OK, "HALT -> OK（此刻 LED 应该停住不闪了）",
+          "HALT 回了 %s" % st_name(st))
+    st, _, _ = d.lb(0)
+    t.chk(st == ST_OK, "停机后 LB 可用（说明时钟真的被钳住了）",
+          "HALT 之后 LB 还是 %s —— debug_stop 没生效" % st_name(st))
+
+    # ---- [4] RAM 字节读写自检 -------------------------------------------------
+    # 挑一个镜像之外的地址，先把原值存下来，测完还回去
+    scratch = 0x8000
+    orig = []
+    for a in range(scratch + 3, scratch + 8):
+        st, dat, _ = d.lb(a)
+        if st != ST_OK:
+            t.fail("读 scratch 0x%04x 失败：%s" % (a, st_name(st)))
+            break
+        orig.append((a, dat & 0xFF))
+    else:
+        t.ok("scratch 0x%04x..0x%04x 原值已记录 %s"
+             % (scratch + 3, scratch + 7, " ".join("%02x" % v for _, v in orig)))
+
+        st, dat, _ = d.sb(scratch + 5, 0x77)
+        st2, dat2, _ = d.lb(scratch + 5)
+        t.chk(st == ST_OK and st2 == ST_OK and dat2 == 0x77,
+              "SB/LB 0x%04x = 0x77" % (scratch + 5),
+              "SB/LB 不对：SB status=%s 读回=%s" % (st_name(st), dat2))
+
+        # byte_en 隔离：只该动被寻址的那一个字节（专抓"整字被写"）
+        bad = []
+        for a in (scratch + 3, scratch + 4, scratch + 6, scratch + 7):
+            st, dat, _ = d.lb(a)
+            if dat & 0xFF:
+                bad.append("0x%04x=%02x" % (a, dat & 0xFF))
+        t.chk(not bad, "byte_en 隔离：邻居字节没被写",
+              "邻居被写坏了：%s（byte_en 或道选错了）" % " ".join(bad))
+
+        # 不许别名：写两个不同地址要互不影响（专抓"按 addr[1:0] 选道"那种读写对称的错）
+        d.sb(scratch + 6, 0xC3)
+        d.sb(scratch + 8, 0xE5)
+        _, v1, _ = d.lb(scratch + 6)
+        _, v2, _ = d.lb(scratch + 8)
+        t.chk((v1 & 0xFF) == 0xC3 and (v2 & 0xFF) == 0xE5,
+              "不许别名：0x%04x=%02x 0x%04x=%02x" % (scratch + 6, v1 & 0xFF,
+                                                     scratch + 8, v2 & 0xFF),
+              "地址别名了：读回 %02x / %02x，期望 c3 / e5" % (v1 & 0xFF, v2 & 0xFF))
+
+        # 越界地址必须报错：北桥对未译码地址是"静默成功"，得 DM 自己查
+        st, _, _ = d.sb(RAM_LIMIT, 0x55)
+        t.chk(st == ST_BAD_ADDR, "越界 SB 0x%08x -> BAD_ADDR" % RAM_LIMIT,
+              "越界写回了 %s；DM 没查 RAM_LIMIT 就会变成静默丢数据" % st_name(st))
+
+        for a, v in orig:                    # 还原
+            d.sb(a, v)
+
+    # ---- [5]~[8] 分时换程序：每支都下载一次，各跑 N 秒 -------------------------
+    #   每支的序列：HALT -> BURST_W 流式下载 -> 逐字节回读校验 -> RESET -> 跑 N 秒。
+    #   程序之间还会做一次逐字节 diff 打出来 —— 默认那两支应该只差 2 个字节
+    #   （偏移 18/38 的延时立即数），这就是"LED 节奏的变化只来自那一笔下载"的依据。
+    if not args.no_download:
+        prev = None
+        for i, src in enumerate(progs):
+            name = os.path.basename(src)
+            print("\n    === [%d/%d] %s ===" % (i + 1, len(progs), name))
+
+            st, _, _ = d.halt()          # 第一支前已经 halt 过，对第二支是必须的
+            if st != ST_OK:
+                t.fail("HALT 失败：%s" % st_name(st))
+                return 1
+
+            hex_path = assemble(src, "/tmp/dbg_host_%d.hex" % i)
+            mem = load_hex(hex_path)
+            base, img = image_bytes(mem)
+            print("    镜像 %d 字节，地址 0x%08x..0x%08x"
+                  % (len(img), base, base + len(img) - 1))
+            if base != 0:
+                print("    注意：镜像不从 0 开始，而 RESET 之后 CPU 是从 PC=0 取指的")
+
+            # ---- [5] BURST_W ----
+            cnt, bsum, n, st = d.burst_w(base, img)
+            if not t.chk(st == ST_OK and cnt == len(img) and bsum == (sum(img) & 0xFFFF),
+                         "BURST_W 下载 %s：%d 字节，count=%s sum16=%s（重传 %d 次）"
+                         % (name, len(img), cnt,
+                            "0x%04x" % bsum if bsum is not None else "----", n - 1),
+                         "BURST_W 失败：status=%s count=%s sum16=%s，期望 count=%d sum16=0x%04x"
+                         % (st_name(st), cnt, bsum, len(img), sum(img) & 0xFFFF)):
+                print("\n=== FAIL：下载没成，下面不用比对了 ===")
+                return 1
+
+            # ---- [6] 逐字节回读比对 ----
+            diff = []
+            for k, v in enumerate(img):
+                st, dat, _ = d.lb(base + k)
+                if st != ST_OK or (dat & 0xFF) != v:
+                    diff.append("0x%04x: 写 %02x 读 %s" % (base + k, v, dat))
+                    if len(diff) >= 4:
+                        break
+            t.chk(not diff, "逐字节回读：%d 字节全等" % len(img),
+                  "回读不一致（最多列 4 处）：\n        " + "\n        ".join(diff))
+
+            if prev is not None:
+                dd = [(k, prev[k] if k < len(prev) else None,
+                       img[k] if k < len(img) else None)
+                      for k in range(max(len(prev), len(img)))
+                      if (prev[k] if k < len(prev) else None)
+                      != (img[k] if k < len(img) else None)]
+                print("        与上一份镜像的差异（%d 处）：%s"
+                      % (len(dd), "; ".join(
+                          "偏移 %d: %s -> %s"
+                          % (o, "--" if a is None else "%02x" % a,
+                             "--" if b is None else "%02x" % b) for o, a, b in dd[:6])))
+            prev = img
+
+            # ---- [7] RESET 让它跑起来 ----
+            st, _, _ = d.reset()
+            t.chk(st == ST_OK, "RESET -> OK（CPU 从 PC=0 开始跑 %s）" % name,
+                  "RESET 回了 %s" % st_name(st))
+            if i == 0:
+                print("        >>> 请看板子：LED 应该比上电那支**快一倍**")
+            else:
+                print("        >>> 请看板子：LED 应该比刚才**慢一倍**")
+            print("        >>> 跑 %.1f 秒（这期间主机不碰板子）..." % args.secs)
+            time.sleep(args.secs)
+
+            # ---- [8] 跑起来之后又该被挡住（对称于运行中的 [2]）----
+            st, _, _ = d.lb(0)
+            t.chk(st == ST_NOT_HALT, "跑起来之后 LB 又回 NOT_HALT（时钟真的放开了）",
+                  "跑起来之后 LB 还是 %s —— 时钟没放开" % st_name(st))
+
+        # ---- [9] --dark：全 0 判定测试 --------------------------------------
+        if args.dark:
+            print("\n=== 判定测试：往 RAM 写全 0，LED 应该停止闪烁 ===")
+            d.halt()
+            zeros = bytes(len(img))
+            cnt, bsum, n, st = d.burst_w(base, zeros)
+            if not t.chk(st == ST_OK and cnt == len(img),
+                         "下载 %d 个 0x00，count=%s" % (len(img), cnt),
+                         "下载全 0 失败：status=%s count=%s" % (st_name(st), cnt)):
+                return 1
+            d.reset()
+            print("        >>> 全 0 指令是取指公操作，程序不再写 gpio —— "
+                  "LED 应该**不再变化**（常亮或常灭都对，关键是别闪）")
+            print("        >>> 留 3 秒给你看，然后自动把真镜像装回去")
+            time.sleep(3.0)
+
+            d.halt()
+            cnt, bsum, n, st = d.burst_w(base, img)
+            t.chk(st == ST_OK and cnt == len(img), "真镜像装回，count=%s" % cnt,
+                  "恢复失败：status=%s" % st_name(st))
+            d.reset()
+            print("        >>> LED 应该又开始闪了")
+
+        # ---- [10] --restore：把基线程序装回去 -------------------------------
+        # 不加这个开关的话，跑完停在最后一支上（默认是慢的那支），
+        # 过一会儿再看板子容易以为出问题了。
+        if args.restore:
+            print("\n=== --restore：把 gpio_blink 装回去 ===")
+            base_src = os.path.join(root, "tops/blinky/gpio_blink.s")
+            d.halt()
+            assemble(base_src, "/tmp/dbg_host_restore.hex")
+            _, bimg = image_bytes(load_hex("/tmp/dbg_host_restore.hex"))
+            cnt, bsum, n, st = d.burst_w(0, bimg)
+            t.chk(st == ST_OK and cnt == len(bimg), "gpio_blink 装回，count=%s" % cnt,
+                  "恢复失败：status=%s" % st_name(st))
+            d.reset()
+            print("        >>> LED 回到上电那支的节奏")
+
+    else:
+        # --no-download：没动过程序，但 CPU 已经被 halt 了，把它放回去，
+        # 否则板子会一直停着（LED 不闪），看起来像把板子弄坏了。
+        st, _, _ = d.resume()
+        t.chk(st == ST_OK, "RESUME -> OK（把 CPU 放回去继续跑原来的程序）",
+              "RESUME 回了 %s" % st_name(st))
+
+    # ---- 汇总 ----------------------------------------------------------------
+    print()
+    if t.bad == 0:
+        print("=== PASS：%d 项全过（含重传 %d 次）===" % (t.n, d.n_retry))
+        if d.n_retry:
+            print("    重传是正常的：板载串口没有 CRC，偶发单字节错位靠整笔重发兜住。")
+        if not args.no_download and not args.dark:
+            print("    想拿到\"RAM 内容真的决定 CPU 在跑什么\"的直接证据，加 --dark 再跑一次：")
+            print("      下载全 0 -> RESET -> LED 应停住不闪 -> 自动恢复成闪。")
+        if not args.no_download and not args.restore:
+            print("    板子现在停在最后一支程序上（%s）；加 --restore 可以装回 gpio_blink。"
+                  % os.path.basename(progs[-1]))
+    else:
+        print("=== FAIL：%d/%d 项没过（含重传 %d 次）===" % (t.bad, t.n, d.n_retry))
+    return 1 if t.bad else 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print("\n中断。板子可能停在 HALT，重新跑一次脚本或按按键复位即可。")
+        sys.exit(130)

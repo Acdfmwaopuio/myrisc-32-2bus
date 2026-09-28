@@ -54,7 +54,7 @@ module myrisc32_soc#
    wire [3:0]  dbg_req_byte_en;
    wire        dbg_stop, dbg_cpu_rst;
 
-   dbg_top #(.RELOAD(dbg_reload)) dbg(
+   dbg #(.RELOAD(dbg_reload)) dm(
 	     .clk(clk), .rst(rst),
 	     .uart_rx(dbg_rx), .uart_tx(dbg_tx),
 	     //执行控制

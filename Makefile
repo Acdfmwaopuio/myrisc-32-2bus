@@ -22,9 +22,24 @@ RTL_DIR = $(ROOT)/rtl-design
 rtl_srcs ?= \
   $(addprefix $(RTL_DIR)/,instruction_decoder.v pcptr.v cpu_2bus_ver.v instr_reg.v \
     regf.v mcode_ctrl_v2.v soc_v2.v intr_ctrl.v north_bridge_v2.v gpio_reg.v \
-    alu.v div32.v mul32.v handshake_bus_ram_64K.v virt_sram.v dbg_top.v) \
-  $(addprefix $(ROOT)/devices/std-uart/,uart_rx_std_impl.v uart_tx_std_impl.v) \
+    alu.v div32.v mul32.v handshake_bus_ram_64K.v virt_sram.v) \
   $(addprefix $(ROOT)/devices/usart/,fifo_32B.v usart-controller.v usart-rx.v usart-tx.v)
+
+# 调试子系统（DM 本体 + 它自己的 UART）自成一套，源文件放在 tops/dbg/ 下 ——
+# 与 tops/uart-mem 把 uart_mem_core.v 放在本目录是同一个组织方式。
+# 它只被 soc_v2.v 的 `ifdef DBG` 块例化，所以**不进 rtl_srcs**：默认板级构建
+# （blinky）的源文件清单与加调试之前一字不差，也不必解析这两个文件。
+# 需要 DBG 的地方（dbg-sim 目标、将来的 tops/dbg/Makefile）自己把它加进源文件列表。
+dbg_srcs = $(ROOT)/tops/dbg/dbg.v \
+           $(addprefix $(ROOT)/devices/std-uart/,uart_rx_std_impl.v uart_tx_std_impl.v)
+
+# 板卡可选的额外源文件：板卡目录在 include **之前**用递归变量给
+# （如 tops/dbg/Makefile 里的 `board_extra_srcs = $(dbg_srcs)`）。
+# 之所以要这个变量、而不是让板卡 include 之后去改 rtl_srcs：
+#   $(synth_file): $(board_srcs) $(prog)
+# 这个依赖列表在**解析时**就展开了，include 之后再改只会改到配方里的那一份，
+# 改不到依赖（同一个坑 tops/uart-test/Makefile 顶部有详细说明）。
+board_extra_srcs ?=
 
 # 仅仿真使用的设备模型（虚拟终端，被 tbs/debugger-v2/tb.v 等实例化）
 sim_dev_srcs = \
@@ -126,15 +141,19 @@ full_c_compile:
 # （下载程序 -> 复位 -> CPU 真的按下载的镜像跑起来）。
 # 镜像由汇编器现场生成到 $(SIM_DIR)（tmpfs），所以 gpio_blink.s 一改自动跟上。
 # vvp 必须从仓库根跑：镜像用绝对路径，而 mcode_ctrl_v2 用的是 ./data/*.hex。
-dbg_hex ?= $(SIM_DIR)/dbg_program.hex
+# 镜像路径在 tbs/dbg-tb.v 里是硬编码的 /tmp/dbg_program.hex
+# （与 virt_sram.v 硬编码 /tmp/main.hex 同一套约定），所以这里不跟 $(SIM_DIR) 走。
+dbg_hex ?= /tmp/dbg_program.hex
 
-$(dbg_hex): tops/blinky/gpio_blink.s
-	$(assembler) -i tops/blinky/gpio_blink.s -o $(dbg_hex) -f hex
+$(dbg_hex): $(ROOT)/tops/blinky/gpio_blink.s
+	$(assembler) -i $(ROOT)/tops/blinky/gpio_blink.s -o $(dbg_hex) -f hex
 
+# 路径全部用 $(ROOT)/... 拼：这样从仓库根和从 tops/dbg/ 里 make 都能跑。
+# vvp 必须 cd 到仓库根 —— mcode_ctrl_v2.v 用的是 ./data/*.hex 相对路径。
 dbg-sim: $(dbg_hex)
 	iverilog -D DBG -D test $(rtl_inc) -s dbg_tb \
-	  -o $(SIM_DIR)/dbg_tb.vvp $(srcs) tbs/dbg-tb.v
-	cd $(CURDIR) && vvp $(SIM_DIR)/dbg_tb.vvp
+	  -o $(SIM_DIR)/dbg_tb.vvp $(srcs) $(dbg_srcs) $(ROOT)/tbs/dbg-tb.v
+	cd $(ROOT) && vvp $(SIM_DIR)/dbg_tb.vvp
 
 fifo:
 	cd devices/virt-usart-term/ && rm in out -f && mkfifo in out
@@ -244,7 +263,7 @@ synth_file ?= $(BUILD_DIR)/$(out_tag)_syn.json
 pnr_file   ?= $(BUILD_DIR)/$(out_tag)_pnr.json
 bit_file   ?= $(BUILD_DIR)/$(out_tag).fs
 
-board_srcs = $(rtl_srcs) $(top_src)
+board_srcs = $(rtl_srcs) $(board_extra_srcs) $(top_src)
 
 # ---- 规则 ----
 all: $(bit_file)

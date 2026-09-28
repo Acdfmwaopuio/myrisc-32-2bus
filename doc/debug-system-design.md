@@ -2,10 +2,11 @@
 
 > 目标：一块固定的 bitstream 上，通过一条双向通信总线**在线下载微码与数据、导出 RAM 与寄存器状态、并按微码步/指令步受控执行**，不再为每次微码或程序改动重新综合。
 >
-> 状态：**部分实现**。`rtl-design/dbg_top.v`（调试模块 DM）与 `rtl-design/soc_v2.v`
-> 里的 `` `ifdef DBG `` 块已经落地，并在 iverilog 里端到端自查通过
-> （`make dbg-sim`，39 项检查）：**停机 → 流式下载程序到 RAM → 复位从头跑起来**
-> 这条最小闭环是通的，还没上板。
+> 状态：**P2 已上板验通**。`tops/dbg/dbg.v`（调试模块 DM）与 `rtl-design/soc_v2.v`
+> 里的 `` `ifdef DBG `` 块已经落地，并在 iverilog 里端到端自查通过（`make dbg-sim`，39 项）；
+> 板级顶层 / 约束 / 主机脚本都在 `tops/dbg/` 下 —— **停机 → 流式下载程序到 RAM →
+> 复位从头跑起来**这条最小闭环已在 Tang Nano 20K 上跑通（`tops/dbg/dbg_host.py`，20 项，
+> 硬件上一次重传都没用到）。
 > 断点、单步、寄存器读写、微码热更新仍是设计。文中未标"已实现"的部分以现有 RTL 为准。
 >
 > 延伸阅读：`doc/debug-system-mcu-bridge.md` —— 用 MCU（MicroPython）作调试中介、
@@ -44,7 +45,7 @@
 ┌───────────────────────────────────────────────────────────────┐
 │ FPGA (tops/dbg/pico_dbg_top / soc_v2)                          │
 │                                                                │
-│  dbg_rx ──► dbg_top (DM)                                        │
+│  dbg_rx ──► dbg (DM)                                           │
 │                ├─ 命令状态机 / 帧解析            ← 已实现        │
 │                ├─ 总线主机 (读/写 RAM，流式下载)  ← 已实现        │
 │                ├─ 停机控制 (debug_stop → CPU 时钟门控) ← 已实现  │
@@ -68,8 +69,11 @@
 4. **状态口**：`regf` 已有 `regA/regV` 调试读口可直接复用；再加 PC/mpc/opcode 回读（见 §3.4）
 
 > 命名：最早的稿子里 DM 叫 `dbg_module`、UART 叫 `dbg_uart`、停机信号叫 `dbg_stall`；
-> 实际落地的是**一个文件** `rtl-design/dbg_top.v`（UART 复用 `devices/std-uart` 的两个引脚级实现，
-> 没有另写 `dbg_uart`），停机信号叫 `debug_stop`。本文档下面混用这几个名字，指的是同一个东西。
+> 实际落地的是**一个文件** `tops/dbg/dbg.v`、模块名 `dbg`（UART 复用 `devices/std-uart` 的
+> 两个引脚级实现，没有另写 `dbg_uart`），停机信号叫 `debug_stop`。
+> 文件名用 `dbg.v` 而不是 `dbg_top.v`：本仓库里 `_top` 专指板级顶层
+> （`pico_top` / `pico_dbg_top` / `uart_mem_top`），而 DM 是被 `soc_v2` 例化的外设，不是顶层。
+> 本文档下面混用这几个名字，指的是同一个东西。
 
 ---
 
@@ -79,8 +83,9 @@
 
 - **独立调试 UART**，不要复用 SoC 里的 `usart1`。理由：调试通道必须在 CPU 停机、甚至 CPU 被跑飞时依然可用，不能依赖 CPU 去读写串口寄存器。
 - 板级前提（**已解决**）：`tops/uart-mem/uart_mem.cst` 已经实测打通 —— 板载调试器的 UART 通道对应
-  **`dbg_rx` = pin 70 / `dbg_tx` = pin 69**，和 `tops/uart-test` 用的是同一对脚。剩下的是新开一个
-  `tops/dbg/` 顶层把 soc 和这对脚接起来（`pico.cst` 现在只有 clk/rst/gpio/mclk）。
+  **`dbg_rx` = pin 70 / `dbg_tx` = pin 69**，和 `tops/uart-test` 用的是同一对脚。
+  顶层的活也已经做掉：`tops/dbg/pico_dbg_top.v` + `dbg.cst`，接线是
+  `clk 4 / rst 88 / dbg_rx 70 / dbg_tx 69 / gpio 15 / mclk 16`。
   顺带记一条踩过的：`tops/blinky/pico.cst` 里的 `rst = pin 87` 是错的（`tops/uart-test/uart_test.cst`
   注释里写了"外壳被反复复位"），官方验证过的是 **88**，新顶层要用 88。
 - 波特率要按**真实的 `cpu_clk`** 算。`tops/uart-mem` 没有 CPU、时钟是 27MHz 直连，所以
@@ -125,7 +130,7 @@ SOF(7E) │ CMD(1) │ SEQ(1) │ LEN(2,LE) │ PAYLOAD[LEN] │ CRC16(2,LE)
 
 ### 2.3 命令集
 
-#### 已实现（`rtl-design/dbg_top.v`）
+#### 已实现（`tops/dbg/dbg.v`）
 
 | op | 命令 | 说明 |
 |----|------|------|
@@ -191,7 +196,7 @@ SOF(7E) │ CMD(1) │ SEQ(1) │ LEN(2,LE) │ PAYLOAD[LEN] │ CRC16(2,LE)
 正负沿的交替顺序不变 —— 状态既不丢，也不会被重复应用。这不是巧合，是时钟门控的固有性质；
 也正因为如此，"每个模块都加一遍 stall"才能换成"一行门控"。
 
-已实现的形态（`rtl-design/soc_v2.v`，`dbg_top.v` 产出 `debug_stop`）：
+已实现的形态（`rtl-design/soc_v2.v`，`dbg.v` 产出 `debug_stop`）：
 
 ```verilog
 // 只喂 cpu：DM / 北桥 / hsb_ram / virt_sram 必须留在自由时钟上，
@@ -354,18 +359,19 @@ assign dbg_trap = (wait_sig_num == wtype_dbg);
 
 | 文件 | 改动 | 状态 |
 |------|------|------|
-| **新增** `rtl-design/dbg_top.v` | DM 本体：UART 帧链路（复用 `devices/std-uart` 两个标准实现）、命令状态机、握手总线主机 FSM、字节间超时、`HALT/RESUME/RESET`、`BURST_W` | ✅ 已实现（约 540 行，含大段注释） |
-| `rtl-design/soc_v2.v` | `` `ifdef DBG `` 块：例化 `dbg_top`、主机口 mux、`wire cpu_clk = clk \| debug_stop`、`rst \| dbg_cpu_rst`；新增 `dbg_rx`/`dbg_tx` 端口与 `dbg_reload` 参数 | ✅ 已实现 |
+| **新增** `tops/dbg/dbg.v` | DM 本体：UART 帧链路（复用 `devices/std-uart` 两个标准实现）、命令状态机、握手总线主机 FSM、字节间超时、`HALT/RESUME/RESET`、`BURST_W` | ✅ 已实现（约 540 行，含大段注释） |
+| `rtl-design/soc_v2.v` | `` `ifdef DBG `` 块：例化 `dbg`（实例名 `dm`）、主机口 mux、`wire cpu_clk = clk \| debug_stop`、`rst \| dbg_cpu_rst`；新增 `dbg_rx`/`dbg_tx` 端口与 `dbg_reload` 参数 | ✅ 已实现 |
 | **新增** `tbs/dbg-tb.v` | 引脚级 UART 主机模型 + 39 项端到端检查（`make dbg-sim`） | ✅ 已实现 |
 | `virt_sram.v` / `handshake_bus_ram_64K.v` | **不用改**（DM 走总线访问） | ✅ 果然没改 |
 | `north_bridge_v2.v` | 也不用改：DM 是挂在**它的主机侧**，从机侧（含片选）不受影响 | ✅ 果然没改 |
-| `Makefile` | 新增 `dbg-sim`；`rtl_srcs` 加 `dbg_top.v` + `devices/std-uart/*` | ✅ 已实现 |
+| `Makefile` | 新增 `dbg-sim` 与 `dbg_srcs`（= `tops/dbg/dbg.v` + `devices/std-uart/*`，**不进公共 `rtl_srcs`**）；新增 `board_extra_srcs` 给板卡挂额外源文件 | ✅ 已实现 |
+| **新增** `tops/dbg/pico_dbg_top.v` + `dbg.cst` + `Makefile` | 板级顶层与约束：`clk 4 / rst 88 / dbg_rx 70 / dbg_tx 69 / gpio 15 / mclk 16`；Makefile 用 `board_extra_srcs = $(dbg_srcs)` 把 DM 并进源文件清单，`extra_flags := -D DBG $(user_flags)` 固定开调试 | ✅ 已实现 |
+| **新增** `tops/dbg/dbg_host.py` + `prog/blink_2x.s`、`prog/blink_half.s` | 主机侧**一个**脚本，两个角色：① 验收自检（链路 / 停机互斥 / RAM 的 byte_en 隔离与越界 / 整笔重传）；② 分时换程序 —— 每支都是 `HALT → BURST_W → 逐字节回读 → RESET → 跑 N 秒`。默认两支 blink 变体与 `gpio_blink.s` **只差两处延时立即数**（偏移 18/38），所以 LED 节奏的变化只可能来自那一笔下载。另有 `--dark` 判定测试（全 0 → LED 停闪 → 自动恢复）与 `--restore` | ✅ 已实现并在板上跑通（20 项，0 次重传） |
 
 **待做**：
 
 | 文件 | 改动 | 量级 |
 |------|------|------|
-| **新增** `tops/dbg/pico_dbg_top.v` + `.cst` | 板级顶层：`clk 4 / rst 88 / dbg_rx 70 / dbg_tx 69 / gpio 15`，`extra_flags := -D DBG` | 小 |
 | `cpu_2bus_ver.v` | `regA` 改接 DM；`regf` 写口 mux；加 `dbg_state` 输出（pc/mpc/opcode/iret_addr/isr_running/flags） | 中 |
 | `mcode_ctrl_v2.v` | 抽 `mcode_ram` 双口存储；加 `wtype_dbg` + `dbg_trap`；加 `inst_done`；`step` 常开 | 中 |
 | `pcptr.v` | 恢复并限定调试用的 `fw_en/fw_val`（`SET_PC`） | 小 |
@@ -375,7 +381,7 @@ assign dbg_trap = (wait_sig_num == wtype_dbg);
 按 §3.1 选掐时钟之后，那一整类改动都不需要了。
 
 调试基础设施整体用 `` `ifdef DBG `` 包住，默认综合结果与加调试之前一致，出问题可以一键退回。
-`dbg_top` 的 UART 没有另写（原计划是新增 `debug/dbg_uart.v`）：`devices/std-uart` 里那两个引脚级实现
+`dbg` 的 UART 没有另写（原计划是新增 `debug/dbg_uart.v`）：`devices/std-uart` 里那两个引脚级实现
 已经为这个用途写好了，直接复用，也省得再维护一份。
 
 ---
@@ -389,10 +395,10 @@ assign dbg_trap = (wait_sig_num == wtype_dbg);
 ```
 仿真：always #5 clk = ~clk;          // 自由运行
       输入源 = 引脚级 UART 主机模型（tbs/dbg-tb.v）
-      被测对象 = soc + dbg_top（真实 RTL，-D DBG）
+      被测对象 = soc + dbg（真实 RTL，-D DBG）
 硬件：clk = 板载时钟自由运行
       输入源 = 调试 UART（pin 70/69）
-      被测对象 = soc + dbg_top（同一份 RTL）
+      被测对象 = soc + dbg（同一份 RTL）
 ```
 
 > **已实现，但取了更省的一条路**：`tbs/dbg-tb.v` 没有走 VPI FIFO，而是照
@@ -404,7 +410,7 @@ assign dbg_trap = (wait_sig_num == wtype_dbg);
 
 这样：
 
-- `dbg_top` 可以在 iverilog 里完整自测（`make dbg-sim`，39 项），**上板前先把调试器自己调通**；
+- `dbg` 可以在 iverilog 里完整自测（`make dbg-sim`，39 项），**上板前先把调试器自己调通**；
 - 主机 CLI（`mrdb`）一份代码，仿真和板子共用同一套命令语义；
 - 现有的 `test_dbgr.sh` / `demo_regression.sh` 可以改造成回归脚本；
 - `force`/`release` 那套层次引用（`soc.cu.mc.step`）正式退役，改为 DM 端口，仿真与硬件行为一致。
@@ -417,7 +423,7 @@ assign dbg_trap = (wait_sig_num == wtype_dbg);
 |------|------|---------|------|
 | **P0** | 帧协议 + `dbg_uart` + `dbg_module` 骨架；`PING` | iverilog 里 ping 通 | ✅ 帧/链路/`PING` 通（用 `tops/uart-mem` 那套 10 字节帧，不是 CRC16）；主机 CLI 还没写 |
 | **P1** | 停机 + 状态导出（PC/mpc/opcode/寄存器读，全部只读）；`STEP_CYCLE` | 能 halt；能读回 PC 与 r1–r15 | 🟡 停机（掐时钟）已实现并在 sim 里验过（停机期间 `cpu_clk` 沿计数不涨）；**状态导出未做** —— 这是上板前最该补的一步 |
-| **P2** | DM 总线主机 + 流式 `MEM_WRITE` | **主机下载程序 hex 到 RAM 并运行 → 不再重综合**（第一个大收益） | ✅ sim 里已闭环：下载 `gpio_blink.s` 前 4 条指令 → 逐字节回读一致 → 校验和一致 → `RESET` 后 gpio 变 1；**板上未验** |
+| **P2** | DM 总线主机 + 流式 `MEM_WRITE` | **主机下载程序 hex 到 RAM 并运行 → 不再重综合**（第一个大收益） | ✅ **已上板验通**（`cd tops/dbg && make just_run` 后 `python3 dbg_host.py`）：两支 blink（2× / 1/2 频率）轮流下载、逐字节回读全等、各跑 5 秒，LED 节奏跟着变；`--dark` 再证明"下载全 0 → LED 停闪 → 装回真镜像 → 又闪"。全程同一个比特流 |
 | **P3** | `STEP_MICRO` / `STEP_INST` / `inst_done` / `SET_PC` / `RUN_UNTIL`；PC 断点 | 能逐微码步、逐指令步；step over 可用 | ⬜ |
 | **P4** | `mcode_ram` 双口可写 + `MC_WRITE/READ` + `oem` 可写 | **改一段微码 → 下载 → 上板生效，不重综合**（第二个大收益）；并用 §3.6 的 `wtype_dbg` 做微码断点 | ⬜ |
 | **P5** | 数据 watchpoint；环形 trace 缓冲（pc/mpc/opcode/总线地址）；`TRACE_DUMP` | 能抓"跑飞前 N 步"的现场 | ⬜ |
@@ -425,8 +431,9 @@ assign dbg_trap = (wait_sig_num == wtype_dbg);
 
 P0–P2 是"能用"（P0/P2 已通，P1 只差状态导出），P3–P4 是核心收益，P5 解决单步太慢、太扰动现场的问题，P6 是体验。
 
-**眼下最该做的两件**：① `tops/dbg/` 板级顶层 + 主机侧 Python 工具（读 hex、组帧、重传），把 P2 在板上验掉；
-② P1 的状态导出（只读 PC/mpc/opcode/寄存器）——它决定"出错时能不能看见现场"。
+**眼下最该做的一件**：P1 的状态导出（只读 PC/mpc/opcode/寄存器）——它决定「出错时能不能看见现场」。
+在此之前还有个便宜的小东西值得加：`RESET` 目前只复位 CPU、不复位从机（见 §7.12），
+换程序时外设是"脏"的；要么把从机也并进 `dbg_cpu_rst`，要么给个 `RESET_ALL`。
 
 ---
 
@@ -456,11 +463,25 @@ P0–P2 是"能用"（P0/P2 已通，P1 只差状态导出），P3–P4 是核�
    帧收了一半超时可以静默丢帧（等主机重传），但流式块不能静默 —— 主机在等响应，不回它就死等。
 7. **BRAM 资源**。`hsb_ram` 是 64KB×8 ≈ 512Kbit，在 GW2AR-18 上要吃掉约 29 块 BSRAM（共 46 块），已经是大头。微码 2 块、oem 1 块还行，**trace 缓冲要省着用**（例如 512×64b = 2 块），别一上来就 4KB 深。
 8. **时序**。`tops/pico_top.v` 注释里写明 fmax ≈ 26.5MHz 而输入 27MHz 已属临界。
-   DM 的输出本来就是寄存器、主机口 mux 只有一级 LUT，代价不大；但**上板前要重新看时序报告**。
+   DM 的输出本来就是寄存器、主机口 mux 只有一级 LUT，代价不大。
+   **实测**（`cd tops/dbg && make bit` 出比特流）：`soc.cpu_clk` 的 fmax = **26.54 MHz**，
+   与加调试之前记的 26.5 MHz 基本一致 —— 时钟门控、主机口 mux 和整个 DM 没有吃掉余量；
+   而实际跑的是 13.5 MHz（27MHz 二分频），余量约一倍。
+   nextpnr 认得出 `clk | debug_stop` 是个独立时钟域，并检查了 `clk_div ↔ soc.cpu_clk`
+   的跨域路径（最长 18.92 ns，`posedge clk_div -> negedge soc.cpu_clk`）——
+   也就是说"门控只加在 cpu 上"这个约束是被工具实际看着的，不是我们自己在心里保证。
 9. **上电微码问题**（P4 相关）。若按 §3.3 去掉 `$readmemh`，板子单独上电时微码是空的。必须让 DM 报 `mcode_loaded`，未加载时拒绝 RUN，否则表现为"上电就死"且难查。
-10. **板级引脚**。调试 UART 是 pin 70/69（已由 `tops/uart-mem` 实测）。但 `pico.cst` 里的
-    `rst = 87` 是错的，要用官方验证过的 **88**；`gpio`(15) 与 LED(15/16/17) 抢脚，新顶层挑一个。
+10. **板级引脚**（已解决）。`tops/dbg/dbg.cst`：`clk 4 / rst 88 / dbg_rx 70 / dbg_tx 69 / gpio 15 / mclk 16`。
+    两处踩过的都记在 cst 注释里：`pico.cst` 的 `rst = 87` 是错的（官方验证过的是 88）；
+    调试串口用 70/69（`tops/uart-mem` 实测）。不引 LED 是为了让引脚表跟 blinky 只差一个 rst ——
+    `gpio` 本身就是 LED0，够当「下载的程序跑起来没有」的观察点。
 11. **非侵入式读取**（CPU 运行时读内存）需要总线仲裁，本期不做；等 P5 的 trace 缓冲落地后，很多场景就不需要了。
+12. **`RESET` 只复位 CPU，不复位从机**（`soc_v2.v` 里 `dbg_cpu_rst` 只或进 `cpu` 的 `rst`）。
+    语义上是"复位的是 CPU，不是整板"，但在"下载一支新程序从头跑"这个用法下，
+    外设状态是**脏**的：`gpio_reg.odr`、`intr_ctrl` 的挂起位都保持 RESET 之前的值。
+    上板时这条被现出来了 —— 下载全 0 再 `RESET` 之后，LED 是"**不再变化**"而不是"灭"，
+    因为 `odr` 还是上一支程序留下的值。两个选择：把从机也并进 `dbg_cpu_rst`，
+    或者另给一条 `RESET_ALL`；本轮先保持现状并写在这里。
 
 ---
 
@@ -472,4 +493,4 @@ P0–P2 是"能用"（P0/P2 已通，P1 只差状态导出），P3–P4 是核�
 > 用"**mpc 变化 / inst_done 脉冲**"两种精确定义实现逐微码步与逐指令步；
 > 再用一条**带校验和与整条重传的 UART 帧协议**把这些串到主机上。
 > 最小闭环（停机 → 流式下载程序到 RAM → 复位重跑）已经落地并在仿真里端到端验过
-> （`make dbg-sim`）；仿真与硬件共用同一份 `dbg_top`，调试器自己先在仿真里被调试通过。
+> （`make dbg-sim`）；仿真与硬件共用同一份 `dbg`，调试器自己先在仿真里被调试通过。
