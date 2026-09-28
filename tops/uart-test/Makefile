@@ -1,6 +1,7 @@
 # Tang Nano 20K —— devices/uart 上板验证外壳
 #
-#   cd tops/uart-test && make          综合+布局布线+打包 -> build/uart_test_top.fs
+#   cd tops/uart-test && make          综合+布局布线+打包 (产物默认在 /tmp)
+#   cd tops/uart-test && make build_save=1    同上, 但产物落 build/ 留档
 #   make just_run                      下载到 SRAM（掉电即失）
 #   make flash                         烧到 Flash（掉电保留）
 #   make sim                           仿真自查外壳(不需要板子) -> PASS/FAIL
@@ -40,7 +41,18 @@ srcs       := $(top_src) $(uart_srcs)
 
 extra_flags ?=
 
-BUILD_DIR  := build
+# 中间产物：默认写 /tmp（tmpfs 内存盘，不落盘、不磨损 SSD），传 build_save=1
+# 才落到本目录 build/。与仓库根 Makefile 里的同名变量同义 —— 本文件刻意不
+# include 根 Makefile，所以这几个变量在这里重述一遍，不共享。
+build_save ?= 0
+ifeq ($(build_save),1)
+  BUILD_DIR := build
+else
+  BUILD_DIR := /tmp/myrisc-build/$(notdir $(CURDIR))
+endif
+# 仿真产物（.vvp）体积小，但同样没有留存价值，一律走 /tmp。
+SIM_DIR ?= /tmp
+
 synth_file := $(BUILD_DIR)/$(top)_syn.json
 pnr_file   := $(BUILD_DIR)/$(top)_pnr.json
 bit_file   := $(BUILD_DIR)/$(top).fs
@@ -77,13 +89,13 @@ pack:  $(bit_file)
 
 # 仿真自查: 给外壳配一个主机模型, 验 banner 与回显, 不需要板子
 sim:
-	iverilog -o /tmp/board_sim.vvp board_sim.v $(srcs)
-	vvp /tmp/board_sim.vvp
+	iverilog -o $(SIM_DIR)/board_sim.vvp board_sim.v $(srcs)
+	vvp $(SIM_DIR)/board_sim.vvp
 
 # 语法/连接检查 (只做 elaborate, 不跑仿真)
 check:
-	iverilog -s $(top) -o /tmp/uart_test_check.vvp $(srcs)
-	@echo "elaborate OK -> /tmp/uart_test_check.vvp"
+	iverilog -s $(top) -o $(SIM_DIR)/uart_test_check.vvp $(srcs)
+	@echo "elaborate OK -> $(SIM_DIR)/uart_test_check.vvp"
 
 just_run:
 	bash -c "source $(OSS_ENV); $(burner) -b $(BOARD) $(bit_file)"

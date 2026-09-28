@@ -36,9 +36,17 @@ srcs = $(rtl_srcs) $(sim_dev_srcs)
 # iverilog 不按「包含文件所在目录」查找，必须显式给 -I
 rtl_inc = -I $(RTL_DIR)
 
+# ---- 临时产物目录 ----
+# 仿真产物（.vvp / .vcd）一律写这里：/tmp 是 tmpfs 内存盘，不落盘、不磨损
+# SSD。这些文件没有留存价值，堆在仓库里只会白白增加写入量。
+# （full_c_compile 那条 C 编译流程的中间文件也是直接写 /tmp 的，本来就落不了
+#   盘，所以没有改用它；main_src 是输入，同样保持用户的 /tmp/main.c 约定。）
+# 综合产物的位置另见下方「中间产物目录」，那个受 build_save 控制。
+SIM_DIR ?= /tmp
+
 asm_src ?= data/test-instr/example.asm
 
-cputb = "/tmp/a.out"
+cputb = $(SIM_DIR)/a.out
 append_flags=""
 flags = -s cputb -D test $(append_flags) -o $(cputb)
 
@@ -51,21 +59,21 @@ run:
 
 # 远程调试测试平台（文件 IPC，配合 debug_cli.py 使用）
 cputb-remote:
-	iverilog $(rtl_inc) -g 2012 -s cputb_remote -o /tmp/a_remote.vvp \
+	iverilog $(rtl_inc) -g 2012 -s cputb_remote -o $(SIM_DIR)/a_remote.vvp \
 	$(srcs) tbs/cputb-remote.v
-	@echo "编译成功：/tmp/a_remote.vvp"
-	@echo "运行：vvp /tmp/a_remote.vvp"
+	@echo "编译成功：$(SIM_DIR)/a_remote.vvp"
+	@echo "运行：vvp $(SIM_DIR)/a_remote.vvp"
 
 test_intr:
 	iverilog $(rtl_inc) $(srcs) tbs/cputb-exti.v \
-	-s cputb_exti -D test -D usart1_tty_rx -o "/tmp/a.out"
+	-s cputb_exti -D test -D usart1_tty_rx -o "$(SIM_DIR)/a.out"
 
 commit:
 	git add .
 	git commit -m "$(shell date)"
 test_hscb_ram:
-	iverilog handshake_bus_cache_ram.v tbs/hsbc_ram_tb.v -o /tmp/tb
-	/tmp/tb
+	iverilog handshake_bus_cache_ram.v tbs/hsbc_ram_tb.v -o $(SIM_DIR)/tb
+	$(SIM_DIR)/tb
 
 build_asm:
 	./tools/assembler/bin/parser_test -i $(asm_src) \
@@ -82,7 +90,7 @@ test_c_language:
 	$(cputb)
 
 usart_ctrl_tb:
-	iverilog tbs/usart-ctrl-tb.v devices/usart/usart-tx.v devices/usart/usart-rx.v devices/usart/usart-controller.v devices/usart/fifo_32B.v  -o /tmp/utb
+	iverilog tbs/usart-ctrl-tb.v devices/usart/usart-tx.v devices/usart/usart-rx.v devices/usart/usart-controller.v devices/usart/fifo_32B.v  -o $(SIM_DIR)/utb
 
 # === C 编译全流程（cproc → qbe → as → disasm）===
 # 用法：make full_c_compile main_src=path/to/file.c
@@ -119,40 +127,40 @@ fifo:
 
 vpi:
 	iverilog-vpi devices/virt-usart-term/vpi_fifo.c
-	cp vpi_fifo.vpi /tmp/
+	cp vpi_fifo.vpi $(SIM_DIR)/
 	rm vpi_fifo.*
 
-fifos=/tmp/debugger.fifo /tmp/virt_term_in /tmp/virt_term_out
+fifos=$(SIM_DIR)/debugger.fifo $(SIM_DIR)/virt_term_in $(SIM_DIR)/virt_term_out
 # VPI 非阻塞模式（推荐）—— 编译 + 运行一步到位
 cputb-dbgr-v2-vpi:
 	iverilog $(rtl_inc) -D test -g 2012 -s cputb_dbgr \
-	-o /tmp/dbgr_v2.vvp $(srcs) tbs/debugger-v2/tb.v
-	@echo "编译成功：/tmp/dbgr_v2.vvp"
+	-o $(SIM_DIR)/dbgr_v2.vvp $(srcs) tbs/debugger-v2/tb.v
+	@echo "编译成功：$(SIM_DIR)/dbgr_v2.vvp"
 	rm -f $(fifos)
 	mkfifo $(fifos)
-	@echo "运行 VPI 模式：cd $(CURDIR) && vvp -m $(VPI_OUT) /tmp/dbgr_v2.vvp"
+	@echo "运行 VPI 模式：cd $(CURDIR) && vvp -m $(VPI_OUT) $(SIM_DIR)/dbgr_v2.vvp"
 
 cputb-dbgr-v2-vpi-run:
-	cd $(CURDIR) && vvp -m /tmp/vpi_fifo.vpi \
-	/tmp/dbgr_v2.vvp & cat >/tmp/debugger.fifo
+	cd $(CURDIR) && vvp -m $(SIM_DIR)/vpi_fifo.vpi \
+	$(SIM_DIR)/dbgr_v2.vvp & cat >$(SIM_DIR)/debugger.fifo
 
 usart1_tty_use:
 	@echo "=== USART TTY (VPI 模式) ==="
-	@echo "  CPU 输出 <- 屏幕: cat /tmp/virt_term_out"
-	@echo "  键盘输入 -> CPU: cat > /tmp/virt_term_in"
+	@echo "  CPU 输出 <- 屏幕: cat $(SIM_DIR)/virt_term_out"
+	@echo "  键盘输入 -> CPU: cat > $(SIM_DIR)/virt_term_in"
 	@echo "  Ctrl+C 退出"
 	@echo "=============================="
-	cat /tmp/virt_term_out & cat > /tmp/virt_term_in
+	cat $(SIM_DIR)/virt_term_out & cat > $(SIM_DIR)/virt_term_in
 
 # 清理残留 VVP 进程和 FIFO
 clean-vvp:
 	@pkill -9 -x vvp 2>/dev/null || true
-	@rm -f /tmp/debugger.fifo /tmp/dbg_cmd.fifo /tmp/dbg_rsp.txt /tmp/cmd_bytes.txt /tmp/sim_v2.txt
+	@rm -f $(SIM_DIR)/debugger.fifo $(SIM_DIR)/dbg_cmd.fifo $(SIM_DIR)/dbg_rsp.txt $(SIM_DIR)/cmd_bytes.txt $(SIM_DIR)/sim_v2.txt
 	@echo "已清理 VVP 进程和临时文件"
 
 # 清理
 clean: clean-vvp board_clean
-	rm -f /tmp/a.out /tmp/tb /tmp/addi_tb /tmp/dbgr_v2.vvp /tmp/a_remote.vvp *.vcd
+	rm -f $(SIM_DIR)/a.out $(SIM_DIR)/tb $(SIM_DIR)/addi_tb $(SIM_DIR)/dbgr_v2.vvp $(SIM_DIR)/a_remote.vvp *.vcd
 
 # ============================================================
 #  板级构建（Gowin / Tang Nano 20K）
@@ -163,12 +171,14 @@ clean: clean-vvp board_clean
 #      top_src   := pico_top.v
 #      cst       := pico.cst
 #      board_asm := gpio_blink.s
+#      out_tag   := pico            # 产物名前缀，默认就是 pico
 #      include $(ROOT)/Makefile
 #
 #  源文件清单、工具链与下方规则均由本文件提供，综合命令也由本文件
 #  拼好传给 yosys（没有单独的 syn.tcl，源文件清单只有一处）。
 #  注意：这些规则里的相对路径以「执行 make 的目录」为基准，
 #        因此板卡 Makefile 约定在板卡目录内执行（cd tops/blinky && make）。
+#  综合产物默认进 /tmp，要留到硬盘上加 build_save=1（详见「中间产物目录」）。
 # ============================================================
 
 # ---- 工具链 ----
@@ -185,8 +195,19 @@ BOARD    ?= tangnano20k
 OSS_ENV  ?= /home/share/appimages/oss-cad-suite/environment
 
 # ---- 中间产物目录 ----
-# 按 cwd 解析：仓库根 -> ./build/，板卡目录（cd tops/blinky）-> tops/blinky/build/
-BUILD_DIR ?= build
+# 综合 / 布局布线 / 打包的中间文件动辄几十到几百 MB，默认全部写到 /tmp
+# （tmpfs 内存盘）：不落盘、不磨损 SSD，也不占仓库空间。
+#   make bit                  产物在 /tmp/myrisc-build/<板卡目录>/
+#   make bit build_save=1     产物落本目录下的 build/（与以前一致）
+# 需要把比特流留到下次 make 复用、或者拿去烧写并留档时，才加 build_save=1。
+# 注意 /tmp 掉电即失；另外下面按「执行 make 的目录」分一层子目录，免得在
+# 仓库根 make 和进板卡目录 make 时互相覆盖。
+build_save ?= 0
+ifeq ($(build_save),1)
+  BUILD_DIR ?= build
+else
+  BUILD_DIR ?= /tmp/myrisc-build/$(notdir $(CURDIR))
+endif
 
 # ---- 板级文件（默认指向 tops/blinky，便于在仓库根直接 make bit）----
 # 注意：变量名带 board_ 前缀，避免与上方 full_c_compile 段里的
@@ -199,9 +220,12 @@ board_hex ?= $(BUILD_DIR)/$(notdir $(board_asm:.s=.hex))
 prog      ?= $(board_hex)
 extra_flags ?=
 
-synth_file ?= $(BUILD_DIR)/pico_syn.json
-pnr_file   ?= $(BUILD_DIR)/pico_pnr.json
-bit_file   ?= $(BUILD_DIR)/pico.fs
+# 产物文件名前缀。根 Makefile 直接 make 时构建的是 tops/blinky 的 pico_top，
+# 所以默认 pico；板卡目录在 include 之前用 `out_tag := ...` 覆盖即可。
+out_tag ?= pico
+synth_file ?= $(BUILD_DIR)/$(out_tag)_syn.json
+pnr_file   ?= $(BUILD_DIR)/$(out_tag)_pnr.json
+bit_file   ?= $(BUILD_DIR)/$(out_tag).fs
 
 board_srcs = $(rtl_srcs) $(top_src)
 
@@ -235,8 +259,8 @@ pnr:   $(pnr_file)
 pack:  $(bit_file)
 
 check board_check:
-	iverilog $(extra_flags) -I $(RTL_DIR) -s $(top) -o /tmp/board_check.vvp $(board_srcs)
-	@echo "elaborate OK -> /tmp/board_check.vvp"
+	iverilog $(extra_flags) -I $(RTL_DIR) -s $(top) -o $(SIM_DIR)/board_check.vvp $(board_srcs)
+	@echo "elaborate OK -> $(SIM_DIR)/board_check.vvp"
 
 just_run:
 	bash -c "source $(OSS_ENV); $(burner) -b $(BOARD) $(bit_file)"

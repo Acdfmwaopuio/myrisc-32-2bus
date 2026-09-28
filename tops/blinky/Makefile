@@ -1,6 +1,7 @@
 # Tang Nano 20K blinky 板级构建（只引出一个 GPIO）
 #
-#   cd tops/blinky && make      综合+布局布线+打包 -> build/pico.fs
+#   cd tops/blinky && make      综合+布局布线+打包 (产物默认在 /tmp)
+#   make build_save=1           产物落到 build/ 留档（要烧写/复用比特流时用）
 #   make just_run               下载到 SRAM（掉电即失）
 #   make flash                  烧到 Flash（掉电保留）
 #   make check                  iverilog 语法/连接检查
