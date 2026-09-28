@@ -13,7 +13,7 @@ module myrisc32_soc#
     output	usart1_tx, usart1_clkout,
     input	usart1_rx, usart1_clkin,
     input [4:0]	exti,
-    output	gpio,		//简单 GPIO: CPU 写 0x0001_0800 的 bit0
+    inout	gpio, //简单 GPIO: CPU 写 0x0001_0800 的 bit0
     //调试链路（板载 USB-UART：pin 70 -> dbg_rx, pin 69 <- dbg_tx）。
     //不定义 DBG 时整块调试逻辑被裁掉，dbg_tx 恒为 1（串口空闲高）、dbg_rx 不用；
     //所以现有的 tb / pico_top 不改一行也不受影响。
