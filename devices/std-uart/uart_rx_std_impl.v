@@ -20,8 +20,13 @@
 //   * 起始位下降沿检测 + 半比特处回验(毛刺会被判掉, 不会起假帧)
 //   * 停止位检查(帧错误不外送)
 //
-// 本文件是 tops/uart-mem 自己的接收器, 独立于 devices/uart/uart-rx.v,
-// 不依赖、也不改动后者。
+// 位置与定位
+// ----------
+//   本文件是 devices/std-uart 里两个"标准实现"之一(另一个是 uart_tx_std_impl.v),
+//   引脚级接口(start/data/done、rx/data/valid), 不和握手总线从机耦合。
+//   它与 devices/uart/uart-rx.v 是**两套独立实现**: 互相不依赖, 本文件也不改动
+//   后者。模块名带 _std_impl 后缀, 正是为了能和 devices/uart 的 uart_rx 同时
+//   编进同一份设计而不重名。
 //=============================================================================
 `timescale 1ns/1ps
 module uart_rx_std_impl

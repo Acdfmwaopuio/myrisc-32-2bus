@@ -14,6 +14,10 @@ build/
 a.out
 *.vcd
 
+# Python 字节码缓存
+__pycache__/
+*.pyc
+
 # 外部工具链：自带独立 .git 的第三方仓库(cproc / qbe / doc)，不入库
 tools/cproc-qbe-cc/
 

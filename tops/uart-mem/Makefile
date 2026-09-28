@@ -29,8 +29,9 @@ ROOT := ../..
 top_src := uart_mem_top.v
 cst     := uart_mem.cst
 
-rtl_srcs := uart_mem_core.v decd.v uart_rx_std_impl.v \
-            $(ROOT)/devices/uart/uart-tx.v \
+rtl_srcs := uart_mem_core.v decd.v \
+            $(ROOT)/devices/std-uart/uart_rx_std_impl.v \
+            $(ROOT)/devices/std-uart/uart_tx_std_impl.v \
             $(ROOT)/rtl-design/handshake_bus_ram_64K.v \
             $(ROOT)/rtl-design/virt_sram.v
 
