@@ -51,6 +51,7 @@ typedef struct {
     uint8_t section;    // SecId
     uint32_t offset;    // 段内偏移
     uint32_t address;   // base[section] + offset
+    bool global;        // 跨 .o 可见。当前没有可见性语法，一律置真（O5 加 .local）
 } Symbol;
 
 typedef struct {
@@ -76,6 +77,7 @@ typedef struct {
 
 // 一个编译单元的全部产物。O4 里它会被序列化成 .mo
 typedef struct {
+    char        name[256];      // 来源（.s 或 .mo 路径），只为报错
     Section     secs[SEC_COUNT];
     SymbolTable syms;
 } ObjFile;
@@ -90,17 +92,50 @@ typedef struct {
 // ========== 符号表 ==========
 void symtab_init(SymbolTable *st);
 void symtab_free(SymbolTable *st);
-bool symtab_add(SymbolTable *st, const char *name, uint8_t section, uint32_t offset);
+bool symtab_add(SymbolTable *st, const char *name, uint8_t section,
+                uint32_t offset, bool global);
 bool symtab_find(const SymbolTable *st, const char *name, uint32_t *addr);
+// 只找 global 的（跨 .o 解析用）
+bool symtab_find_global(const SymbolTable *st, const char *name, uint32_t *addr);
+
+// ========== 段 ==========
+// 段内偏移 → 字节下标。.org 造成的空洞使两者不等，所以需要显式换算。
+bool section_index_of(const Section *s, uint32_t off, size_t *idx);
 
 // ========== 内存 ==========
 void sections_free(ObjFile *obj);
 void image_free(Image *img);
+// sections_free + symtab_free + free(obj) 本身
+void obj_file_free(ObjFile *obj);
+
+// ========== 镜像写出 ==========
+// hex：稀疏 @ADDR 格式（Verilog $readmemh），只在地址不连续处插 @
+bool image_write_hex(const Image *img, const char *path);
+bool image_write_bin(const Image *img, const char *path);
+
+// ========== .mo 读写 ==========
+// 写：严格 JSON（无注释、无尾逗号、地址写成 "0x.." 字符串），保证
+//     Python 的 json.loads 能直接读。
+// 读：接受宽松写法（注释、0x 字面量、尾逗号、无引号键、单引号）。
+bool object_write(const ObjFile *obj, const char *path, const char *src_file);
+// 失败返回 NULL，并把原因写进 err
+ObjFile *object_read(const char *path, char *err, size_t errcap);
 
 // ========== 链接核心 ==========
 // 段排布 → 符号解析 → 重定位回填 → 拼镜像。
-// 旧路径（as 直接出 hex）就是拿刚编译出来的 ObjFile 调它一次，所以现有全部
+// 旧路径（as 直接出 hex）就是拿"只有一个元素"的数组调它一次，所以现有全部
 // 测试从第一天起就在覆盖这段代码。
-bool ldcore_link(ObjFile *obj, Image *img, const char *src_file);
+// 报错用各 .o 自己的 name 字段，所以不需要再传诊断名。
+bool ldcore_link(ObjFile **objs, size_t nobj, Image *img);
+
+// 入口符号校验：当前硬件复位向量硬连线到 0（rtl-design/pcptr.v:35），镜像从
+// 别处启动根本跑不起来，所以入口不是 0 要报错而不是默默生成。
+// entry 缺省是 "_start"；连 _start 都没有就跳过（很多测试程序只有 .org 0）。
+bool ldcore_check_entry(ObjFile **objs, size_t nobj, const char *entry);
+
+// ========== 汇编入口 ==========
+// 编译一个源文件成内存对象；失败返回 NULL 并已打印错误。
+// main.c 的多输入模式就是编译出 N 个对象再调 ldcore_link。
+ObjFile *parser_compile(const char *input_path);
 
 #endif // OBJECT_H

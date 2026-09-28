@@ -703,7 +703,7 @@ static bool pass1_collect_symbols(Parser *p) {
                 Token *next = peek_token(p, 1);
                 if (next && next->type == TOK_COLON) {
                     // 标签定义
-                    symtab_add(&p->obj.syms, tok->lexeme, p->current_section, p->pc);
+                    symtab_add(&p->obj.syms, tok->lexeme, p->current_section, p->pc, true);
                     advance(p);
                     advance(p);
                 } else if (tok->lexeme[0] == '.') {
@@ -723,7 +723,7 @@ static bool pass1_collect_symbols(Parser *p) {
                 if (next && next->type == TOK_COLON) {
                     // 指令名用作标签 (e.g. "add:")
                     const char *lbl = opcode_to_mnemonic_str(tok->value.opcode);
-                    symtab_add(&p->obj.syms, lbl, p->current_section, p->pc);
+                    symtab_add(&p->obj.syms, lbl, p->current_section, p->pc, true);
                     advance(p);
                     advance(p);
                 } else {
@@ -817,7 +817,7 @@ static bool pass1_collect_symbols(Parser *p) {
                     fprintf(stderr, "错误：.label 后需要名称 (行 %zu)\n", tok ? tok->line : 0);
                     return false;
                 }
-                symtab_add(&p->obj.syms, tok->lexeme, p->current_section, p->pc);
+                symtab_add(&p->obj.syms, tok->lexeme, p->current_section, p->pc, true);
                 advance(p);
                 break;
             }
@@ -988,35 +988,14 @@ static bool pass2_generate_code(Parser *p) {
     return true;
 }
 
-// ========== 输出函数 ==========
-static int output_hex(const char *path, uint8_t *bytes, uint32_t *addrs, size_t count) {
-    FILE *out = fopen(path, "w");
-    if (!out) {
-        fprintf(stderr, "错误：无法打开输出文件 '%s'\n", path);
-        return -1;
-    }
-    
-    fprintf(out, "// MyRISC-32 Hex Output (byte-level)\n");
-    fprintf(out, "// Generated for $readmemh()\n");
-    fprintf(out, "\n");
-    
-    for (size_t i = 0; i < count; i++) {
-        if (i == 0 || addrs[i] != addrs[i-1] + 1) {
-            fprintf(out, "@%08X\n", (unsigned)addrs[i]);
-        }
-        fprintf(out, "%02X\n", bytes[i]);
-    }
-    
-    fclose(out);
-    return 0;
-}
-
 // ========== 主入口 ==========
-int parser_file(const char *input_path, const char *output_path, OutputFormat format) {
+// 编译一个源文件成内存对象；失败返回 NULL（错误已打印）。
+// main.c 的多输入模式就是对每个输入调一次，再统一 ldcore_link。
+ObjFile *parser_compile(const char *input_path) {
     FILE *in = fopen(input_path, "r");
     if (!in) {
         fprintf(stderr, "错误：无法打开输入文件 '%s'\n", input_path);
-        return -1;
+        return NULL;
     }
     
     fseek(in, 0, SEEK_END);
@@ -1027,7 +1006,7 @@ int parser_file(const char *input_path, const char *output_path, OutputFormat fo
     if (!src) {
         fprintf(stderr, "错误：内存分配失败\n");
         fclose(in);
-        return -1;
+        return NULL;
     }
     
     size_t read_size = fread(src, 1, size, in);
@@ -1041,7 +1020,7 @@ int parser_file(const char *input_path, const char *output_path, OutputFormat fo
     if (pp.has_error) {
         fprintf(stderr, "预处理错误: %s\n", pp.error_msg);
         free(pp.output);
-        return -1;
+        return NULL;
     }
     src = pp.output;
 
@@ -1058,7 +1037,7 @@ int parser_file(const char *input_path, const char *output_path, OutputFormat fo
     if (!tokens) {
         fprintf(stderr, "错误：内存分配失败\n");
         free(src);
-        return -1;
+        return NULL;
     }
     
     size_t token_count = 0;
@@ -1070,7 +1049,7 @@ int parser_file(const char *input_path, const char *output_path, OutputFormat fo
                         src_len);
                 free(tokens);
                 free(src);
-                return -1;
+                return NULL;
             }
             token_cap *= 2;
             Token *nt = realloc(tokens, sizeof(Token) * token_cap);
@@ -1078,7 +1057,7 @@ int parser_file(const char *input_path, const char *output_path, OutputFormat fo
                 fprintf(stderr, "错误：内存分配失败\n");
                 free(tokens);
                 free(src);
-                return -1;
+                return NULL;
             }
             tokens = nt;
         }
@@ -1090,67 +1069,19 @@ int parser_file(const char *input_path, const char *output_path, OutputFormat fo
     Parser parser = {0};
     parser.tokens = tokens;
     parser.count = token_count;
-    
-    symtab_init(&parser.obj.syms);
-    
-    // 各段缓冲由 emit_byte 按需分配，这里只需清 oom
     parser.oom = false;
+    symtab_init(&parser.obj.syms);
+    snprintf(parser.obj.name, sizeof(parser.obj.name), "%s", input_path);
     
-    if (!pass1_collect_symbols(&parser)) {
-        fprintf(stderr, "第一趟扫描失败\n");
-        sections_free(&parser.obj);
-        symtab_free(&parser.obj.syms);
-        free(tokens);
-        free(src);
-        return -1;
-    }
+    bool ok = pass1_collect_symbols(&parser);
+    if (!ok) fprintf(stderr, "第一趟扫描失败\n");
     
     // pass2 不再算标签值 —— 它只发占位字节 + 重定位。段基址、符号兑现、回填
-    // 全部交给 ldcore_link() 一次做完
-    if (!pass2_generate_code(&parser) || parser.oom) {
+    // 全部交给 ldcore_link()，由调用者决定什么时候做
+    if (ok && (!pass2_generate_code(&parser) || parser.oom)) {
         fprintf(stderr, parser.oom ? "错误：生成代码时内存分配失败\n"
                                    : "第二趟扫描失败\n");
-        sections_free(&parser.obj);
-        symtab_free(&parser.obj.syms);
-        free(tokens);
-        free(src);
-        return -1;
-    }
-    
-    Image img = {0};
-    if (!ldcore_link(&parser.obj, &img, input_path)) {
-        sections_free(&parser.obj);
-        symtab_free(&parser.obj.syms);
-        free(tokens);
-        free(src);
-        return -1;
-    }
-    
-    int result;
-    if (format == FORMAT_HEX) {
-        result = output_hex(output_path, img.bytes, img.addrs, img.count);
-    } else {
-        FILE *out = fopen(output_path, "wb");
-        if (!out) {
-            fprintf(stderr, "错误：无法打开输出文件 '%s'\n", output_path);
-            image_free(&img);
-            sections_free(&parser.obj);
-            symtab_free(&parser.obj.syms);
-            free(tokens);
-            free(src);
-            return -1;
-        }
-        fwrite(img.bytes, 1, img.count, out);
-        fclose(out);
-        result = 0;
-    }
-    
-    printf("汇编成功：生成 %zu 字节\n", img.count);
-    
-    printf("\n符号表:\n");
-    for (size_t i = 0; i < parser.obj.syms.count; i++) {
-        printf("  %s -> 0x%04X\n", parser.obj.syms.entries[i].name,
-               parser.obj.syms.entries[i].address);
+        ok = false;
     }
     
     // 释放字符串 token 的内容
@@ -1160,11 +1091,51 @@ int parser_file(const char *input_path, const char *output_path, OutputFormat fo
         }
     }
     free(tokens);
-    image_free(&img);
-    sections_free(&parser.obj);
-    symtab_free(&parser.obj.syms);
     free(src);
-    return result;
+    
+    if (!ok) {
+        sections_free(&parser.obj);
+        symtab_free(&parser.obj.syms);
+        return NULL;
+    }
+    
+    // 把栈上的 obj 搬到堆上：指针全部转移，没有深拷贝
+    ObjFile *out = malloc(sizeof(ObjFile));
+    if (!out) {
+        fprintf(stderr, "错误：内存分配失败\n");
+        sections_free(&parser.obj);
+        symtab_free(&parser.obj.syms);
+        return NULL;
+    }
+    *out = parser.obj;
+    return out;
+}
+
+// as -i x.s -o x.hex：编译后立刻链接，等价于先 -c 再跑一次 ld
+int parser_file(const char *input_path, const char *output_path, OutputFormat format) {
+    ObjFile *obj = parser_compile(input_path);
+    if (!obj) return -1;
+    
+    Image img = {0};
+    ObjFile *objs[1] = { obj };
+    if (!ldcore_link(objs, 1, &img)) {
+        obj_file_free(obj);
+        return -1;
+    }
+    
+    bool ok = (format == FORMAT_HEX) ? image_write_hex(&img, output_path)
+                                     : image_write_bin(&img, output_path);
+    
+    printf("汇编成功：生成 %zu 字节\n", img.count);
+    printf("\n符号表:\n");
+    for (size_t i = 0; i < obj->syms.count; i++) {
+        printf("  %s -> 0x%04X\n", obj->syms.entries[i].name,
+               obj->syms.entries[i].address);
+    }
+    
+    image_free(&img);
+    obj_file_free(obj);
+    return ok ? 0 : -1;
 }
 
 // ========== 测试主函数 ==========

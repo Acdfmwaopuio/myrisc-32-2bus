@@ -2,17 +2,21 @@
 #include "lexer.h"
 #include "preprocessor.h"
 #include "disassembler.h"
+#include "object.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <getopt.h>
 
+#define MAX_INPUTS 256
+
 static void print_usage(const char *prog) {
     fprintf(stderr, "用法：%s <选项>\n", prog);
     fprintf(stderr, "\n汇编模式：\n");
-    fprintf(stderr, "  -i, --input   输入汇编源文件\n");
+    fprintf(stderr, "  -i, --input   输入汇编源文件（可给多次，按顺序链接）\n");
     fprintf(stderr, "  -o, --output  输出文件\n");
     fprintf(stderr, "  -f, --format  输出格式：bin(二进制) 或 hex(Verilog $readmemh)，默认 bin\n");
+    fprintf(stderr, "  -c, --compile 只编译成 .mo 目标文件，不链接\n");
     fprintf(stderr, "\n反汇编模式：\n");
     fprintf(stderr, "  -d, --disasm  <hex/bin文件>  反汇编 hex 或 bin 文件\n");
     fprintf(stderr, "  -o, --output  输出汇编文本（可选，默认 stdout）\n");
@@ -31,27 +35,41 @@ int main(int argc, char *argv[]) {
     int mode_lex = 0;
     int mode_disasm = 0;
     int disasm_no_abi = 0;
+    int mode_compile = 0;
+
+    // 输入列表：-i 可以给多次，位置参数也算。单输入模式用 inputs[0]。
+    const char *inputs[MAX_INPUTS];
+    size_t ninput = 0;
 
     static struct option long_options[] = {
-        {"input",  required_argument, 0, 'i'},
-        {"output", required_argument, 0, 'o'},
-        {"format", required_argument, 0, 'f'},
-        {"disasm", required_argument, 0, 'd'},
-        {"no-abi", no_argument,       0, 3},
-        {"pp",     no_argument,       0, 1},
-        {"lex",    no_argument,       0, 2},
-        {"help",   no_argument,       0, 'h'},
+        {"input",   required_argument, 0, 'i'},
+        {"output",  required_argument, 0, 'o'},
+        {"format",  required_argument, 0, 'f'},
+        {"disasm",  required_argument, 0, 'd'},
+        {"compile", no_argument,       0, 'c'},
+        {"no-abi",  no_argument,       0, 3},
+        {"pp",      no_argument,       0, 1},
+        {"lex",     no_argument,       0, 2},
+        {"help",    no_argument,       0, 'h'},
         {0, 0, 0, 0}
     };
 
     int opt;
-    while ((opt = getopt_long(argc, argv, "i:o:f:d:h", long_options, NULL)) != -1) {
+    while ((opt = getopt_long(argc, argv, "i:o:f:d:ch", long_options, NULL)) != -1) {
         switch (opt) {
             case 'i':
+                if (ninput >= MAX_INPUTS) {
+                    fprintf(stderr, "错误：输入文件太多（上限 %d）\n", MAX_INPUTS);
+                    return 1;
+                }
+                inputs[ninput++] = optarg;
                 input_path = optarg;
                 break;
             case 'o':
                 output_path = optarg;
+                break;
+            case 'c':
+                mode_compile = 1;
                 break;
             case 'f':
                 if (strcmp(optarg, "hex") == 0) {
@@ -81,6 +99,16 @@ int main(int argc, char *argv[]) {
                 print_usage(argv[0]);
                 return (opt == 'h') ? 0 : 1;
         }
+    }
+
+    // 位置参数也当输入（`as -c a.s -o a.mo` 这种写法）
+    for (int i = optind; i < argc; i++) {
+        if (ninput >= MAX_INPUTS) {
+            fprintf(stderr, "错误：输入文件太多（上限 %d）\n", MAX_INPUTS);
+            return 1;
+        }
+        inputs[ninput++] = argv[i];
+        if (!input_path) input_path = argv[i];
     }
 
     // ======== 反汇编模式 ========
@@ -212,13 +240,58 @@ int main(int argc, char *argv[]) {
         return (tok.type == TOK_ERROR) ? 1 : 0;
     }
 
-    // 默认模式：完整汇编
+    // 默认模式：汇编（编译 + 链接）
     if (!output_path) {
         fprintf(stderr, "错误：必须指定输出文件\n\n");
         print_usage(argv[0]);
         return 1;
     }
 
-    int result = parser_file(input_path, output_path, format);
-    return (result == 0) ? 0 : 1;
+    // -c：只编译成 .mo，要求恰好一个输入（多个输入该由 ld 显式链接）
+    if (mode_compile) {
+        if (ninput != 1) {
+            fprintf(stderr, "错误：-c 需要且只需要一个输入文件（给了 %zu 个）\n", ninput);
+            return 1;
+        }
+        ObjFile *obj = parser_compile(inputs[0]);
+        if (!obj) return 1;
+        bool ok = object_write(obj, output_path, inputs[0]);
+        if (ok) printf("编译成功：%s → %s\n", inputs[0], output_path);
+        obj_file_free(obj);
+        return ok ? 0 : 1;
+    }
+
+    // 单输入：走原有路径（内部就是 parser_compile + ldcore_link），行为不变
+    if (ninput == 1) {
+        int result = parser_file(inputs[0], output_path, format);
+        return (result == 0) ? 0 : 1;
+    }
+
+    // 多输入：全部编译成内存对象，再按命令行顺序链接
+    ObjFile **objs = calloc(ninput, sizeof(ObjFile *));
+    if (!objs) {
+        fprintf(stderr, "错误：内存分配失败\n");
+        return 1;
+    }
+
+    bool ok = true;
+    size_t compiled = 0;
+    for (size_t i = 0; i < ninput && ok; i++) {
+        objs[i] = parser_compile(inputs[i]);
+        if (!objs[i]) ok = false;
+        else compiled++;
+    }
+
+    Image img = {0};
+    if (ok && !ldcore_link(objs, ninput, &img)) ok = false;
+    if (ok && !(format == FORMAT_HEX ? image_write_hex(&img, output_path)
+                                     : image_write_bin(&img, output_path))) {
+        ok = false;
+    }
+    if (ok) printf("汇编成功：%zu 个源文件 → %zu 字节\n", ninput, img.count);
+
+    image_free(&img);
+    for (size_t i = 0; i < compiled; i++) obj_file_free(objs[i]);
+    free(objs);
+    return ok ? 0 : 1;
 }

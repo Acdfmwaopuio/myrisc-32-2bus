@@ -9,28 +9,76 @@
 #include <stdlib.h>
 #include <string.h>
 
+static uint32_t align_up(uint32_t v, uint32_t a) {
+    return a ? ((v + a - 1) & ~(a - 1)) : v;
+}
+
 // ========== 段排布 ==========
-// 固定顺序 .text → .rodata → .data，各段按自己的 align 对齐。
-// .text 基址为 0，所以单段程序里"段内偏移"就等于"绝对地址" —— 与引入段之前
-// 的行为完全一致。
-static void assign_bases(ObjFile *obj) {
-    uint32_t addr = 0;
-    for (int i = 0; i < SEC_COUNT; i++) {
-        Section *s = &obj->secs[i];
-        uint32_t a = s->align ? s->align : 4;
-        addr = (addr + a - 1) & ~(a - 1);
-        s->base = addr;
-        addr += s->size;
+// 段间固定顺序 .text → .rodata → .data；段内按命令行给的 .o 顺序。
+//
+// 每个 .o 的段被**整体平移**：base = cursor − 段内最小偏移（不足则 0）。这样
+// .o 内部由 .org 造成的相对布局原样保留，而且"段基址"仍是每段一个数 ——
+// 符号地址 = base + offset、回填位置 P = base + 段内偏移，都能统一算。
+//
+// 单段程序（现有全部程序都是）cursor 从 0 起、段内最小偏移也是 0，于是
+// base = 0 —— 与引入段之前的行为完全一致。
+static void assign_bases(ObjFile **objs, size_t nobj) {
+    for (int si = 0; si < SEC_COUNT; si++) {
+        uint32_t cursor = 0;
+        for (size_t o = 0; o < nobj; o++) {
+            Section *s = &objs[o]->secs[si];
+            cursor = align_up(cursor, s->align ? s->align : 4);
+
+            uint32_t min_at = 0, max_end = 0;
+            if (s->count) {
+                min_at = s->addrs[0];
+                for (size_t n = 0; n < s->count; n++) {
+                    if (s->addrs[n] < min_at) min_at = s->addrs[n];
+                    if (s->addrs[n] + 1 > max_end) max_end = s->addrs[n] + 1;
+                }
+            }
+            // 段的范围取 pass1 量出的 size 与最后一个字节末端中较大者：
+            // 段末尾可能只有 .org / .align 而没有实际字节
+            uint32_t span = s->size > max_end ? s->size : max_end;
+
+            s->base = (min_at < cursor) ? (cursor - min_at) : 0;
+            cursor = s->base + span;
+        }
     }
 }
 
-// pass2 里记的 addrs 是**段内偏移**（那时还不知道段基址），排完布以后统一
-// rebase 成绝对地址，output_hex() 才是对的
-static void rebase_addrs(ObjFile *obj) {
-    for (int i = 0; i < SEC_COUNT; i++) {
-        Section *s = &obj->secs[i];
-        for (size_t n = 0; n < s->count; n++) s->addrs[n] += s->base;
+// ========== 符号解析 ==========
+// 本 .o 的符号全部可见（局部的只在本 .o 内可见）；其他 .o 只看 global。
+static bool find_symbol(ObjFile **objs, size_t nobj, size_t self,
+                        const char *name, uint32_t *addr) {
+    if (symtab_find(&objs[self]->syms, name, addr)) return true;
+    for (size_t o = 0; o < nobj; o++) {
+        if (o == self) continue;
+        if (symtab_find_global(&objs[o]->syms, name, addr)) return true;
     }
+    return false;
+}
+
+// 两个 .o 都定义了同一个 global 名字 → 报错，而不是静默先定义者胜
+static bool check_duplicate_globals(ObjFile **objs, size_t nobj) {
+    for (size_t a = 0; a < nobj; a++) {
+        for (size_t b = a + 1; b < nobj; b++) {
+            for (size_t i = 0; i < objs[a]->syms.count; i++) {
+                const Symbol *sa = &objs[a]->syms.entries[i];
+                if (!sa->global) continue;
+                for (size_t j = 0; j < objs[b]->syms.count; j++) {
+                    const Symbol *sb = &objs[b]->syms.entries[j];
+                    if (sb->global && strcmp(sa->name, sb->name) == 0) {
+                        fprintf(stderr,
+                                "错误：符号 '%s' 在 '%s' 与 '%s' 里重复定义\n",
+                                sa->name, objs[a]->name, objs[b]->name);
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    return true;
 }
 
 // 基址定了，符号才能从 (段, 段内偏移) 兑现成绝对地址
@@ -45,19 +93,19 @@ static void symtab_resolve(SymbolTable *st, const Section *secs) {
 // 把指定位域换成 val。位域布局直接来自 instruct_def.h 里的联合体 —— 那是编码
 // 知识的唯一事实源，链接器不自己数 bit。
 static bool patch_field(Section *s, const Reloc *rel, int32_t val,
-                        const char *src_file) {
+                        const char *diag) {
     size_t   bidx = rel->bidx;
     uint32_t off  = s->addrs[bidx];     // 段内偏移，只为报错
     if (bidx + 4 > s->count) {
         fprintf(stderr, "错误：%s:%u 重定位超出段范围（段偏移 0x%X）\n",
-                src_file, rel->line, off);
+                diag, rel->line, off);
         return false;
     }
 
     InsnFormat fmt = opcode_to_format(s->bytes[bidx]);
     if (fmt == FMT_NONE) {
         fprintf(stderr, "错误：%s:%u 重定位落在非指令字节上（段偏移 0x%X）\n",
-                src_file, rel->line, off);
+                diag, rel->line, off);
         return false;
     }
 
@@ -67,7 +115,7 @@ static bool patch_field(Section *s, const Reloc *rel, int32_t val,
     if (rel->type == REL_HI20) {
         if (s->bytes[bidx] != OPCODE_LUI) {
             fprintf(stderr, "错误：%s:%u HI20 重定位必须落在 lui 上\n",
-                    src_file, rel->line);
+                    diag, rel->line);
             return false;
         }
         instr_lui_t i;
@@ -87,7 +135,7 @@ static bool patch_field(Section *s, const Reloc *rel, int32_t val,
         w = i.u32;
     } else {
         fprintf(stderr, "错误：%s:%u 重定位类型 %d 不支持该指令的编码格式\n",
-                src_file, rel->line, (int)rel->type);
+                diag, rel->line, (int)rel->type);
         return false;
     }
 
@@ -95,19 +143,22 @@ static bool patch_field(Section *s, const Reloc *rel, int32_t val,
     return true;
 }
 
-static bool apply_relocations(ObjFile *obj, const char *src_file) {
+static bool apply_relocations(ObjFile **objs, size_t nobj, size_t self) {
+    ObjFile *obj = objs[self];
+    const char *diag = obj->name;       // 报错用本 .o 自己的名字
     for (int si = 0; si < SEC_COUNT; si++) {
         Section *s = &obj->secs[si];
         for (size_t r = 0; r < s->nreloc; r++) {
             Reloc *rel = &s->relocs[r];
 
             uint32_t S;
-            if (!symtab_find(&obj->syms, rel->sym, &S)) {
+            if (!find_symbol(objs, nobj, self, rel->sym, &S)) {
                 fprintf(stderr, "错误：%s:%u 未定义符号 '%s'\n",
-                        src_file, rel->line, rel->sym);
+                        diag, rel->line, rel->sym);
                 return false;
             }
 
+            // 此刻 addrs 还是段内偏移（rebase 在回填之后才做）
             uint32_t P  = s->base + s->addrs[rel->bidx];
             uint32_t SA = S + (uint32_t)rel->addend;
             int32_t  val;
@@ -121,7 +172,7 @@ static bool apply_relocations(ObjFile *obj, const char *src_file) {
                         fprintf(stderr,
                                 "错误：%s:%u PCREL16 溢出：S=0x%08X P=0x%08X"
                                 " → %d（允许 [-32768, 32767]）\n",
-                                src_file, rel->line, S, P, d);
+                                diag, rel->line, S, P, d);
                         return false;
                     }
                     val = d;
@@ -132,7 +183,7 @@ static bool apply_relocations(ObjFile *obj, const char *src_file) {
                     if (hi > 0xFFFFF) {
                         fprintf(stderr,
                                 "错误：%s:%u HI20 溢出：S=0x%08X 超出 32 位地址空间\n",
-                                src_file, rel->line, S);
+                                diag, rel->line, S);
                         return false;
                     }
                     val = (int32_t)hi;
@@ -150,20 +201,32 @@ static bool apply_relocations(ObjFile *obj, const char *src_file) {
                     break;
                 default:
                     fprintf(stderr, "错误：%s:%u 未知重定位类型 %d\n",
-                            src_file, rel->line, (int)rel->type);
+                            diag, rel->line, (int)rel->type);
                     return false;
             }
 
-            if (!patch_field(s, rel, val, src_file)) return false;
+            if (!patch_field(s, rel, val, diag)) return false;
         }
     }
     return true;
 }
 
+// 回填做完以后，把段内偏移换成绝对地址，output_hex() 才是对的。
+// 必须在 apply_relocations **之后** —— 否则 P 会重复加上段基址。
+static void rebase_addrs(ObjFile *obj) {
+    for (int i = 0; i < SEC_COUNT; i++) {
+        Section *s = &obj->secs[i];
+        for (size_t n = 0; n < s->count; n++) s->addrs[n] += s->base;
+    }
+}
+
 // ========== 镜像 ==========
-static bool build_image(ObjFile *obj, Image *img) {
+// 段间按 .text → .rodata → .data，段内按 .o 顺序。排布是地址单增的，所以直接
+// 依序追加即可。
+static bool build_image(ObjFile **objs, size_t nobj, Image *img) {
     size_t total = 0;
-    for (int i = 0; i < SEC_COUNT; i++) total += obj->secs[i].count;
+    for (size_t o = 0; o < nobj; o++)
+        for (int i = 0; i < SEC_COUNT; i++) total += objs[o]->secs[i].count;
 
     img->bytes = malloc(total ? total : 1);
     img->addrs = malloc((total ? total : 1) * sizeof(uint32_t));
@@ -175,8 +238,9 @@ static bool build_image(ObjFile *obj, Image *img) {
 
     size_t n = 0;
     for (int i = 0; i < SEC_COUNT; i++) {
-        Section *s = &obj->secs[i];
-        if (s->count) {
+        for (size_t o = 0; o < nobj; o++) {
+            Section *s = &objs[o]->secs[i];
+            if (!s->count) continue;
             memcpy(img->bytes + n, s->bytes, s->count);
             memcpy(img->addrs + n, s->addrs, s->count * sizeof(uint32_t));
             n += s->count;
@@ -186,10 +250,30 @@ static bool build_image(ObjFile *obj, Image *img) {
     return true;
 }
 
-bool ldcore_link(ObjFile *obj, Image *img, const char *src_file) {
-    assign_bases(obj);
-    rebase_addrs(obj);
-    symtab_resolve(&obj->syms, obj->secs);
-    if (!apply_relocations(obj, src_file)) return false;
-    return build_image(obj, img);
+bool ldcore_link(ObjFile **objs, size_t nobj, Image *img) {
+    if (!check_duplicate_globals(objs, nobj)) return false;
+    assign_bases(objs, nobj);
+    for (size_t o = 0; o < nobj; o++) symtab_resolve(&objs[o]->syms, objs[o]->secs);
+    for (size_t o = 0; o < nobj; o++)
+        if (!apply_relocations(objs, nobj, o)) return false;
+    for (size_t o = 0; o < nobj; o++) rebase_addrs(objs[o]);
+    return build_image(objs, nobj, img);
+}
+
+bool ldcore_check_entry(ObjFile **objs, size_t nobj, const char *entry) {
+    uint32_t addr;
+    if (!find_symbol(objs, nobj, 0, entry, &addr)) {
+        // 默认入口 _start 缺了不报错：很多测试程序只有 .org 0 而没有 _start
+        if (strcmp(entry, "_start") == 0) return true;
+        fprintf(stderr, "错误：找不到入口符号 '%s'\n", entry);
+        return false;
+    }
+    if (addr != 0) {
+        fprintf(stderr,
+                "错误：入口 '%s' 在 0x%08X，但硬件复位向量硬连线到 0"
+                "（rtl-design/pcptr.v:35），镜像从别处启动跑不起来\n",
+                entry, addr);
+        return false;
+    }
+    return true;
 }
