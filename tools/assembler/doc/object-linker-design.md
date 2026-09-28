@@ -511,6 +511,8 @@ diff out.hex ab.hex        # 期望无差异
 | pass1 与 pass2 都登记 `.label`，第二次必然撞名（实测打印"重复定义"但退出码仍为 0；无人使用故未暴露） | `parser.c` pass2 | O2 |
 | `.text`/`.rodata`/`.data` 只是枚举标记，三段共用一条线性 pc；`.data` 内联在代码流里 | `parser.c` | O2 |
 | `PCREL16` 超范围时 `(int16_t)` 静默截断，算出错地址然后跑飞（实测 `beq` 跳回自身而不是 0x10000） | `parser.c` → `ldcore.c` | O3 |
+| **入口校验是死代码**：`ldcore_check_entry` 在 `ldcore_link` 之前调用，但符号的 `address` 要到链接里的 `symtab_resolve` 才填（`symtab_add` 里恒置 0）。于是 `(addr != 0)` 永远不成立，`--text-base` 把 `_start` 推离 0 时照旧静默通过 —— 恰好漏掉它唯一要拦的情况（实测 `--text-base 0x100` 时符号表打印 `_start 0x0100` 却退出码 0，镜像从 `@00000100` 起，而复位向量硬连线到 0） | `ldmain.c` 调用顺序 | O5 后复查 |
+| 反汇编完成提示的条件写反：给了 `-o` 反而打印"(输出至 stdout)" | `main.c` | O5 后复查 |
 
 ### 实现中定下的、必须在 O4 记住的一条
 

@@ -144,7 +144,7 @@ int main(int argc, char *argv[]) {
         }
         
         fprintf(stderr, "反汇编完成：%d 条指令%s\n", ret,
-                output_path ? " (输出至 stdout)" : "");
+                output_path ? "" : " (输出至 stdout)");
         return 0;
     }
 
