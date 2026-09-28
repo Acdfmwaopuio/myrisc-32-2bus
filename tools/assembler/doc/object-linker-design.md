@@ -86,7 +86,7 @@ src/object.h          段/符号/重定位/镜像的数据结构，汇编器与�
 src/object.c          符号表与内存回收                                      ✅ O3
 src/ldcore.c          链接核心：段排布、符号解析、重定位回填、拼镜像        ✅ O3
 src/object_json.c     .mo 读写（schema 专用解析器 + 严格 JSON 写出）        O4
-src/ldmain.c          bin/myrisc32-ld 的 CLI                                O4
+src/ldmain.c          bin/myrisc32-none-abi-ld 的 CLI                       O4
 ```
 
 `parser.c` 的 `parser_file()` 拆成两半：`compile_file()`（出 `ObjFile`）+ 一个薄壳（`-c` 写文件，否则直接进 `ldcore_link`）。
@@ -387,7 +387,7 @@ myrisc32-none-abi-as -i a.s -i b.s -o out.hex -f hex
 ```
 
 ```bash
-myrisc32-ld [选项] file.mo...
+myrisc32-none-abi-ld [选项] file.mo...
   -o FILE            输出文件
   -f hex|bin         默认 hex
   -e SYM             入口符号，默认 _start
@@ -449,7 +449,7 @@ done
 
 ```bash
 as -c a.s -o a.mo && as -c b.s -o b.mo
-myrisc32-ld a.mo b.mo -o out.hex
+myrisc32-none-abi-ld a.mo b.mo -o out.hex
 
 # 对照：把 a.s 与 b.s 内容依次拼接成 ab.s，用旧路径
 as -i ab.s -o ab.hex -f hex
@@ -496,7 +496,7 @@ diff out.hex ab.hex        # 期望无差异
 | **O1** | 动态化：token 数组、符号表、字节缓冲去上限 | `parser.c` | 判据 (a) 全绿（纯内部重构） | ✅ `b2b7488` |
 | **O2** | 引入真段：每段独立碎片缓冲、段切换真的换缓冲、`.org` 读写段内偏移 | `parser.c` | 判据 (a) 全绿 | ✅ `7cbaee8` |
 | **O3** | 引入对象结构 + 内部链接：pass2 改发重定位，旧路径 = `compile → 内存对象 → ldcore_link → hex` | `parser.c`、新增 `object.h`/`object.c`、`ldcore.c` | **判据 (a) 全绿 —— 最关键的一步** | ✅ `479f335` |
-| **O4** | 文件化 + 独立 ld：`.mo` 读写、`-c`、`bin/myrisc32-ld`、段序、`-e`、溢出硬错误 | 新增 `object_json.c`、`ldmain.c`、`Makefile`、`main.c` | 判据 (b)、(c) | ✅ `bca56ad` |
+| **O4** | 文件化 + 独立 ld：`.mo` 读写、`-c`、`bin/myrisc32-none-abi-ld`、段序、`-e`、溢出硬错误 | 新增 `object_json.c`、`ldmain.c`、`Makefile`、`main.c` | 判据 (b)、(c) | ✅ `bca56ad` |
 | **O5** | 基址选项、`--map`、`.globl`/`.local` 可见性、`base` 字段 | `lexer.c/h`、`parser.c`、`object.h`、`object_json.c`、`ldcore.c`、`ldmain.c` | `test-instr/*.asm` 全部通过 | ✅ `9173a78` |
 
 **O1–O5 全部完成。** 三条验收判据的最终状态见 §8。
@@ -586,7 +586,7 @@ tools/assembler/bin/myrisc32-none-abi-as -c -i tops/dbg/prog/blink_half.s -o /tm
 tools/assembler/bin/myrisc32-none-abi-as -c -i /tmp/delay.s               -o /tmp/delay.mo
 
 # 2) 链接
-tools/assembler/bin/myrisc32-ld /tmp/blink.mo /tmp/delay.mo -o /tmp/link.hex --map
+tools/assembler/bin/myrisc32-none-abi-ld /tmp/blink.mo /tmp/delay.mo -o /tmp/link.hex --map
 
 # 3) 对照拼接结果
 tools/assembler/bin/myrisc32-none-abi-as -i /tmp/blink_half_joined.s -o /tmp/joined.hex -f hex

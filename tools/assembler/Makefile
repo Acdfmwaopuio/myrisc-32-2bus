@@ -22,7 +22,7 @@ OBJS = $(patsubst $(SRC_DIR)/%.c,$(BUILD_DIR)/%.o,$(SRCS))
 
 # 可执行文件
 AS = $(BIN_DIR)/myrisc32-none-abi-as
-LD = $(BIN_DIR)/myrisc32/myrisc32-none-abi-ld
+LD = $(BIN_DIR)/myrisc32-none-abi-ld
 LEXER_TEST = $(BIN_DIR)/lexer_test
 INSTRUCT_TEST = $(BIN_DIR)/instruct_test
 
@@ -38,9 +38,8 @@ $(AS): $(BUILD_DIR)/main.o $(BUILD_DIR)/parser.o $(BUILD_DIR)/lexer.o $(BUILD_DI
 	$(CC) $(CFLAGS) -o $@ $^
 
 # 链接器：不需要汇编器前端，但要 instruct_def 的指令表（回填要看编码格式）
-# mkdir 用 $(dir $@)：$(LD) 在 bin/myrisc32/ 子目录下，只建 $(BIN_DIR) 不够
 $(LD): $(BUILD_DIR)/ldmain.o $(OBJCOMMON) $(BUILD_DIR)/instruct_def.o
-	@mkdir -p $(dir $@)
+	@mkdir -p $(BIN_DIR)
 	$(CC) $(CFLAGS) -o $@ $^
 
 # 链接词法分析器测试
