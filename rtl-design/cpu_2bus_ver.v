@@ -128,13 +128,7 @@ wire interrupt_pending = //取指令时进行中断检测
    wire [31:0] dtmp0 = data_temp[0],
 	       dtmp1 = data_temp[1];
    
-   reg	      branch_happen;
-   always @ (posedge clk)
-     if(rst || is_ifetch)
-       branch_happen = 0;
-   //跳转类型为有条件跳转且跳转信号为1且允许跳转
-     else if(pc_branch && pc_branch_en && (pc_branch_type != 0))
-       branch_happen = 1;
+   wire	       branch_happen = pc_branch && pc_branch_en && (pc_branch_type != 0);
    
    //pc分支偏移由alu运算结果决定，现在pc本体设为只支持绝对偏移跳转
    //需要注意的是，pc指向会被强制对齐
