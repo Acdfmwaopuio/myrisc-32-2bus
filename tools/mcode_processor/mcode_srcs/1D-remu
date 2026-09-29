@@ -1,2 +1,1 @@
 `r_exec` & `alu_op_remu` & `mc_wait_alu_done`;
-`end_instruct`

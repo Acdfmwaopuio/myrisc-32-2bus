@@ -1,4 +1,3 @@
 //not rd rs1
 //承接00-ifetch-b3
 `r_exec` & `alu_op_not`
-`end_instruct`

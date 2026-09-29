@@ -21,11 +21,14 @@ module mcode_ctrl_v2 //采用可压缩的索引驱动的微程序控制器
 
    //固定延迟而不是组合逻辑读,便于映射到bram
    always@(posedge clk) 
-     entry = opcode_entries_map[din][11:0];
+     entry <= opcode_entries_map[din][11:0];
      
    //见取指令公操作的微码源代码
-   wire	       get_instr_opcode = mpc == 3;
-      
+   reg	       get_instr_opcode;
+   always@(posedge clk)
+     if(rst) get_instr_opcode <= 0;
+     else get_instr_opcode <= mpc == 4;
+   
    localparam wtype_nowait    = 0,
 	      wtype_bus_ready = 1,
 	      wtype_bus_done  = 2,
@@ -33,22 +36,22 @@ module mcode_ctrl_v2 //采用可压缩的索引驱动的微程序控制器
 	      wtype_stop      = 7;
    
    always@(negedge clk) begin 
-      if(rst || !nrst)	mpc = 0;
-      else if(get_instr_opcode)	mpc = entry;
+      if(rst || !nrst)	mpc <= 0;
+      else if(get_instr_opcode)	mpc <= entry;
       else
 	case (wait_sig_num)
 	  default        : ;
 	  wtype_stop     : ;
 	  wtype_bus_ready: 
 	    if(wait_signals[wtype_bus_ready])
-	      mpc = mpc + 1;
+	      mpc <= mpc + 1;
 	  wtype_bus_done : 
 	    if(wait_signals[wtype_bus_done]) 
-	      mpc = mpc + 1;
+	      mpc <= mpc + 1;
 	  wtype_alu_done : 
 	    if(wait_signals[wtype_alu_done]) 
-	      mpc = mpc + 1;
-	  wtype_nowait   : mpc = mpc + 1;
+	      mpc <= mpc + 1;
+	  wtype_nowait   : mpc <= mpc + 1;
 	endcase // case (wait_sig_num)
    end 
    

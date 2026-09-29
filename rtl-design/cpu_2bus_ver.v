@@ -249,6 +249,7 @@ wire interrupt_pending = //取指令时进行中断检测
          10: bus[i] = alu_res;
 	 11: bus[i] = data_temp[0];
 	 12: bus[i] = data_temp[1];
+	 13: bus[i] = past_pc;
        endcase 
 
 assign abus = bus[0];
