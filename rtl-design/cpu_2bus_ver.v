@@ -147,6 +147,12 @@ wire interrupt_pending = //取指令时进行中断检测
 	    .pointing(pc_pointing)    
 	    );
 
+   // 取指最后一拍锁存本指令地址：此刻 pc_pointing 尚未自增，正是该指令的地址
+   reg [31:0] past_pc;
+   always@(negedge clk)
+     if(rst) past_pc <= 0;
+     else if(mc_mpc == 3) past_pc <= pc_pointing;
+
    //instruction_register
    instr_reg ir(.clk(clk),
 		.rst(rst),

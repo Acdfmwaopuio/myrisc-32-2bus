@@ -1,9 +1,9 @@
 //pc = rs1 == rs2 ? pc + 4 : pc + offset
-//计算分支目标
+//计算分支目标(pc+simm32)
 mctl_nrst & `calc_pc_rel_offset` & `imm_use_rdr`
-//计算下一个指令
+//计算下一个指令(pc+4)
 `preset_fallthrough`
-//分支1 激活信号
+//分支1 激活信号，等待一个周期的时延
 mctl_nrst & `branch_cmp` & `pc_branch_beq`
 //进行分支
 `branch_cmp` & `pc_branch_beq`

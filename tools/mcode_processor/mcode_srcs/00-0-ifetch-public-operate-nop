@@ -8,3 +8,8 @@ mctl_nrst & `abus_sel_pc` & `alu_op_nop` & req_valid & ir_we & `req_byen_dword`;
 //b3 重置操作码为读取的指令的操作码，重置控制器的step寄存器为0
 //约定取指令结束时内存状态必须是ready
 `mem_ustat_if` & `mc_op_sel_id` & `mc_wait_req_ready`;
+
+//测试：去除单独进行pc+4的缺陷
+//mctl_nrst & `mem_ustat_if` & `mc_op_sel_id` & `mc_wait_req_ready`;
+//b4 pc+=4
+//`end_instruct`

@@ -24,11 +24,8 @@ module uart_rx
    
    reg [7:0] data;
 
-   //两级同步防止毛刺的机制
-   reg	     rx_d0 = 1'b1, rx_d1 = 1'b1;
-   always@(posedge clk) begin 
-      rx_d0 <= rx; rx_d1 <= rx_d0; end
-   wire rx_s = rx_d1;
+   reg	     rx_s = 1;
+   always@(posedge clk) rx_s = rst ? 1 : rx;
    
    //期待： {1'b1, data, 1'b0};
    reg [12:3] data_buf;
@@ -65,7 +62,10 @@ module uart_rx
 	 //等待rx_s==0
 	  1: if(!rx_s) begin req_start <= 1; status <= 2;
 	     data_valid <= 1; end
-	  2: if(wait_half) begin req_start <= 1; status <= 3; end	  
+	  2:
+	    if(rx_s) status <= 1; //毛刺处理
+	    else if(wait_half) 
+	    begin req_start <= 1; status <= 3; end	  
 	  3, 4,5,6,7,8,9,10,11, 12: //catch a frame
 	    begin
 	       if(make_sample) data_buf[status] <= rx_s;
