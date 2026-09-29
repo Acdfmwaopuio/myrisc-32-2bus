@@ -1,2 +1,2 @@
 mctl_nrst & `r_exec` & `alu_op_remu` & `mc_wait_alu_done`;
-`alu_op_add`; //占位：nrst=0，让 mpc 归零回公操作
+`do_nothing`  // 占位终止字：等完这拍让 mpc 回 IF

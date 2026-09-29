@@ -1,2 +1,2 @@
 mctl_nrst & `i_exec` & `alu_op_mulul` & `mc_wait_alu_done`;
-`alu_op_add`; //这个是占位
+`do_nothing`  // 占位终止字：等完这拍让 mpc 回 IF

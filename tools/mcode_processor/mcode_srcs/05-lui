@@ -1,2 +1,1 @@
-mctl_nrst & `alu_op_nop` & `abus_sel_uimm32` & rf_we
-`end_instruct`
+`alu_op_nop` & `abus_sel_uimm32` & rf_we

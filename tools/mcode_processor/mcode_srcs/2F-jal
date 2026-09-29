@@ -1,9 +1,6 @@
-//计算并暂存返回的地址
-mctl_nrst & `alu_op_add` & `abus_sel_pc` & `bbus_sel_4` & dtmp_we;
+mctl_nrst & `alu_op_nop` & `abus_sel_pc` & rf_we;
 //pc相对跳转到偏移地址: pc += rs1 + simm32
 //1 pc += simm32
-mctl_nrst & `alu_op_add` & `abus_sel_pc` & `bbus_sel_simm32` & `imm_use_rs2` & pc_fw_en & `pc_branch_j` & pc_branch_en;
+mctl_nrst & `alu_op_add` & `abus_sel_past_pc` & `bbus_sel_simm32` & `imm_use_rs2` & pc_fw_en & `pc_branch_j` & pc_branch_en;
 //2 pc += rs1
-mctl_nrst & `alu_op_add` & `abus_sel_pc` & `bbus_sel_rd1` &  pc_fw_en & `pc_branch_j` & pc_branch_en;
-//回写被暂存的地址到寄存器
-`alu_op_nop` & `abus_sel_dtmp0` & rf_we;
+`alu_op_add` & `abus_sel_pc` & `bbus_sel_rd1` &  pc_fw_en & `pc_branch_j` & pc_branch_en;

@@ -85,9 +85,60 @@ bash test-instr/autotest/run_muldiv.sh
 
 判据：`grep '^MULDIV RESULT: PASS' build/muldiv.log`；波形 `build/muldiv.vcd`。
 
+## lui / 访存单独测试（每条一次）
+
+```bash
+bash test-instr/autotest/run_mem.sh
+```
+
+- `mem.asm`：只用 `addi`/`nop` + 被测的 `lui lw lb sw sb`，不用分支/跳转。
+- `lui/lw/lb` 结果落寄存器；`sw/sb` 由 tb **直接读内存**验证，不经过 `lw`，
+  避免互相掩盖；`lw/lb` 的输入用 `.org 0x200` 预置数据，不依赖 `sw`。
+
+| 指令 | 检查点 | 期望 |
+|------|--------|------|
+| lui  | r3 | `lui r3,0x000F` → 0x0000F000（imm<<12） |
+| lw   | r4 | 读预置字 0x11223344 |
+| lb   | r5 | 读预置字节 0x5A（零扩展） |
+| sw   | mem[0x300] | 0x00001234 |
+| sb   | mem[0x304] | 0x000000A5 |
+
+判据：`grep '^MEM RESULT: PASS' build/mem.log`；波形 `build/mem.vcd`。
+
+## jal / jalr 单独测试（每条一次）
+
+```bash
+bash test-instr/autotest/run_jmp.sh
+```
+
+- `jmp.asm`：只用 `addi` + 被测的 `jal`/`jalr`，**不用任何分支指令，也不放 nop**。
+- 这两条是"写链接寄存器 + 同时改 PC"，所以既验证**链接地址**，也验证
+  **跳转目标**和**能否返回**：目标处用 `jalr r0, <链接寄存器>, 0` 跳回来。
+- 地址布局固定写死在 `.org` 里（0x000 / 0x020 / 0x100），tb 里的期望值
+  与 asm 顶部的注释表一一对应。
+- tb **无论是否跑到 marker 都全量采样**：流程跑飞时超时本身就是证据。
+
+| 检查点 | 寄存器 | 期望 | 含义 |
+|--------|--------|------|------|
+| jal.link    | r5  | 0x00000008 | `jal r5, r0, @jal_land` 在 0x004，链接 = 0x008 |
+| jalr.link   | r9  | 0x00000010 | `jalr r9, r1, 0` 在 0x00C，链接 = 0x010 |
+| jal.target  | r11 | 0x000000B1 | 确实跳到了 0x020 |
+| jalr.target | r14 | 0x000000B2 | 确实跳到了 0x100 |
+| jal.return  | r6  | 0x000000A1 | jal 目标处跳回了 0x008 |
+| jalr.return | r10 | 0x000000A2 | jalr 目标处跳回了 0x010 |
+| trap ×2     | r12 / r8 | 0x00000000 | 两个陷阱格没被踩到 |
+| marker      | r15 | 0x000000AA | 全部跑完 |
+
+判据：`grep '^JMP RESULT: PASS' build/jmp.log`；波形 `build/jmp.vcd`。
+
 ## 当前结果
 
-**19/19 PASS**（`run.sh`）、**6/6 PASS**（`run_muldiv.sh`）。
+| 测试 | 结果 |
+|------|------|
+| `run.sh`（19 条 I/R） | **19/19 PASS** |
+| `run_muldiv.sh`（6 条乘除） | **6/6 PASS** |
+| `run_mem.sh`（lui/lw/lb/sw/sb） | **5/5 PASS** |
+| `run_jmp.sh`（jal/jalr） | **9/9 PASS** |
 
 ### 修过的问题：多拍指令必须「等待字 + 占位字」
 
@@ -96,8 +147,10 @@ bash test-instr/autotest/run_muldiv.sh
 
 ```
 mctl_nrst & `i_exec` & `alu_op_mulul` & `mc_wait_alu_done`;   # 等待字：nrst=1，卡住等 done
-`alu_op_add`;                                                  # 占位字：nrst=0，让 mpc 归零
+`do_nothing`                                                   # 占位字：nrst=0，让 mpc 归零
 ```
+
+（`do_nothing` 定义在 `rules/macro_def.h`，展开是 `` `alu_op_add` ``。）
 
 原因：`mcode_ctrl_v2.v` 的 mpc 更新是 `if(rst || !nrst) mpc <= 0; ...`，
 `!nrst` 优先级最高。
@@ -106,7 +159,7 @@ mctl_nrst & `i_exec` & `alu_op_mulul` & `mc_wait_alu_done`;   # 等待字：nrst
 - 只写 1 个字且带 `mctl_nrst`：`nrst=1` 时控制器不会归零，`done` 后只会 `mpc+1`
   （例如 muliu 在 0xB → 0xC），窜进相邻指令的微码。
 - 「等待字 + 占位字」：等待字在 `done` 那拍已经用 `rf_we` 写回正确结果，
-  占位字只需是一个非零、`nrst=0` 的字，把 mpc 拉回 0 即可（`alu_op_add` 就够，
+  占位字只需是一个非零、`nrst=0` 的字，把 mpc 拉回 0 即可（`do_nothing` 就是，
   它不设 `rf_we`，不会写坏寄存器）。
 
 受影响的 6 个文件：`06-muliu` `07-diviu` `08-remiu` `1B-mulu` `1C-divu` `1D-remu`。
@@ -114,10 +167,97 @@ mctl_nrst & `i_exec` & `alu_op_mulul` & `mc_wait_alu_done`;   # 等待字：nrst
 > 提示：将来给 `lw`/`lb`/`sw`/`sb`/分支/jal 等（各自 `end_instruct` 收尾的指令）
 > 做同样的改造时，也要注意它们是否还有多拍等待、终止字是否会把 pc 多加一次。
 
+### 访存指令的收尾（已修）
+
+`lw`/`lb` 的最后是「写寄存器」单拍动作，去掉 `mctl_nrst` 直接当终止字即可。
+
+`sw`/`sb` 不同：store 字要等 `mc_wait_req_done`，必须**保留 `mctl_nrst`**，
+再补一个占位终止字：
+
+```
+mctl_nrst & `mc_wait_req_ready`
+mctl_nrst & `calc_data_offset_rdr`
+mctl_nrst & `alu_op_nop` & `abus_sel_dtmp0` & `bbus_sel_rd2` & `mem_store` & req_valid & `mc_wait_req_done` & `req_byen_dword`
+`do_nothing`   // 占位终止字（必须非空！）
+```
+
+踩过的两个坑：
+
+1. **store 字去掉 `mctl_nrst`**：控制器一拍就复位、`req_valid` 撤销，hsb_ram 的
+   4 拍字节写只完成 byte0 → 存 `0x1234` 只得到 `0x34`（`sb` 只要 byte0，
+   会侥幸通过，所以光看 sb 发现不了）。
+2. **占位字用 `` `alu_op_nop` ``**（展开是空串）：整行被 mapper 当空行丢掉，
+   等于没有终止字 → store 字 `done` 后 `mpc+1` 窜进相邻指令的块
+   （探针实测：sw 跑完又执行了一遍 sb 和 iret 的微码）。占位字必须**非空**，
+   统一用 `rules/macro_def.h` 里的 `` `do_nothing` ``（展开是 `` `alu_op_add` ``，
+   bit8=1、`nrst=0`），它不设 `rf_we`，不会写坏寄存器。
+
+### jal / jalr 的收尾（已修）
+
+**根因 1：链接地址取了已经 +4 过的 pc。**
+`pc+4` 已经搬进取指公操作（`00-0-ifetch-public-operate-nop` 的 b4），
+所以指令体开始执行时 `pc_pointing` **已经是"本条指令地址 + 4"**。而
+`20-jalr` / `2F-jal` 的第 1 个字原先还在拿 `pc_pointing` 加 4 算链接地址：
+
+```
+mctl_nrst & `alu_op_add` & `abus_sel_pc` & `bbus_sel_4` & dtmp_we;
+```
+
+于是链接 = (addr+4)+4 = addr+8，`jal` 的目标也多算了 4。
+
+修法：改用"本条指令地址" `past_pc`（`cpu_2bus_ver.v` 里在 `mc_mpc == 3`
+时锁存，总线号 13，宏 `abus_sel_past_pc` / `bbus_sel_past_pc` 已补在
+`rules/mux_macros.h`）。最终两个字都改成了「ALU 结果直接写 rd」，省掉 dtmp：
+
+```
+20-jalr:  mctl_nrst & `alu_op_nop` & `abus_sel_pc` & rf_we;                    // 链接 = pc = addr+4
+          `alu_op_add` & `abus_sel_rd1` & `bbus_sel_simm32` & `imm_use_rs2` & pc_branch_en & `pc_branch_j`;
+
+2F-jal:   mctl_nrst & `alu_op_add` & `abus_sel_past_pc` & `bbus_sel_4` & rf_we;  // 链接 = past_pc+4
+          mctl_nrst & `alu_op_add` & `abus_sel_past_pc` & `bbus_sel_simm32` & ... & pc_branch_en;
+          `alu_op_add` & `abus_sel_pc` & `bbus_sel_rd1` & ... & pc_branch_en;      // pc += rs1
+```
+
+- `20-jalr` 第 1 字用 `abus_sel_pc` 就够（此刻 pc 正好 = addr+4），不必用 `past_pc`。
+- `20-jalr` 第 2 字是**绝对**跳转 `pc = rs1 + simm32`，与 pc 当时取值无关。
+- `2F-jal` 第 3 字是在第 2 字写好的 pc 上累加，`rs1 = r0` 时为 0，语义正好是
+  `past_pc + simm32 + rs1`。
+
+**坑 1：`alu_op_nop` 是"直通"，不是"输出 0"。**
+写完 `mctl_nrst & `alu_op_nop` & `abus_sel_past_pc` & rf_we;` 会得到 `past_pc`
+本身（`alu.v:104  OP_NOP: get_result = p1;`），少 `+4`。实测 `r5 = 0x00000004`
+（应为 `0x008`），`jal_land` 里的 `jalr r0, r5, 0` 于是跳回 0x004，
+形成 0x004 ↔ 0x020 死循环。
+
+**根因 2：`20-jalr` 最后一拍还带着 `mctl_nrst`。**
+把 jalr 从 3 个字压成 2 个字时，分支字同时成了最后一个字，但仍然写了
+`mctl_nrst &`：
+
+```
+@020  04800004   <- 字0：mctl_nrst + rf_we + abus_sel_pc
+      04002168   <- 字1：bit26(mctl_nrst) = 1  ⟹ mpc 不归零
+```
+
+`mcode_ctrl_v2.v` 里 `if(rst || !nrst) mpc <= 0`，`!nrst` 优先级最高：
+最后一拍带 `mctl_nrst` 就意味着 mpc 继续 `+1`，**窜进相邻指令（beq，entry 0x022）
+的微码里执行**。那些字带着 `pc_branch_en + alu_op_add`，把 pc 从 0x100 拱到
+0x104，`jalr` 于是"跳到了目标 +4"。探针实测的动态流是
+`0x00C(jalr) → 0x104`，而不是 `0x100`。
+
+修法就是**把最后一拍的 `mctl_nrst &` 去掉**（去掉后实测 `04002168` → `00002168`，
+分支照常生效：探针 `n=104 mpc=33 ctrl=0x00002168` → `n=105 mpc=0 pc=0x00000004`）。
+这也是本仓库的通用约定：**每个指令块的最后一个字都不能带 `mctl_nrst`**。
+
+（`past_pc` 由 `9c03785` 引入时已在 `cpu_2bus_ver.v` 的 bus mux 里加了 case 13，
+只是当时还没有对应的宏。）
+
 ## 波形
 
 ```bash
-gtkwave test-instr/autotest/build/autotest.vcd    # 或 build/muldiv.vcd
+gtkwave test-instr/autotest/build/autotest.vcd    # 19 条
+gtkwave test-instr/autotest/build/muldiv.vcd      # 乘除
+gtkwave test-instr/autotest/build/mem.vcd         # lui/访存
+gtkwave test-instr/autotest/build/jmp.vcd         # jal/jalr
 ```
 
 只导关键信号，**故意不含 64KB SRAM 和微码 BRAM**（否则 VCD 会非常大）：
@@ -138,6 +278,10 @@ gtkwave test-instr/autotest/build/autotest.vcd    # 或 build/muldiv.vcd
   按序号一一对应改；注意 Phase A 是 r3..r14（12 个）、Phase B 是 r3..r9。
   新增条数超过寄存器容量时要相应调整分批/`localparam N`/`NPHA`。
 - 乘除那套：改 `muldiv.asm` 的目标寄存器与 `muldiv_tb.v` 的 `expected[]`。
+- jal/jalr 那套：地址布局写在 `jmp.asm` 顶部的注释表里，改布局要同步改
+  `jmp_tb.v` 的 `JAL_LINK_ADDR`/`JALR_LINK_ADDR`/`JAL_TGT_ADDR`/`JALR_TGT_ADDR`
+  和 `chk(...)` 的期望值。`jal` 的标签回填是 `S - P`（目标 - 本条指令地址，
+  不带 -4），这点由汇编器实测确认。
 
 ## 实现要点
 

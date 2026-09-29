@@ -19,7 +19,7 @@
 #define abus_sel_alu_res   "abus_sel[3] & abus_sel[1]"
 #define abus_sel_dtmp0     "abus_sel[3] & abus_sel[1] & abus_sel[0]"
 #define abus_sel_dtmp1     "abus_sel[3] & abus_sel[2]"
-
+#define abus_sel_past_pc "abus_sel[3] & abus_sel[2] & abus_sel[0]"
 // B 总线选择
 #define bbus_sel_0         ""
 #define bbus_sel_req_rdata "bbus_sel[0]"
@@ -34,7 +34,7 @@
 #define bbus_sel_alu_res   "bbus_sel[3] & bbus_sel[1]"
 #define bbus_sel_dtmp0     "bbus_sel[3] & bbus_sel[1] & bbus_sel[0]"
 #define bbus_sel_dtmp1     "bbus_sel[3] & bbus_sel[2]"
-
+#define bbus_sel_past_pc "bbus_sel[3] & bbus_sel[2] & bbus_sel[0]"
 // ALU 操作 (au.operate[3:0], bits 11:8)
 #define alu_op_nop   ""
 #define alu_op_add   "au.operate[0]"
