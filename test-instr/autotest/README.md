@@ -10,6 +10,9 @@
 ```bash
 bash test-instr/autotest/run.sh          # 19 条 I/R 回归
 bash test-instr/autotest/run_muldiv.sh   # 6 条乘除，单独跑
+bash test-instr/autotest/run_mem.sh      # lui / lw / lb / sw / sb，单独跑
+bash test-instr/autotest/run_jmp.sh      # jal / jalr，单独跑
+bash test-instr/autotest/run_br.sh       # 6 条条件分支 × 2 方向，单独跑
 ```
 
 退出码：`0` = 全过；`1` = 有失败 / 超时 / 汇编编译错误。
@@ -26,6 +29,16 @@ AUTOTEST RESULT: PASS          # 或 FAIL (...)
 ```
 
 判据就一行：`grep '^AUTOTEST RESULT: PASS' build/autotest.log`。
+
+五套测试的结论行互不重名，脚本各自 `grep` 自己那一行：
+
+| 套件 | 结论行 | 日志 | 波形 |
+|------|--------|------|------|
+| `run.sh` | `AUTOTEST RESULT: PASS` | `build/autotest.log` | `build/autotest.vcd` |
+| `run_muldiv.sh` | `MULDIV RESULT: PASS` | `build/muldiv.log` | `build/muldiv.vcd` |
+| `run_mem.sh` | `MEM RESULT: PASS` | `build/mem.log` | `build/mem.vcd` |
+| `run_jmp.sh` | `JMP RESULT: PASS` | `build/jmp.log` | `build/jmp.vcd` |
+| `run_br.sh` | `BR RESULT: PASS` | `build/br.log` | `build/br.vcd` |
 
 ## 测试内容（19 条 I/R）
 
@@ -131,6 +144,52 @@ bash test-instr/autotest/run_jmp.sh
 
 判据：`grep '^JMP RESULT: PASS' build/jmp.log`；波形 `build/jmp.vcd`。
 
+## 条件分支单独测试（每条两个方向）
+
+```bash
+bash test-instr/autotest/run_br.sh
+```
+
+- `br.asm`：6 条分支 `beq bneq bgt blt bge ble`，**每条测两个方向**，
+  共 12 个检查点，正好占满 `r3..r14`：
+  `.T` = 条件成立**应跳转**，`.N` = 条件不成立**应不跳**。
+- 每条只占 1 个寄存器，用**哨兵值**区分三种结局，失败时 tb 直接给结论：
+  - 期望值 → 正确
+  - `0x00000BAD` → 走错分支（该跳没跳 / 不该跳却跳了）
+  - `0x00000000` → 整段被跳过（目标 PC 算错）
+- 布局用"探针式"，不需要额外的无条件跳转就能同时挡住两条路径：
+
+  ```
+        beq   r1, r2, @T
+        addi  rN, r0, 0x0BAD     ← 没跳：错误证据
+        jal   r0, r0, @T_e       ← 挡住"错误证据顺延进正确路径"
+  @T:   addi  rN, r0, <期望>
+  @T_e:
+  ```
+
+  `jal` 已经在 `run_jmp.sh` 里单独验证过（9/9），且被测的 6 条分支
+  **不参与自己的流程控制**，不会循环论证。
+- 操作数刻意只用正数、避开符号问题：`5/5`、`5/6`、`9/5`。
+
+| 检查点 | 寄存器 | 期望 | 条件 |
+|--------|--------|------|------|
+| beq.T  | r3  | 0x0A1 | `5 == 5` 应跳 |
+| beq.N  | r4  | 0x0A2 | `5 == 6` 不应跳 |
+| bneq.T | r5  | 0x0B1 | `5 != 6` 应跳 |
+| bneq.N | r6  | 0x0B2 | `5 == 5` 不应跳 |
+| bgt.T  | r7  | 0x0C1 | `9 > 5` 应跳 |
+| bgt.N  | r8  | 0x0C2 | `5 > 9` 不应跳 |
+| blt.T  | r9  | 0x0D1 | `5 < 9` 应跳 |
+| blt.N  | r10 | 0x0D2 | `9 < 5` 不应跳 |
+| bge.T  | r11 | 0x0E1 | `9 >= 5` 应跳 |
+| bge.N  | r12 | 0x0E2 | `5 >= 9` 不应跳 |
+| ble.T  | r13 | 0x0F1 | `5 <= 9` 应跳 |
+| ble.N  | r14 | 0x0F2 | `9 <= 5` 不应跳 |
+
+判据：`grep '^BR RESULT: PASS' build/br.log`；波形 `build/br.vcd`
+（额外导出了 `pc_branch_en` / `pc_branch_type` / `pc_branch` /
+`branch_happen` / `dtmp0`，调分支时最有用）。
+
 ## 当前结果
 
 | 测试 | 结果 |
@@ -139,6 +198,7 @@ bash test-instr/autotest/run_jmp.sh
 | `run_muldiv.sh`（6 条乘除） | **6/6 PASS** |
 | `run_mem.sh`（lui/lw/lb/sw/sb） | **5/5 PASS** |
 | `run_jmp.sh`（jal/jalr） | **9/9 PASS** |
+| `run_br.sh`（6 条条件分支 × 2 方向） | **12/12 PASS** |
 
 ### 修过的问题：多拍指令必须「等待字 + 占位字」
 
@@ -251,6 +311,49 @@ mctl_nrst & `alu_op_add` & `abus_sel_pc` & `bbus_sel_4` & dtmp_we;
 （`past_pc` 由 `9c03785` 引入时已在 `cpu_2bus_ver.v` 的 bus mux 里加了 case 13，
 只是当时还没有对应的宏。）
 
+### 条件分支的收尾（已修，3 拍）
+
+6 条分支原本整套用着旧机制，`run_br.sh` 一跑就 **0/12**，12 项全部是
+`got=0x00000000`（"整段被跳过"）。两处各错 4 字节：
+
+| 拍 | 原来 | 问题 |
+|----|------|------|
+| 第 1 拍 `calc_pc_rel_offset` | `` `alu_op_add` & `abus_sel_pc` & `bbus_sel_simm32` & dtmp_we `` | pc 已 +4 ⟹ 目标 = addr+4+simm，**多 4** |
+| 第 2 拍 `preset_fallthrough` | `` mctl_nrst & `alu_op_add` & `abus_sel_pc` & `bbus_sel_4` & ... `` | pc 已经就是顺序地址，**又 +4** |
+
+第 1 拍改用 `past_pc`（`macro_def.h` 一行）：
+
+```c
+// 分支目标：本条指令地址 + 偏移（原来是已 +4 的 pc + 偏移）
+#define calc_pc_rel_offset "`alu_op_add` & `abus_sel_past_pc` & `bbus_sel_simm32` & dtmp_we"
+```
+
+第 2 拍那个 `preset_fallthrough` 干脆**整个删掉** —— pc 现在已经是顺序执行
+地址（取指公操作里已 +4），这一拍没有任何事可做，留着纯属浪费一个周期。
+删掉后分支从 4 拍变 3 拍，微码总量 **78 → 72 words**（6 条 × 1 拍）。
+
+现在 6 条分支除了 `pc_branch_*` 之外完全同构：
+
+```
+//pc = rs1 <op> rs2 ? pc + 4 : pc + offset
+//计算分支目标
+mctl_nrst & `calc_pc_rel_offset` & `imm_use_rdr`
+//分支1 激活信号
+mctl_nrst & `branch_cmp` & `pc_branch_<xxx>`
+//进行分支
+`branch_cmp` & `pc_branch_<xxx>`
+```
+
+后面两拍 `branch_cmp` 的双拍时序**必须保留**：第 2 拍把 `pc_branch_en` 拉高，
+让 `branch_happen` 在 posedge 锁存；第 3 拍才用 `dtmp0` 落 PC。
+末拍照例不带 `mctl_nrst`（见上面 jalr 那条约定）。
+
+对比：修之前 12 项全 0；改完 12/12 PASS。
+
+> 遗留：`preset_fallthrough` 宏现在**没有任何使用者**（`grep` 只剩它自己的
+> 定义）。留着容易误用 —— 它的名字暗示"预置顺序地址"，展开却是空操作。
+> 建议直接删掉。
+
 ## 波形
 
 ```bash
@@ -258,6 +361,7 @@ gtkwave test-instr/autotest/build/autotest.vcd    # 19 条
 gtkwave test-instr/autotest/build/muldiv.vcd      # 乘除
 gtkwave test-instr/autotest/build/mem.vcd         # lui/访存
 gtkwave test-instr/autotest/build/jmp.vcd         # jal/jalr
+gtkwave test-instr/autotest/build/br.vcd          # 条件分支
 ```
 
 只导关键信号，**故意不含 64KB SRAM 和微码 BRAM**（否则 VCD 会非常大）：
@@ -279,9 +383,11 @@ gtkwave test-instr/autotest/build/jmp.vcd         # jal/jalr
   新增条数超过寄存器容量时要相应调整分批/`localparam N`/`NPHA`。
 - 乘除那套：改 `muldiv.asm` 的目标寄存器与 `muldiv_tb.v` 的 `expected[]`。
 - jal/jalr 那套：地址布局写在 `jmp.asm` 顶部的注释表里，改布局要同步改
-  `jmp_tb.v` 的 `JAL_LINK_ADDR`/`JALR_LINK_ADDR`/`JAL_TGT_ADDR`/`JALR_TGT_ADDR`
-  和 `chk(...)` 的期望值。`jal` 的标签回填是 `S - P`（目标 - 本条指令地址，
-  不带 -4），这点由汇编器实测确认。
+  `jmp_tb.v` 的 `JAL_LINK_ADDR`/`JALR_LINK_ADDR` 和 `chk(...)` 的期望值。
+  `jal` 的标签回填是 `S - P`（目标 - 本条指令地址，不带 -4），这点由汇编器实测确认。
+- 条件分支那套：`br.asm` 12 个检查点顺序对应 `r3..r14`，所以 `br_tb.v` 里
+  `expected[]`/`names[]` 只要按序号改；`SENT`（哨兵值 `0x00000BAD`）改名要
+  和 asm 里所有"错误证据"的写入值一起改。
 
 ## 实现要点
 

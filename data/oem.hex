@@ -71,42 +71,42 @@
 // jalr (0x20), 2 words
 @20
 020
-// beq (0x21), 4 words
+// beq (0x21), 3 words
 @21
 022
-// bneq (0x22), 4 words
+// bneq (0x22), 3 words
 @22
-026
-// bgt (0x23), 4 words
+025
+// bgt (0x23), 3 words
 @23
-02A
-// blt (0x24), 4 words
+028
+// blt (0x24), 3 words
 @24
-02E
-// bge (0x25), 4 words
+02B
+// bge (0x25), 3 words
 @25
-032
-// ble (0x26), 4 words
+02E
+// ble (0x26), 3 words
 @26
-036
+031
 // jal (0x2f), 3 words
 @2F
-03A
+034
 // lw (0x31), 4 words
 @31
-03D
+037
 // lb (0x32), 4 words
 @32
-041
+03B
 // sw (0x41), 4 words
 @41
-045
+03F
 // sb (0x42), 4 words
 @42
-049
+043
 // iret (0x50), 1 word
 @50
-04D
+047
 // undefined opcode 0x9 → IF
 @09
 000

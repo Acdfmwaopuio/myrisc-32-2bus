@@ -1,8 +1,6 @@
 //pc = rs1 <= rs2 ? pc + 4 : pc + offset
 //计算分支目标
 mctl_nrst & `calc_pc_rel_offset` & `imm_use_rdr`
-//计算下一个指令
-`preset_fallthrough`
 //分支1 激活信号
 mctl_nrst & `branch_cmp` & `pc_branch_ble`
 //进行分支
