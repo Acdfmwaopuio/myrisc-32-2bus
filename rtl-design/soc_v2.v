@@ -21,39 +21,82 @@ module myrisc32_soc#
     output	dbg_tx
     );
 
-   wire        nb_req_done, nb_req_ready, nb_req_valid, nb_req_we;
-   wire [31:0] nb_req_addr, nb_req_rdata, nb_req_wdata;
-   wire [3:0]  nb_req_byte_en;
-   // CPU 的总线请求先落到 cpu_req_*，再由 dbg_stop 决定谁去驱动北桥
+   // ---- 主机口 0：CPU / DM（北桥的两个主机口之一）----
+   wire        h0_req_valid, h0_req_we;
+   wire [31:0] h0_req_addr, h0_req_wdata;
+   wire [3:0]  h0_req_byte_en;
+   wire        h0_req_ready, h0_req_done;
+   wire [31:0] h0_req_rdata;
+
+   // CPU 的总线请求先落到 cpu_req_*，再由 dbg_stop 决定谁去驱动主机口 0
    wire        cpu_req_valid, cpu_req_we;
    wire [31:0] cpu_req_addr, cpu_req_wdata;
    wire [3:0]  cpu_req_byte_en;
+
+   // ---- 主机口 1：DMA（北桥的另一个主机口）----
+   wire        h1_req_valid, h1_req_we;
+   wire [31:0] h1_req_addr, h1_req_wdata;
+   wire [3:0]  h1_req_byte_en;
+   wire        h1_req_ready, h1_req_done;
+   wire [31:0] h1_req_rdata;
+
+   // ---- 所有权 / 违规（see doc/dma-design.md §4.2 / §5.2）----
+   wire [15:0] own;                              // 位号 = 设备号
+   wire        perr_set, perr_is_dma, perr_is_cpu;
+   wire [3:0]  perr_dev;
+
    wire [7:0]  nb_irq_lines;
    wire        nb_intr;
    wire [31:0] nb_isr_entry;
-   // （原来这里还有一根 nb_uc1_rdata，声明了但从来没接，顺手删掉）
 
-   //北桥 <-> 从机：公共通路 + 每个从机自己的 valid/ready/done/rdata
-   //（片选在北桥内部生成，不出端口，所以这里没有 *_sel）
-   wire [31:0] s_addr, s_wdata;
-   wire [3:0]  s_byte_en;
-   wire        s_we;
-   wire        b0_valid,  b0_ready,  b0_done;
-   wire [31:0] b0_rdata;
-   wire        d1_valid,  d1_ready,  d1_done;
-   wire [31:0] d1_rdata;
-   wire        d2_valid,  d2_ready,  d2_done;
-   wire [31:0] d2_rdata;
-   wire        d3_valid,  d3_ready,  d3_done;
-   wire [31:0] d3_rdata;
-   wire        d4_valid,  d4_ready,  d4_done;
-   wire [31:0] d4_rdata;
-   wire        ic_valid,   ic_ready,   ic_done;
-   wire [31:0] ic_rdata;
-   wire        uc1_valid,  uc1_ready,  uc1_done;
-   wire [31:0] uc1_rdata;
-   wire        gpio_valid, gpio_ready, gpio_done;
-   wire [31:0] gpio_rdata;
+   // ---- 北桥 <-> 10 个设备端口 ----
+   // 每个设备一套**完整**通路：valid/we/addr/wdata/byte_en + ready/done/rdata。
+   // 不再有"一根公共 s_addr 广播"：两个主机可能同拍访问**不同**设备，各有各的
+   // 地址，所以地址必须每设备一份。（这是相对单主机版本最大的结构差异。）
+   //   位号：0 block0 / 1-4 data1-4 / 5 intr_ctrl / 6 usart1 / 7 gpio
+   //         8 dma_ctrl / 9 bus_ctrl_reg
+   wire        b0_valid,   b0_we,   b0_ready,   b0_done;
+   wire [31:0] b0_addr,    b0_wdata, b0_rdata;
+   wire [3:0]  b0_byte_en;
+
+   wire        d1_valid,   d1_we,   d1_ready,   d1_done;
+   wire [31:0] d1_addr,    d1_wdata, d1_rdata;
+   wire [3:0]  d1_byte_en;
+
+   wire        d2_valid,   d2_we,   d2_ready,   d2_done;
+   wire [31:0] d2_addr,    d2_wdata, d2_rdata;
+   wire [3:0]  d2_byte_en;
+
+   wire        d3_valid,   d3_we,   d3_ready,   d3_done;
+   wire [31:0] d3_addr,    d3_wdata, d3_rdata;
+   wire [3:0]  d3_byte_en;
+
+   wire        d4_valid,   d4_we,   d4_ready,   d4_done;
+   wire [31:0] d4_addr,    d4_wdata, d4_rdata;
+   wire [3:0]  d4_byte_en;
+
+   wire        ic_valid,   ic_we,   ic_ready,   ic_done;
+   wire [31:0] ic_addr,    ic_wdata, ic_rdata;
+   wire [3:0]  ic_byte_en;
+
+   wire        uc1_valid,  uc1_we,  uc1_ready,  uc1_done;
+   wire [31:0] uc1_addr,   uc1_wdata, uc1_rdata;
+   wire [3:0]  uc1_byte_en;
+
+   wire        gpio_valid, gpio_we, gpio_ready, gpio_done;
+   wire [31:0] gpio_addr,  gpio_wdata, gpio_rdata;
+   wire [3:0]  gpio_byte_en;
+
+   wire        dma_valid,  dma_we,  dma_ready,  dma_done;
+   wire [31:0] dma_addr,   dma_wdata, dma_rdata;
+   wire [3:0]  dma_byte_en;
+
+   wire        bc_valid,   bc_we,   bc_ready,   bc_done;
+   wire [31:0] bc_addr,    bc_wdata, bc_rdata;
+   wire [3:0]  bc_byte_en;
+
+   // DMA 的状态/中断（irq 走 nb_irq_lines[7]，见文件末尾）
+   wire        dma_irq, dma_busy;
       
    // ---- 调试模块（DM）：第二总线主机 + CPU 时钟门控 ----
 `ifdef DBG
@@ -71,8 +114,8 @@ module myrisc32_soc#
 	     .req_valid(dbg_req_valid), .req_we(dbg_req_we),
 	     .req_addr(dbg_req_addr), .req_wdata(dbg_req_wdata),
 	     .req_byte_en(dbg_req_byte_en),
-	     .req_ready(nb_req_ready), .req_done(nb_req_done),
-	     .req_rdata(nb_req_rdata)
+	     .req_ready(h0_req_ready), .req_done(h0_req_done),
+	     .req_rdata(h0_req_rdata)
 	     );
 `else
    // 不定义 DBG：调试模块整块裁掉，综合结果与加调试之前一致。
@@ -86,16 +129,19 @@ module myrisc32_soc#
    assign      dbg_tx      = 1'b1;	//串口空闲高
 `endif
 
-   // ---- 主机口 mux ----
+   // ---- 主机口 0 的 mux（CPU / DM）----
    // 只有 CPU 时钟被钳住时 DM 才独占总线，互斥由 dbg_stop 保证，所以这里是纯 mux：
    // 不需要仲裁器，也就没有"两个主机抢同一笔事务"的死锁面。
-   // 应答侧（nb_req_ready/done/rdata）是北桥的输出、两边都接，不用 mux：
+   // 注意：这只是**主机口 0 内部**的 mux（CPU 与 DM 二者选一）。
+   // 北桥那边还有第二个主机口（DMA），两个口之间的互斥靠 own（排他所有权），
+   // 同样不需要仲裁器 —— 见 north_bridge_v2.v 头部。
+   // 应答侧（h0_req_ready/done/rdata）是北桥的输出、两边都接，不用 mux：
    // CPU 被钳住时它不采样；DM 事务期间 CPU 的 req_valid 也被这里切掉了。
-   assign nb_req_valid   = dbg_stop ? dbg_req_valid   : cpu_req_valid;
-   assign nb_req_we      = dbg_stop ? dbg_req_we      : cpu_req_we;
-   assign nb_req_addr    = dbg_stop ? dbg_req_addr    : cpu_req_addr;
-   assign nb_req_wdata   = dbg_stop ? dbg_req_wdata   : cpu_req_wdata;
-   assign nb_req_byte_en = dbg_stop ? dbg_req_byte_en : cpu_req_byte_en;
+   assign h0_req_valid   = dbg_stop ? dbg_req_valid   : cpu_req_valid;
+   assign h0_req_we      = dbg_stop ? dbg_req_we      : cpu_req_we;
+   assign h0_req_addr    = dbg_stop ? dbg_req_addr    : cpu_req_addr;
+   assign h0_req_wdata   = dbg_stop ? dbg_req_wdata   : cpu_req_wdata;
+   assign h0_req_byte_en = dbg_stop ? dbg_req_byte_en : cpu_req_byte_en;
 
    // ---- CPU 用被 dbg_stop 门控的时钟，其余所有模块留在自由时钟上 ----
    //   * 门控只加在 cpu 上：DM / 北桥 / 内存（宽 RAM + 适配器）必须一直跑，
@@ -110,12 +156,12 @@ module myrisc32_soc#
 	  .clk(cpu_clk),
 	  .rst(rst | dbg_cpu_rst),
 	  //内存接口
-	  .req_done(nb_req_done),
-	  .req_ready(nb_req_ready),
+	  .req_done(h0_req_done),
+	  .req_ready(h0_req_ready),
 	  .req_valid(cpu_req_valid),
 	  .req_we(cpu_req_we),
 	  .req_addr(cpu_req_addr),
-	  .req_rdata_in(nb_req_rdata),
+	  .req_rdata_in(h0_req_rdata),
 	  .req_wdata(cpu_req_wdata),
 	  .req_byte_en(cpu_req_byte_en),
 	  //中断接口
@@ -124,45 +170,79 @@ module myrisc32_soc#
 	  .isr_entry(nb_isr_entry)
 	  );
    
-   //北桥：只做译码/片选/回读，设备全在本文件里
+   //北桥：两个主机口 + 十个设备端口 + 每端口 2:1 的所有权 mux。
+   //桥本身**没有状态机**（只有 10 个 owner 锁存位，见 §7.2），设备一律在本文件例化。
    north_bridge_v2 nb(
-		   .clk(clk),
-		   .rst(rst),
-		   .req_done(nb_req_done),
-		   .req_ready(nb_req_ready),
-		   .req_valid(nb_req_valid),
-		   .req_rdata(nb_req_rdata),
-		   .req_wdata(nb_req_wdata),
-		   .req_addr(nb_req_addr),
-		   .req_we(nb_req_we),
-		   .req_byte_en(nb_req_byte_en),
+		   .clk(clk), .rst(rst),
 
-		   .s_addr(s_addr), .s_wdata(s_wdata),
-		   .s_byte_en(s_byte_en), .s_we(s_we),
+		   // ---- 主机口 0：CPU / DM ----
+		   .h0_req_valid(h0_req_valid), .h0_req_we(h0_req_we),
+		   .h0_req_addr(h0_req_addr),   .h0_req_wdata(h0_req_wdata),
+		   .h0_req_byte_en(h0_req_byte_en),
+		   .h0_req_ready(h0_req_ready), .h0_req_done(h0_req_done),
+		   .h0_req_rdata(h0_req_rdata),
 
-		   .b0_valid(b0_valid), .b0_ready(b0_ready),
-		   .b0_done(b0_done),   .b0_rdata(b0_rdata),
+		   // ---- 主机口 1：DMA ----
+		   .h1_req_valid(h1_req_valid), .h1_req_we(h1_req_we),
+		   .h1_req_addr(h1_req_addr),   .h1_req_wdata(h1_req_wdata),
+		   .h1_req_byte_en(h1_req_byte_en),
+		   .h1_req_ready(h1_req_ready), .h1_req_done(h1_req_done),
+		   .h1_req_rdata(h1_req_rdata),
 
-		   .d1_valid(d1_valid), .d1_ready(d1_ready),
-		   .d1_done(d1_done),   .d1_rdata(d1_rdata),
+		   // ---- 所有权 / 违规上报 ----
+		   .own(own),
+		   .perr_set(perr_set),       .perr_dev(perr_dev),
+		   .perr_is_dma(perr_is_dma), .perr_is_cpu(perr_is_cpu),
 
-		   .d2_valid(d2_valid), .d2_ready(d2_ready),
-		   .d2_done(d2_done),   .d2_rdata(d2_rdata),
+		   // ---- 设备 0：block0（16K）----
+		   .d0_valid(b0_valid), .d0_we(b0_we), .d0_byte_en(b0_byte_en),
+		   .d0_addr(b0_addr),   .d0_wdata(b0_wdata),
+		   .d0_ready(b0_ready), .d0_done(b0_done), .d0_rdata(b0_rdata),
 
-		   .d3_valid(d3_valid), .d3_ready(d3_ready),
-		   .d3_done(d3_done),   .d3_rdata(d3_rdata),
+		   // ---- 设备 1：data1（4K）----
+		   .d1_valid(d1_valid), .d1_we(d1_we), .d1_byte_en(d1_byte_en),
+		   .d1_addr(d1_addr),   .d1_wdata(d1_wdata),
+		   .d1_ready(d1_ready), .d1_done(d1_done), .d1_rdata(d1_rdata),
 
-		   .d4_valid(d4_valid), .d4_ready(d4_ready),
-		   .d4_done(d4_done),   .d4_rdata(d4_rdata),
+		   // ---- 设备 2：data2（4K）----
+		   .d2_valid(d2_valid), .d2_we(d2_we), .d2_byte_en(d2_byte_en),
+		   .d2_addr(d2_addr),   .d2_wdata(d2_wdata),
+		   .d2_ready(d2_ready), .d2_done(d2_done), .d2_rdata(d2_rdata),
 
-		   .ic_valid(ic_valid), .ic_ready(ic_ready),   
-		   .ic_done(ic_done),   .ic_rdata(ic_rdata),
+		   // ---- 设备 3：data3（4K）----
+		   .d3_valid(d3_valid), .d3_we(d3_we), .d3_byte_en(d3_byte_en),
+		   .d3_addr(d3_addr),   .d3_wdata(d3_wdata),
+		   .d3_ready(d3_ready), .d3_done(d3_done), .d3_rdata(d3_rdata),
 
-		   .uc1_valid(uc1_valid), .uc1_ready(uc1_ready), 
-		   .uc1_done(uc1_done), .uc1_rdata(uc1_rdata),
+		   // ---- 设备 4：data4（4K）----
+		   .d4_valid(d4_valid), .d4_we(d4_we), .d4_byte_en(d4_byte_en),
+		   .d4_addr(d4_addr),   .d4_wdata(d4_wdata),
+		   .d4_ready(d4_ready), .d4_done(d4_done), .d4_rdata(d4_rdata),
 
-		   .gpio_valid(gpio_valid), .gpio_ready(gpio_ready), 
-		   .gpio_done(gpio_done), .gpio_rdata(gpio_rdata)
+		   // ---- 设备 5：中断控制器 ----
+		   .d5_valid(ic_valid), .d5_we(ic_we), .d5_byte_en(ic_byte_en),
+		   .d5_addr(ic_addr),   .d5_wdata(ic_wdata),
+		   .d5_ready(ic_ready), .d5_done(ic_done), .d5_rdata(ic_rdata),
+
+		   // ---- 设备 6：片上 usart1 ----
+		   .d6_valid(uc1_valid), .d6_we(uc1_we), .d6_byte_en(uc1_byte_en),
+		   .d6_addr(uc1_addr),   .d6_wdata(uc1_wdata),
+		   .d6_ready(uc1_ready), .d6_done(uc1_done), .d6_rdata(uc1_rdata),
+
+		   // ---- 设备 7：简单 GPIO ----
+		   .d7_valid(gpio_valid), .d7_we(gpio_we), .d7_byte_en(gpio_byte_en),
+		   .d7_addr(gpio_addr),   .d7_wdata(gpio_wdata),
+		   .d7_ready(gpio_ready), .d7_done(gpio_done), .d7_rdata(gpio_rdata),
+
+		   // ---- 设备 8：DMA 引擎寄存器窗（面向 CPU 的那一侧）----
+		   .d8_valid(dma_valid), .d8_we(dma_we), .d8_byte_en(dma_byte_en),
+		   .d8_addr(dma_addr),   .d8_wdata(dma_wdata),
+		   .d8_ready(dma_ready), .d8_done(dma_done), .d8_rdata(dma_rdata),
+
+		   // ---- 设备 9：总线控制寄存器（OWN / PERR）----
+		   .d9_valid(bc_valid), .d9_we(bc_we), .d9_byte_en(bc_byte_en),
+		   .d9_addr(bc_addr),   .d9_wdata(bc_wdata),
+		   .d9_ready(bc_ready), .d9_done(bc_done), .d9_rdata(bc_rdata)
 		   );
 
    // ---- 从机 0-4：内存，分 5 块独立 RAM（新内存图，见 north_bridge_v2.v 头部）----
@@ -185,11 +265,11 @@ module myrisc32_soc#
    //   必须按块分派（见各 tb 的 memw()），清零循环也要从 16384 改成 4096。
    ram_win_adapter #(.AW(12), .INIT(1)) mem(.clk(clk),
 		.rst(rst),
-		.req_wdata(s_wdata),
-		.req_addr(s_addr),
+		.req_wdata(b0_wdata),
+		.req_addr(b0_addr),
 		.req_valid(b0_valid),
-		.req_byte_en(s_byte_en),
-		.req_we(s_we),
+		.req_byte_en(b0_byte_en),
+		.req_we(b0_we),
 		.req_rdata(b0_rdata),
 		.req_done(b0_done),
 		.req_ready(b0_ready)
@@ -197,11 +277,11 @@ module myrisc32_soc#
 
    ram_win_adapter #(.AW(10)) d1(.clk(clk),
 		.rst(rst),
-		.req_wdata(s_wdata),
-		.req_addr(s_addr),
+		.req_wdata(d1_wdata),
+		.req_addr(d1_addr),
 		.req_valid(d1_valid),
-		.req_byte_en(s_byte_en),
-		.req_we(s_we),
+		.req_byte_en(d1_byte_en),
+		.req_we(d1_we),
 		.req_rdata(d1_rdata),
 		.req_done(d1_done),
 		.req_ready(d1_ready)
@@ -209,11 +289,11 @@ module myrisc32_soc#
 
    ram_win_adapter #(.AW(10)) d2(.clk(clk),
 		.rst(rst),
-		.req_wdata(s_wdata),
-		.req_addr(s_addr),
+		.req_wdata(d2_wdata),
+		.req_addr(d2_addr),
 		.req_valid(d2_valid),
-		.req_byte_en(s_byte_en),
-		.req_we(s_we),
+		.req_byte_en(d2_byte_en),
+		.req_we(d2_we),
 		.req_rdata(d2_rdata),
 		.req_done(d2_done),
 		.req_ready(d2_ready)
@@ -221,11 +301,11 @@ module myrisc32_soc#
 
    ram_win_adapter #(.AW(10)) d3(.clk(clk),
 		.rst(rst),
-		.req_wdata(s_wdata),
-		.req_addr(s_addr),
+		.req_wdata(d3_wdata),
+		.req_addr(d3_addr),
 		.req_valid(d3_valid),
-		.req_byte_en(s_byte_en),
-		.req_we(s_we),
+		.req_byte_en(d3_byte_en),
+		.req_we(d3_we),
 		.req_rdata(d3_rdata),
 		.req_done(d3_done),
 		.req_ready(d3_ready)
@@ -233,25 +313,25 @@ module myrisc32_soc#
 
    ram_win_adapter #(.AW(10)) d4(.clk(clk),
 		.rst(rst),
-		.req_wdata(s_wdata),
-		.req_addr(s_addr),
+		.req_wdata(d4_wdata),
+		.req_addr(d4_addr),
 		.req_valid(d4_valid),
-		.req_byte_en(s_byte_en),
-		.req_we(s_we),
+		.req_byte_en(d4_byte_en),
+		.req_we(d4_we),
 		.req_rdata(d4_rdata),
 		.req_done(d4_done),
 		.req_ready(d4_ready)
 		);
 
-   // ---- 从机 1：中断控制器 ----
-   // 原来 req_write 接的是 `req_we && ic_sel`，而模块内部只在 if(req_valid) 里用它
-   // （intr_ctrl.v:107-108），所以换成 `s_we && ic_valid` 行为等价、语义更严。
+   // ---- 设备 5：中断控制器 ----
+   // req_write 用 `ic_we && ic_valid`（模块内部只在 if(req_valid) 里用它，
+   // intr_ctrl.v:107-108），语义比"裸 we"严。
    intr_ctrl ic(.clk(clk),
 		.rst(rst),
 		.intr(nb_intr),
-		.req_write(s_we && ic_valid),
-		.req_addr({22'h0, s_addr[9:0]}),
-		.req_wdata(s_wdata),
+		.req_write(ic_we && ic_valid),
+		.req_addr({22'h0, ic_addr[9:0]}),
+		.req_wdata(ic_wdata),
 		.req_valid(ic_valid),
 		.irq_lines(nb_irq_lines),
 		.isr_entry(nb_isr_entry),
@@ -260,7 +340,7 @@ module myrisc32_soc#
 		.req_ready(ic_ready)
 		);
 
-   // ---- 从机 2：片上 usart1 ----
+   // ---- 设备 6：片上 usart1 ----
    // 默认不定义 USE_USART 时整个片上 usart 被裁掉（常量顶替 + 引脚安全电平）。
    // 原来这两半分别在 north_bridge 的两处 ifdef 里，现在合并到一处，裁剪范围一眼看得全。
 `ifdef USE_USART
@@ -268,10 +348,10 @@ module myrisc32_soc#
    wire        uc1_req_ready, uc1_req_done, uc1_rx_req, uc1_tx_ready;
    usart_ctrl uc1(.clk(clk),
 		  .rst(rst),
-		  .req_wdata(s_wdata[7:0]),
-		  .req_addr(s_addr[7:0]),
+		  .req_wdata(uc1_wdata[7:0]),
+		  .req_addr(uc1_addr[7:0]),
 		  .req_valid(uc1_valid),
-		  .req_we(s_we),
+		  .req_we(uc1_we),
 		  .req_rdata(uc1_req_rdata),
 		  .req_done(uc1_req_done),
 		  .req_ready(uc1_req_ready),
@@ -297,21 +377,74 @@ module myrisc32_soc#
    assign uc1_done  = uc1_req_done;
    assign uc1_ready = uc1_req_ready;
 
-   // ---- 从机 3：简单 GPIO ----
-   // 先原样搬过来（ready/done 恒 1，写 odr 的 bit0），行为零变化。
-   // 单周期从机。
+   // ---- 设备 7：简单 GPIO ----
+   // 单周期从机（ready/done 恒 1），写 odr 的 bit0。
    gpio_reg gpio_dev(.clk(clk),
 		     .rst(rst),
 		     .req_valid(gpio_valid),
-		     .req_we(s_we),
-		     .req_wdata(s_wdata),
+		     .req_we(gpio_we),
+		     .req_wdata(gpio_wdata),
 		     .req_rdata(gpio_rdata),
 		     .req_ready(gpio_ready),
 		     .req_done(gpio_done),
 		     .gpio(gpio)
 		     );
-   // ---- 中断聚合（原来在 north_bridge 里）----
-   assign nb_irq_lines = {1'b0, uc1_tx_ready,
+
+   // ---- 设备 9：总线控制寄存器（OWN / PERR）----
+   // 它输出 own 给北桥，北桥回 perr_* 给它记录。
+   // ⚠ 它自己的 own 位（bit9）恒 0：DMA 不能改所有权。
+   bus_ctrl_reg bctl(.clk(clk),
+		     .rst(rst),
+		     .req_valid(bc_valid),
+		     .req_we(bc_we),
+		     .req_addr(bc_addr),
+		     .req_wdata(bc_wdata),
+		     .req_rdata(bc_rdata),
+		     .req_ready(bc_ready),
+		     .req_done(bc_done),
+		     .own(own),
+		     .perr_set(perr_set),
+		     .perr_dev(perr_dev),
+		     .perr_is_dma(perr_is_dma),
+		     .perr_is_cpu(perr_is_cpu)
+		     );
+
+   // ---- 设备 8：DMA 引擎 ----
+   // 两侧接口都在这里接上：
+   //   * 面向 CPU 的一侧 = 寄存器从机口（d8，0xFFFF_FC00）
+   //   * 面向设备的一侧 = 总线主机口（北桥的主机口 1）
+   // 它的 perr 直接取北桥的"本拍 DMA 违规"，用来中止传输并置 STAT.err ——
+   // 违规必须中止，静默继续搬是灾难（§7.3）。
+   dma_ctrl dma(.clk(clk),
+		.rst(rst),
+		// 寄存器从机口（CPU 侧）
+		.req_valid(dma_valid),
+		.req_we(dma_we),
+		.req_addr(dma_addr),
+		.req_wdata(dma_wdata),
+		.req_rdata(dma_rdata),
+		.req_ready(dma_ready),
+		.req_done(dma_done),
+		// 总线主机口（设备侧 → 北桥主机口 1）
+		.m_req_valid(h1_req_valid),
+		.m_req_we(h1_req_we),
+		.m_req_addr(h1_req_addr),
+		.m_req_wdata(h1_req_wdata),
+		.m_req_byte_en(h1_req_byte_en),
+		.m_req_ready(h1_req_ready),
+		.m_req_done(h1_req_done),
+		.m_req_rdata(h1_req_rdata),
+		// 状态 / 中断 / 违规
+		.irq(dma_irq),
+		.perr(perr_set && perr_is_dma),
+		.busy(dma_busy)
+		);
+
+   // ---- 中断聚合 ----
+   // {dma_irq, uc1_tx_ready, uc1_rx_req, exti} 是 8 位（exti 是 5 位），
+   // 所以 irq[7] 是唯一的空位，正好给 DMA。**DMA 的中断号就是 7**，
+   // ISR 入口表项在 intr_ctrl 偏移 0x20+4*7 = 0x3C → 绝对地址 0xFFFF_F03C。
+   assign nb_irq_lines = {dma_irq, uc1_tx_ready,
 			  uc1_rx_req, exti}; //cpu中断接口
    
 endmodule

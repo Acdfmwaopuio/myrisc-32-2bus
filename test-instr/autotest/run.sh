@@ -34,6 +34,7 @@ RTL_DIR="$ROOT/rtl-design"
 # 与根 Makefile 的 rtl_srcs 保持一致（不含板级顶层/测试台）
 RTL_FILES="instruction_decoder.v pcptr.v cpu_2bus_ver.v instr_reg.v regf.v \
            mcode_ctrl_v2.v soc_v2.v intr_ctrl.v north_bridge_v2.v gpio_reg.v \
+           bus_ctrl_reg.v dma_ctrl.v \
            alu.v div32.v mul32.v wide_ram.v ram_win_adapter.v"
 
 echo "== [1/3] 汇编 test_ir.asm =="

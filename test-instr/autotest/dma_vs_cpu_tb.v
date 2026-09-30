@@ -58,11 +58,13 @@ module dma_vs_cpu_tb;
 
    //========================================================================
    // 观测：GPIO 写事务 + 它写出去的数据
-   //   north_bridge_v2 的 gpio_valid 已经是 "req_valid && gpio_sel"，
-   //   所以 (gpio_valid && s_we) 就是"GPIO 上正在发生一笔写"，恰好一拍。
+   //   北桥改成 2 主 10 从之后，"公共通路 s_we/s_wdata"没有了，每个设备有自己
+   //   一套端口。GPIO 是设备号 7，所以看 d7_* 即可。
+   //   d7_valid = req_valid && gpio 被选中，而 gpio_reg 的 ready/done 恒 1，
+   //   所以 CPU 的写事务只持续一拍，(d7_valid && d7_we) 恰好一拍。
    //========================================================================
-   wire        gpio_wr = soc.nb.gpio_valid && soc.nb.s_we;
-   wire [31:0] gpio_wdat = soc.nb.s_wdata;
+   wire        gpio_wr = soc.nb.d7_valid && soc.nb.d7_we;
+   wire [31:0] gpio_wdat = soc.nb.d7_wdata;
 
    integer cyc = 0;
    always @(posedge clk) cyc = cyc + 1;

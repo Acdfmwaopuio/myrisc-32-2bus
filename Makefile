@@ -23,7 +23,7 @@ RTL_DIR = $(ROOT)/rtl-design
 rtl_srcs ?= \
   $(addprefix $(RTL_DIR)/,instruction_decoder.v pcptr.v cpu_2bus_ver.v instr_reg.v \
     regf.v mcode_ctrl_v2.v soc_v2.v intr_ctrl.v north_bridge_v2.v gpio_reg.v \
-    alu.v div32.v mul32.v wide_ram.v ram_win_adapter.v) \
+    bus_ctrl_reg.v dma_ctrl.v alu.v div32.v mul32.v wide_ram.v ram_win_adapter.v) \
   $(addprefix $(ROOT)/devices/usart/,fifo_32B.v usart-controller.v usart-rx.v usart-tx.v)
 
 # 调试子系统（DM 本体 + 它自己的 UART）自成一套，源文件放在 tops/dbg/ 下 ——

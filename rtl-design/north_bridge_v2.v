@@ -1,190 +1,443 @@
-// 北桥：只做「地址译码 + 片选 + 回读 mux」。设备一律由 soc_v2.v 例化。
+// 北桥：M 主 N 从的互连 —— 「两个主机口 + 十个设备端口 + 每端口 2:1 所有权 mux」。
 //
-// 为什么设备要搬出去：
-//   1. 桥的职责应该只有互连。原来它同时兼着 usart/内存/中断控制器的例化，
-//      连 USE_USART 的条件编译都在这里，设备一增减桥就得跟着改。
-//   2. 下一步要把桥做成 M 主 N 从，从机端口必须是"从模块外部引出的端口"
-//      才能参数化。
-//
-// 从机侧信号分两类：
-//   - 公共通路 s_addr/s_wdata/s_byte_en/s_we：与主机侧直连。每个从机都接同一份，
-//     地址也**原样**送出去（不做基址减法）——每块 RAM 的适配器自己按 AW 取低位，
-//     因为每块都比自身大小对齐，s_addr[AW+1:2] 正好就是块内字偏移。
-//   - 每个从机一根门控 valid（= req_valid && 该设备片选）：one-hot，同一拍最多
-//     一根为 1。片选只在本模块内部生成，不引出端口：地址译码是桥的内部实现，
-//     外面（包括 tb）不该依赖它；设备侧只看到"这一拍这笔事务是不是我的"。
+// 设计依据：doc/dma-design.md §2（为什么不需要仲裁器）、§5.4（本文件的改造）、
+// §7.2（own 中途变更）、§7.3（违规绝不拉停）。
 //
 //=============================================================================
-// 内存图（与 doc/dma-design.md §3 一致）
+// 为什么没有仲裁器（本设计的核心结论，先说清楚，否则会觉得少了点什么）
 //=============================================================================
-//   0x0000_0000 - 0x0000_3FFF   block0   16K   恒 CPU（bootcode + 全局量 + 栈）
-//   0x0000_4000 - 0x0000_4FFF   data1     4K
-//   0x0000_5000 - 0x0000_5FFF   data2     4K
-//   0x0000_6000 - 0x0000_6FFF   data3     4K
-//   0x0000_7000 - 0x0000_7FFF   data4     4K
-//   0x0000_8000 - 0xFFFF_7FFF   未分配（可扩展；用非 0 基址访问）
-//   0xFFFF_8000 - 0xFFFF_FFFF   MMIO     32K
-//     0xFFFF_E000  槽 24   周期计数器（P5，未接）
-//     0xFFFF_F000  槽 28   intr_ctrl   （旧 0x0001_0000）
-//     0xFFFF_F400  槽 29   usart1      （旧 0x0001_0400）
-//     0xFFFF_F800  槽 30   gpio        （旧 0x0001_0800）
-//     0xFFFF_FC00  槽 31   DMA + 总线控制（P1/P2，未接）
+//   所有权是**排他**的：任一时刻一个设备端口最多被一个主机选中（由 own 决定）。
+//   每个设备又是独立的物理 RAM / 独立的从机，所以：
+//     * 没有任何时刻"两个主机抢同一笔事务" → 不需要 grant/优先级/锁存那一套；
+//     * 北桥里**没有状态机**，只有组合 mux。唯一的新增时序是每设备一个 owner
+//       锁存位（§7.2），总计 10 个 FF。
 //
-// 为什么低 32K RAM / 高 32K MMIO：load/store 的偏移是 16 位**符号扩展**
-// （instruction_decoder.v:28-32），所以从 r0 出发能直连的恰好是
-// 0x0000_0000-0x0000_7FFF 和 0xFFFF_8000-0xFFFF_FFFF。这样摆完，
-// 系统里每个地址都是一条 `lw/sw rd, off(r0)` 直接够到，不需要 lui/基址寄存器。
+//   前提是多块**真** RAM（§2.3）：block0 归 CPU、data1-4 可归 DMA，CPU 取指与
+//   DMA 搬运落在不同的 BSRAM 上才互不拖慢。外设侧本来就不占 RAM 口。
 //
-// ⚠ 译码必须精确到块/槽。RAM 实例会**忽略自己用不到的高位地址**，
-//   所以 blk0/dat/mmio 三者必须互斥且各自收紧，否则 0x8000 会悄悄镜像进 data1。
-//   见 doc/dma-design.md §3.3。
+//   对比：如果坏境退化回"一块 RAM 切几个逻辑口"，这里立刻要加 RAM 口仲裁器。
+//
+//=============================================================================
+// 设备端口编号（位号 = own 的位号 = perr_dev 的编号，全套统一）
+//=============================================================================
+//   0 block0      0x0000_0000-0x0000_3FFF  16K   ❌ 恒 CPU
+//   1 data1       0x0000_4000-0x0000_4FFF   4K   own[1]
+//   2 data2       0x0000_5000-0x0000_5FFF   4K   own[2]
+//   3 data3       0x0000_6000-0x0000_6FFF   4K   own[3]
+//   4 data4       0x0000_7000-0x0000_7FFF   4K   own[4]
+//   5 intr_ctrl   0xFFFF_F000                    ❌ 恒 CPU
+//   6 usart1      0xFFFF_F400                    own[6]
+//   7 gpio        0xFFFF_F800                    own[7]
+//   8 dma_ctrl    0xFFFF_FC00                    ❌ 恒 CPU（DMA 不能改自己）
+//   9 bus_ctrl_reg 0xFFFF_FC20                   ❌ 恒 CPU（DMA 不能改所有权）
+//
+//   内存和外设在这张表里**完全平等** —— 这就是"允许 DMA 控制外设"在硬件上的
+//   全部含义：外设只是多几个可以写 1 的 own 位，走的是同一段 mux 代码。
+//
+//   四个"恒 CPU"不靠 bus_ctrl_reg 的掩码兜底，而是这里**硬连线 own=0**
+//   （见 own_eff）：掩码管"哪些位可写"，硬连线管"就算位被置 1 也不认"。
+//
+//=============================================================================
+// 译码（两套，每个主机一份）
+//=============================================================================
+//   主机口 0（CPU/DM）和主机口 1（DMA）各自有一份地址，可能同拍指向**不同**设备，
+//   所以译码必须做两遍，回读也必须各选各的。这是与"单主机版本"最大的结构差异。
+//
+//   译码必须精确到块/槽：RAM 实例会忽略自己用不到的高位地址，译码松了就会镜像。
+//   MMIO 槽号取 addr[14:10]（5 位 32 槽），**不能只用 addr[13:10]** —— 后者丢掉
+//   addr[14]，会让 0xFFFF_B000 与 0xFFFF_F000 都译成 intr_ctrl。
+//
+//=============================================================================
+// 违规：返回错误事务，绝不拉停（§7.3）
+//=============================================================================
+//   本设计**没有总线异常/陷阱通道**（intr_ctrl 是唯一能打断 CPU 的机制），所以
+//   "不给响应"等于 CPU 的 mc_wait_req_ready 永远等下去 —— 表现成"板子突然不跑了，
+//   没有任何线索"。因此违规和被拒绝的访问一律返回 done=1/ready=1/rdata=0
+//   （与下面 default 分支对未译码地址的处理一致，是现成的先例），同时拉
+//   perr_set 让 bus_ctrl_reg 记下来、让 DMA 中止。
+//
+//   被违规拒绝的主机，其设备端口**不发 valid** —— 违规主机碰不到设备。
 //=============================================================================
 module north_bridge_v2 #
   (
-    parameter 
+    parameter
    data_digits = 32,
    data_bytes = 4
    )
    (
-     input			     clk, rst,	// 本次未用（纯组合），留给下一步的仲裁器
+     input			     clk, rst,	// 只被 owner 锁存用到（其余是纯组合）
 
-    //对外接口 cpu为主机 本模块为从机
-     output reg			     req_done,	     // 请求传输完成脉冲
-     output reg			     req_ready,	     // 总线设备就绪
-     output reg [data_digits - 1:0]  req_rdata,	     // 读数据
-     input wire			     req_we,	     // 写使能，低电平为读取
-     input [data_digits - 1:0]	     req_addr,	     // 请求地址
-     input wire [data_digits - 1:0]  req_wdata,	     // 写数据
-     input wire			     req_valid,	     // 请求有效
-     input wire [data_bytes - 1:0]   req_byte_en,    // 字节使能
+    // ===================== 主机口 0：CPU / DM =====================
+     input wire			     h0_req_valid,
+     input wire			     h0_req_we,
+     input wire [data_digits - 1:0]  h0_req_addr,
+     input wire [data_digits - 1:0]  h0_req_wdata,
+     input wire [data_bytes - 1:0]   h0_req_byte_en,
+     output reg			     h0_req_ready,
+     output reg			     h0_req_done,
+     output reg [data_digits - 1:0]  h0_req_rdata,
 
-    //对外接口 从机侧公共通路（广播给所有从机，桥不加工）
-     output wire [data_digits - 1:0] s_addr,	     // 请求地址（原样，不做基址减法）
-     output wire [data_digits - 1:0] s_wdata,	     // 写数据
-     output wire [data_bytes - 1:0]  s_byte_en,	     // 字节使能
-     output wire		     s_we,	     // 写使能
+    // ===================== 主机口 1：DMA =====================
+     input wire			     h1_req_valid,
+     input wire			     h1_req_we,
+     input wire [data_digits - 1:0]  h1_req_addr,
+     input wire [data_digits - 1:0]  h1_req_wdata,
+     input wire [data_bytes - 1:0]   h1_req_byte_en,
+     output reg			     h1_req_ready,
+     output reg			     h1_req_done,
+     output reg [data_digits - 1:0]  h1_req_rdata,
 
-    //从机 0：block0 0x0000_0000 - 0x0000_3FFF（16K，恒 CPU）
-     output wire		     b0_valid,
-     input wire			     b0_ready,
-     input wire			     b0_done,
-     input wire [data_digits - 1:0]  b0_rdata,
+    // ===================== 所有权 / 违规上报 =====================
+     input wire [15:0]		     own,	   // 位号 = 设备号，来自 bus_ctrl_reg
+     output reg			     perr_set,	   // 本拍有违例
+     output reg [3:0]		     perr_dev,	   // 违规的设备号
+     output reg			     perr_is_dma,  // 违规方是 DMA
+     output reg			     perr_is_cpu,  // 违规方是 CPU/DM
 
-    //从机 1：data1 0x0000_4000 - 0x0000_4FFF
+    // ===================== 设备端口 ×10 =====================
+    // 每设备一套完整通路。之所以不能再用"一根公共 s_addr 广播"：两个主机可能
+    // 同拍访问**不同**设备，各有各的地址。
+    //
+    // d0：block0（16K）
+     output wire		     d0_valid,
+     output wire		     d0_we,
+     output wire [data_bytes - 1:0]  d0_byte_en,
+     output wire [data_digits - 1:0] d0_addr,
+     output wire [data_digits - 1:0] d0_wdata,
+     input wire			     d0_ready,
+     input wire			     d0_done,
+     input wire [data_digits - 1:0]  d0_rdata,
+
+    // d1：data1（4K）
      output wire		     d1_valid,
+     output wire		     d1_we,
+     output wire [data_bytes - 1:0]  d1_byte_en,
+     output wire [data_digits - 1:0] d1_addr,
+     output wire [data_digits - 1:0] d1_wdata,
      input wire			     d1_ready,
      input wire			     d1_done,
      input wire [data_digits - 1:0]  d1_rdata,
 
-    //从机 2：data2 0x0000_5000 - 0x0000_5FFF
+    // d2：data2（4K）
      output wire		     d2_valid,
+     output wire		     d2_we,
+     output wire [data_bytes - 1:0]  d2_byte_en,
+     output wire [data_digits - 1:0] d2_addr,
+     output wire [data_digits - 1:0] d2_wdata,
      input wire			     d2_ready,
      input wire			     d2_done,
      input wire [data_digits - 1:0]  d2_rdata,
 
-    //从机 3：data3 0x0000_6000 - 0x0000_6FFF
+    // d3：data3（4K）
      output wire		     d3_valid,
+     output wire		     d3_we,
+     output wire [data_bytes - 1:0]  d3_byte_en,
+     output wire [data_digits - 1:0] d3_addr,
+     output wire [data_digits - 1:0] d3_wdata,
      input wire			     d3_ready,
      input wire			     d3_done,
      input wire [data_digits - 1:0]  d3_rdata,
 
-    //从机 4：data4 0x0000_7000 - 0x0000_7FFF
+    // d4：data4（4K）
      output wire		     d4_valid,
+     output wire		     d4_we,
+     output wire [data_bytes - 1:0]  d4_byte_en,
+     output wire [data_digits - 1:0] d4_addr,
+     output wire [data_digits - 1:0] d4_wdata,
      input wire			     d4_ready,
      input wire			     d4_done,
      input wire [data_digits - 1:0]  d4_rdata,
 
-    //从机 5：中断控制器 0xFFFF_F000 - 0xFFFF_F3FF
-     output wire		     ic_valid,
-     input wire			     ic_ready,
-     input wire			     ic_done,
-     input wire [data_digits - 1:0]  ic_rdata,
+    // d5：中断控制器
+     output wire		     d5_valid,
+     output wire		     d5_we,
+     output wire [data_bytes - 1:0]  d5_byte_en,
+     output wire [data_digits - 1:0] d5_addr,
+     output wire [data_digits - 1:0] d5_wdata,
+     input wire			     d5_ready,
+     input wire			     d5_done,
+     input wire [data_digits - 1:0]  d5_rdata,
 
-    //从机 6：片上 usart1 0xFFFF_F400 - 0xFFFF_F7FF
-     output wire		     uc1_valid,
-     input wire			     uc1_ready,
-     input wire			     uc1_done,
-     input wire [data_digits - 1:0]  uc1_rdata,
+    // d6：片上 usart1
+     output wire		     d6_valid,
+     output wire		     d6_we,
+     output wire [data_bytes - 1:0]  d6_byte_en,
+     output wire [data_digits - 1:0] d6_addr,
+     output wire [data_digits - 1:0] d6_wdata,
+     input wire			     d6_ready,
+     input wire			     d6_done,
+     input wire [data_digits - 1:0]  d6_rdata,
 
-    //从机 7：简单 GPIO 0xFFFF_F800 - 0xFFFF_FBFF
-     output wire		     gpio_valid,
-     input wire			     gpio_ready,
-     input wire			     gpio_done,
-     input wire [data_digits - 1:0]  gpio_rdata
+    // d7：简单 GPIO
+     output wire		     d7_valid,
+     output wire		     d7_we,
+     output wire [data_bytes - 1:0]  d7_byte_en,
+     output wire [data_digits - 1:0] d7_addr,
+     output wire [data_digits - 1:0] d7_wdata,
+     input wire			     d7_ready,
+     input wire			     d7_done,
+     input wire [data_digits - 1:0]  d7_rdata,
+
+    // d8：DMA 引擎的寄存器窗（面向 CPU 的那一侧）
+     output wire		     d8_valid,
+     output wire		     d8_we,
+     output wire [data_bytes - 1:0]  d8_byte_en,
+     output wire [data_digits - 1:0] d8_addr,
+     output wire [data_digits - 1:0] d8_wdata,
+     input wire			     d8_ready,
+     input wire			     d8_done,
+     input wire [data_digits - 1:0]  d8_rdata,
+
+    // d9：总线控制寄存器（OWN / PERR）
+     output wire		     d9_valid,
+     output wire		     d9_we,
+     output wire [data_bytes - 1:0]  d9_byte_en,
+     output wire [data_digits - 1:0] d9_addr,
+     output wire [data_digits - 1:0] d9_wdata,
+     input wire			     d9_ready,
+     input wire			     d9_done,
+     input wire [data_digits - 1:0]  d9_rdata
    );
 
    //========================================================================
-   // 低 32K：RAM（block0 16K + data1-4 各 4K）
+   // 设备号（只用于可读性；位号就是它）
    //========================================================================
-   wire		    blk0_sel = (req_addr[31:14] == 18'b0);	       // 16K，0x0000-0x3FFF
-   wire		    dat_sel  = (req_addr[31:15] == 17'b0) && req_addr[14]; // 0x4000-0x7FFF
-   wire [1:0]	    dat_idx  = req_addr[13:12];		       // 块号：0=data1 .. 3=data4
-
-   wire		    d1_sel = dat_sel && (dat_idx == 2'd0);
-   wire		    d2_sel = dat_sel && (dat_idx == 2'd1);
-   wire		    d3_sel = dat_sel && (dat_idx == 2'd2);
-   wire		    d4_sel = dat_sel && (dat_idx == 2'd3);
+   localparam [3:0] D_BLOCK0 = 4'd0, D_DATA1 = 4'd1, D_DATA2 = 4'd2,
+                    D_DATA3  = 4'd3, D_DATA4 = 4'd4, D_INTR  = 4'd5,
+                    D_USART  = 4'd6, D_GPIO  = 4'd7, D_DMA   = 4'd8,
+                    D_BCTL   = 4'd9;
 
    //========================================================================
-   // 高 32K：MMIO 0xFFFF_8000 - 0xFFFF_FFFF
+   // 译码：每个主机一份（两套地址可能指向不同设备）
+   //
+   // 刻意**不用 function**：这里两个主机各要一份独立译码，写成两个 always 块
+   // 比"一个函数调用两次"更贴近实际结构（两份地址、两份结果），也避免工具链
+   // 对 function 的支持差异。
    //========================================================================
-   wire		    mmio_sel = (req_addr[31:16] == 16'hFFFF) && req_addr[15];
+   reg [9:0] h0_sel;
+   reg [9:0] h1_sel;
 
-   // 槽号取 addr[14:10]（5 位 = 32 槽 × 1K = 32K），**不能只用 addr[13:10]**：
-   // 后者丢掉 addr[14]，会让 0xFFFF_B000 与 0xFFFF_F000 都译成 intr_ctrl
-   // （0xB000 和 0xF000 的 addr[13:10] 都是 12）—— 正是 §3.3 要防的镜像。
-   wire [4:0]	    mslot = req_addr[14:10];
+   // 主机口 0
+   always @(*) begin
+      h0_sel = 10'h0;
+      if (h0_req_addr[31:14] == 18'h0)
+        h0_sel[0] = 1'b1;				// 0 block0  16K
+      else if ((h0_req_addr[31:15] == 17'h0) && h0_req_addr[14])
+        case (h0_req_addr[13:12])			// 1-4 data1-4  各 4K
+          2'd0:    h0_sel[1] = 1'b1;
+          2'd1:    h0_sel[2] = 1'b1;
+          2'd2:    h0_sel[3] = 1'b1;
+          default: h0_sel[4] = 1'b1;
+        endcase
+      else if ((h0_req_addr[31:16] == 16'hFFFF) && h0_req_addr[15])
+        case (h0_req_addr[14:10])			// MMIO 32K，槽号 5 位
+          5'd28:   h0_sel[5] = 1'b1;			// 5 intr_ctrl  0xFFFF_F000
+          5'd29:   h0_sel[6] = 1'b1;			// 6 usart1     0xFFFF_F400
+          5'd30:   h0_sel[7] = 1'b1;			// 7 gpio       0xFFFF_F800
+          5'd31:   h0_sel[h0_req_addr[5] ? 9 : 8] = 1'b1; // 9 bus_ctrl / 8 dma_ctrl
+          default: h0_sel = 10'h0;
+        endcase
+      // 其余（含 0x0000_8000-0xFFFF_7FFF 空洞）不译码 → 走"错误事务"分支
+   end
 
-   wire		    ic_sel   = mmio_sel && (mslot == 5'd28);   // 0xFFFF_F000  偏移 -0x1000
-   wire		    uc1_sel  = mmio_sel && (mslot == 5'd29);   // 0xFFFF_F400  偏移 -0x0C00
-   wire		    gpio_sel = mmio_sel && (mslot == 5'd30);   // 0xFFFF_F800  偏移 -0x0800
+   // 主机口 1
+   always @(*) begin
+      h1_sel = 10'h0;
+      if (h1_req_addr[31:14] == 18'h0)
+        h1_sel[0] = 1'b1;
+      else if ((h1_req_addr[31:15] == 17'h0) && h1_req_addr[14])
+        case (h1_req_addr[13:12])
+          2'd0:    h1_sel[1] = 1'b1;
+          2'd1:    h1_sel[2] = 1'b1;
+          2'd2:    h1_sel[3] = 1'b1;
+          default: h1_sel[4] = 1'b1;
+        endcase
+      else if ((h1_req_addr[31:16] == 16'hFFFF) && h1_req_addr[15])
+        case (h1_req_addr[14:10])
+          5'd28:   h1_sel[5] = 1'b1;
+          5'd29:   h1_sel[6] = 1'b1;
+          5'd30:   h1_sel[7] = 1'b1;
+          5'd31:   h1_sel[h1_req_addr[5] ? 9 : 8] = 1'b1;
+          default: h1_sel = 10'h0;
+        endcase
+   end
 
-   //槽 24 = 0xFFFF_E000（周期计数器，P5）与槽 31 = 0xFFFF_FC00（DMA/总线控制，P1/P2）
-   //本次都不接：未译码地址走 default，ready/done 给 1 防止卡死。
+   //========================================================================
+   // 所有权：能归 DMA 的取 own，恒 CPU 的硬连线 0
+   //========================================================================
+   //   位号：9 bus_ctrl / 8 dma_ctrl / 7 gpio / 6 usart1 / 5 intr_ctrl /
+   //         4..1 data4..data1 / 0 block0
+   wire [9:0] own_eff = {1'b0, 1'b0, own[7], own[6], 1'b0,
+                         own[4], own[3], own[2], own[1], 1'b0};
 
-   //公共通路直连：桥在数据通路上不做任何加工
-   assign s_addr    = req_addr;
-   assign s_wdata   = req_wdata;
-   assign s_byte_en = req_byte_en;
-   assign s_we      = req_we;
+   //------------------------------------------------------------------------
+   // owner 锁存（§7.2）：端口 mux 是组合的，如果 CPU 在 DMA 有事务在飞时写
+   // OWN，被切走的主机会突然拿到另一个设备的应答，事务当场撕裂。
+   // 修法：每个设备端口在**事务期间**用锁存值，空闲时才跟随 own_eff。
+   // 代价每设备 1 个 FF，共 10 个 —— 比"写 OWN 时忙就丢弃"好，因为静默丢弃
+   // 是最坏的行为。
+   //------------------------------------------------------------------------
+   wire [9:0] dev_valid;
 
-   //片选 + valid
-   assign b0_valid   = req_valid && blk0_sel;
-   assign d1_valid   = req_valid && d1_sel;
-   assign d2_valid   = req_valid && d2_sel;
-   assign d3_valid   = req_valid && d3_sel;
-   assign d4_valid   = req_valid && d4_sel;
-   assign ic_valid   = req_valid && ic_sel;
-   assign uc1_valid  = req_valid && uc1_sel;
-   assign gpio_valid = req_valid && gpio_sel;
+   reg [9:0] own_lat;
 
-   //片选信号分配：八个 sel 互斥，使用并行 mux($pmux) 而非优先级链
-   task nb_sel_assign;
-      input [data_digits - 1:0] rd;
-      input			dn, ry;
-      begin
-	 req_rdata = rd;
-	 req_done  = dn;
-	 req_ready = ry;
+   always @(posedge clk) begin
+      if (rst) own_lat <= 10'h0;			// 复位 = 全归 CPU
+      else     own_lat <= dev_valid ? own_lat : own_eff;
+   end
+
+   //========================================================================
+   // 每个设备端口：按所有者选主机 + 判定违规
+   //========================================================================
+   wire [9:0]	    dev_we;
+   wire [39:0]	    dev_byte_en;	// 每设备 4 位
+   wire [319:0]	    dev_addr;		// 每设备 32 位
+   wire [319:0]	    dev_wdata;
+
+   wire [9:0]	    viol_h0;		// h0 选中了归 DMA 的设备
+   wire [9:0]	    viol_h1;		// h1 选中了归 CPU 的设备
+
+   genvar gi;
+   generate
+      for (gi = 0; gi < 10; gi = gi + 1) begin : g_dev
+         // 该设备归 DMA 吗？（恒 CPU 的设备在上面已被 own_eff 钉成 0）
+         wire dev_h1 = own_lat[gi];
+
+         // 端口接谁：谁拥有就接谁。被违规拒绝的主机**不发 valid**。
+         assign dev_valid[gi] = dev_h1 ? (h1_req_valid && h1_sel[gi])
+                                       : (h0_req_valid && h0_sel[gi]);
+         assign dev_we[gi] = dev_h1 ? h1_req_we : h0_req_we;
+         assign dev_byte_en[gi*4 +: 4]  = dev_h1 ? h1_req_byte_en : h0_req_byte_en;
+         assign dev_addr[gi*32 +: 32]   = dev_h1 ? h1_req_addr    : h0_req_addr;
+         assign dev_wdata[gi*32 +: 32]  = dev_h1 ? h1_req_wdata   : h0_req_wdata;
+
+         // 违规判据：设备归 DMA（dev_h1=1）却被 h0 选中 → CPU 违规；
+         //           设备归 CPU（dev_h1=0）却被 h1 选中 → DMA 违规。
+         assign viol_h0[gi] = dev_h1 && h0_req_valid && h0_sel[gi];
+         assign viol_h1[gi] = (!dev_h1) && h1_req_valid && h1_sel[gi];
       end
-   endtask
+   endgenerate
 
-   wire [7:0] __sel = {gpio_sel, uc1_sel, ic_sel, d4_sel,
-		       d3_sel, d2_sel, d1_sel, blk0_sel};
+   //========================================================================
+   // 端口 <-> 内部扁平向量（端口是散的，逻辑用向量跑 generate）
+   //========================================================================
+   assign d0_valid = dev_valid[0];  assign d0_we = dev_we[0];
+   assign d0_byte_en = dev_byte_en[3:0];    assign d0_addr = dev_addr[31:0];
+   assign d0_wdata = dev_wdata[31:0];
+   assign d1_valid = dev_valid[1];  assign d1_we = dev_we[1];
+   assign d1_byte_en = dev_byte_en[7:4];    assign d1_addr = dev_addr[63:32];
+   assign d1_wdata = dev_wdata[63:32];
+   assign d2_valid = dev_valid[2];  assign d2_we = dev_we[2];
+   assign d2_byte_en = dev_byte_en[11:8];   assign d2_addr = dev_addr[95:64];
+   assign d2_wdata = dev_wdata[95:64];
+   assign d3_valid = dev_valid[3];  assign d3_we = dev_we[3];
+   assign d3_byte_en = dev_byte_en[15:12];  assign d3_addr = dev_addr[127:96];
+   assign d3_wdata = dev_wdata[127:96];
+   assign d4_valid = dev_valid[4];  assign d4_we = dev_we[4];
+   assign d4_byte_en = dev_byte_en[19:16];  assign d4_addr = dev_addr[159:128];
+   assign d4_wdata = dev_wdata[159:128];
+   assign d5_valid = dev_valid[5];  assign d5_we = dev_we[5];
+   assign d5_byte_en = dev_byte_en[23:20];  assign d5_addr = dev_addr[191:160];
+   assign d5_wdata = dev_wdata[191:160];
+   assign d6_valid = dev_valid[6];  assign d6_we = dev_we[6];
+   assign d6_byte_en = dev_byte_en[27:24];  assign d6_addr = dev_addr[223:192];
+   assign d6_wdata = dev_wdata[223:192];
+   assign d7_valid = dev_valid[7];  assign d7_we = dev_we[7];
+   assign d7_byte_en = dev_byte_en[31:28];  assign d7_addr = dev_addr[255:224];
+   assign d7_wdata = dev_wdata[255:224];
+   assign d8_valid = dev_valid[8];  assign d8_we = dev_we[8];
+   assign d8_byte_en = dev_byte_en[35:32];  assign d8_addr = dev_addr[287:256];
+   assign d8_wdata = dev_wdata[287:256];
+   assign d9_valid = dev_valid[9];  assign d9_we = dev_we[9];
+   assign d9_byte_en = dev_byte_en[39:36];  assign d9_addr = dev_addr[319:288];
+   assign d9_wdata = dev_wdata[319:288];
 
-   always@(*)
-     case (__sel)
-       8'b1000_0000: nb_sel_assign(gpio_rdata, gpio_done, gpio_ready); //简单 GPIO
-       8'b0100_0000: nb_sel_assign(uc1_rdata,  uc1_done,  uc1_ready);  //片上 usart1
-       8'b0010_0000: nb_sel_assign(ic_rdata,   ic_done,   ic_ready);   //中断控制器
-       8'b0001_0000: nb_sel_assign(d4_rdata,   d4_done,   d4_ready);   //data4
-       8'b0000_1000: nb_sel_assign(d3_rdata,   d3_done,   d3_ready);   //data3
-       8'b0000_0100: nb_sel_assign(d2_rdata,   d2_done,   d2_ready);   //data2
-       8'b0000_0010: nb_sel_assign(d1_rdata,   d1_done,   d1_ready);   //data1
-       8'b0000_0001: nb_sel_assign(b0_rdata,   b0_done,   b0_ready);   //block0
-       //未译码地址（含 0x8000-0xFFFF_7FFF 空洞）：不选任何设备，
-       //ready/done 都给 1 防止卡死。
-       default: nb_sel_assign(0,1,1);
-     endcase
-     
+   // 回读侧：把散端口收进向量（顺序必须与上面严格一致）
+   wire [319:0] dev_rdata = {d9_rdata, d8_rdata, d7_rdata, d6_rdata, d5_rdata,
+                             d4_rdata, d3_rdata, d2_rdata, d1_rdata, d0_rdata};
+   wire [9:0]	dev_ready = {d9_ready, d8_ready, d7_ready, d6_ready, d5_ready,
+                            d4_ready, d3_ready, d2_ready, d1_ready, d0_ready};
+   wire [9:0]	dev_done  = {d9_done,  d8_done,  d7_done,  d6_done,  d5_done,
+                            d4_done,  d3_done,  d2_done,  d1_done,  d0_done};
+
+   //========================================================================
+   // 回读 / 应答：按各主机自己的选择 mux
+   //========================================================================
+   wire h0_undec = (h0_sel == 10'h0);
+   wire h1_undec = (h1_sel == 10'h0);
+   wire h0_viol  = |viol_h0;
+   wire h1_viol  = |viol_h1;
+
+   // 回读选择用 for 循环在 always 里展开（不用 function）：
+   // h0_sel/h1_sel 是 one-hot，所以循环里"最后一个命中的"就是唯一的那个。
+   integer mi;
+
+   // 主机口 0 的应答
+   always @(*) begin
+      // 未译码 / 违规 → 错误事务：ready=1, done=1, rdata=0（§7.3，绝不拉停）
+      if (h0_undec || h0_viol) begin
+         h0_req_ready = 1'b1;
+         h0_req_done  = 1'b1;
+         h0_req_rdata = 32'h0;
+      end else begin
+         h0_req_ready = 1'b0;
+         h0_req_done  = 1'b0;
+         h0_req_rdata = 32'h0;
+         for (mi = 0; mi < 10; mi = mi + 1)
+           if (h0_sel[mi]) begin
+              h0_req_ready = dev_ready[mi];
+              h0_req_done  = dev_done[mi];
+              h0_req_rdata = dev_rdata[mi*32 +: 32];
+           end
+      end
+   end
+
+   // 主机口 1 的应答
+   always @(*) begin
+      if (h1_undec || h1_viol) begin
+         h1_req_ready = 1'b1;
+         h1_req_done  = 1'b1;
+         h1_req_rdata = 32'h0;
+      end else begin
+         h1_req_ready = 1'b0;
+         h1_req_done  = 1'b0;
+         h1_req_rdata = 32'h0;
+         for (mi = 0; mi < 10; mi = mi + 1)
+           if (h1_sel[mi]) begin
+              h1_req_ready = dev_ready[mi];
+              h1_req_done  = dev_done[mi];
+              h1_req_rdata = dev_rdata[mi*32 +: 32];
+           end
+      end
+   end
+
+   //========================================================================
+   // 违规上报（给 bus_ctrl_reg 记录、给 dma_ctrl 中止）
+   //   DMA 违规优先：它必须立刻中止，比"CPU 撞了 DMA 的设备"更紧急。
+   //   同一设备不可能两个主机同时违规（设备要么归 CPU 要么归 DMA），
+   //   但不同设备可能同拍各违一次，所以这里要定优先级。
+   //========================================================================
+   integer si;
+
+   always @(*) begin
+      perr_set    = 1'b0;
+      perr_dev    = 4'h0;
+      perr_is_dma = 1'b0;
+      perr_is_cpu = 1'b0;
+      // DMA 违规优先
+      for (si = 0; si < 10; si = si + 1)
+        if (viol_h1[si]) begin
+           perr_set    = 1'b1;
+           perr_is_dma = 1'b1;
+           perr_dev    = si[3:0];
+        end
+      if (!perr_set)
+        for (si = 0; si < 10; si = si + 1)
+          if (viol_h0[si]) begin
+             perr_set    = 1'b1;
+             perr_is_cpu = 1'b1;
+             perr_dev    = si[3:0];
+          end
+   end
+
 endmodule
