@@ -1,257 +1,191 @@
-# USART 组件文档
+# 串口（USART/UART）组件文档
 
-##Overview
-USART 组件是一套完整的同步/异步串口通信实现，包含 TX 发送器、RX 接收器、Controller 控制器三个模块。
+> 本文档描述**当前**的串口实现。旧的 `devices/usart/usart-controller.v` 已经不在
+> SoC 里了（见文末"遗留"），寄存器布局也换过一次 —— 看到旧文档说"偏移 0 = 数据、
+> 偏移 1 = cfg(clk_sw)"一律作废。
 
-## 模块列表
+## 概览
+
+系统里有**两条独立的串口**，它们**共用同一份串口本体**，只是外层的总线接口不同：
+
+| | SoC 片上串口（设备 6） | 硬件调试链路的串口（DM） |
+|---|---|---|
+| 顶层 | `devices/std-uart/uart_dev.v` | `tops/dbg/dbg.v` |
+| 基址 | `0xFFFF_F400`（偏移 `-0x0C00`）| 不占地址空间（调试通道自有协议）|
+| 串口本体 | `devices/std-uart/uart_{tx,rx}_std_impl.v` | **同一份** |
+| 收发缓冲 | RX：2048 字节 FIFO；TX：一级寄存器 | 无（调试链路是请求-应答的）|
+| 波特率 | `DIV` **寄存器**，运行时可写 | `dbg_reload` parameter |
+| 面向 CPU | 32 位总线从机（北桥设备口）| 不进总线，由 DM 自己驱动 |
+
+"共用同一份实现"是这次替换的**主要目的**：以前 SoC 一套 `usart-tx/rx.v`、DM 另一套
+std-uart，两套都要维护；现在只有后者。
 
 ```
-/home/user/srcs/myrisc-32/devices/usart/
-├── usart-tx.v      # USART 发送器 (主模式)
-├── usart-rx.v      # USART 接收器 (主/从模式)
-├── usart-controller.v  # USART 控制器 (总线接口)
-├── usart-full-tb.v     # 基础环回测试
-└── usart-full-tb-v2.v  # 完整测试 (含配置)
+devices/std-uart/uart_dev.v          # 总线从机 + 收发 + FIFO（SoC 的串口设备）
+devices/std-uart/uart_tx_std_impl.v  # 发送器：位周期 = reload+1 个 clk
+devices/std-uart/uart_rx_std_impl.v  # 接收器：两级同步 + 半比特对齐 + 中央采样
+devices/fifo/fifo_ctrl.v             # RX FIFO 控制（2048 存储 / 2047 可用）
+devices/fifo/dual_port_mem.v         # 那块 18Kb BSRAM
+devices/fifo/tb.v                    # FIFO 自己的测试台
 ```
 
-## 核心模块详解
+---
 
-### 1. usart_tx - TX 发送器
+## 1. `uart_dev` —— 总线寄存器
 
-**功能**：发送 8 位 UART/USART 帧（LSB first）
+地址译码用 `req_addr[4:2]`（所以窗口是 4 字节对齐的 32 位寄存器）：
 
-**接口**：
-| 信号 | 方向 | 说明 |
-|------|------|------|
-| clk | input | 系统时钟 |
-| rst | input | 异步复位 |
-| req_we | input | 写请求 |
-| req_valid | input | 请求有效 |
-| req_wdata | input [7:0] | 要发送的数据 |
-| req_ready | output | 发送器空闲 |
-| req_done | output | 发送完成 |
-| clk_out | output | 同步时钟输出（反相） |
-| tx | output | 串行数据输出 |
+| 偏移 | 名字 | 访问 | 说明 |
+|---|---|---|---|
+| `+0x00` | `DATA` | 写 | 发一个字节。**要求 `tx_ready=1`**；TX 忙时这一笔直接被丢弃 |
+| `+0x00` | `DATA` | 读 | 从 RX FIFO 取一个字节。FIFO 空时读回 `0` 且**不弹出** |
+| `+0x04` | `DIV` | R/W | 波特分频：**位周期 = `DIV+1` 个 clk**。复位值 `116` |
+| `+0x08` | `STAT` | 读 | 见下 |
+| `+0x0C` | 保留 | 读 | 恒 `0` |
 
-**状态机**：
-```
-stat_ready → stat_start → stat_d0~stat_d7 → stat_fin → stat_done → stat_ready
-```
+`STAT` 的位定义（**都是电平，不是脉冲**）：
 
-**帧格式**：
+| 位 | 名字 | 含义 |
+|---|---|---|
+| 0 | `tx_ready` | `~tx_busy`，可以写 `DATA` |
+| 1 | `rx_req` | `~rx_empty`，FIFO 里有字节可读 |
+| 2 | `tx_busy` | 正在发一帧 |
+| 3 | `rx_full` | FIFO 已满；**此时再收到的字节会被丢弃** |
+| 4 | `rx_empty` | FIFO 为空 |
+| 31:5 | 保留 | 0 |
+
+**`rx_req` / `tx_ready` 同时输出成端口**，给中断聚合与 DMA 流控用
+（`doc/dma-design.md` §7.9）。它们在 `soc_v2.v` 里被并进 `nb_irq_lines`。
+
+### 总线时序
+
+| 事务 | 拍数 | 说明 |
+|---|---|---|
+| 写 `DATA` / 写 `DIV` / 读 `DIV` / 读 `STAT` | 2 | `ready` 只在 IDLE 拉高，`done` 是电平 |
+| 读 `DATA` | 3 | 多一拍的"收 dout + 发弹出请求" |
+
+约定与 `ram_win_adapter.v` 一致：**`req_done` 是电平**，一直保持到主机撤下
+`req_valid`。撤早了从机会以为还有下一笔。
+
+---
+
+## 2. 波特率（`DIV` 寄存器）
+
+**位周期 = `DIV + 1` 个 clk** —— 与 `uart_*_std_impl.v` 的 `reload`、以及 `dbg.v` 的
+`RELOAD` 是同一套语义，所以那些常数可以直接搬。
+
+| 时钟 | 波特率 | `DIV` |
+|---|---|---|
+| 13.5 MHz | 115200 | `116`（**复位值**）|
+| 27 MHz | 115200 | `233` |
+| 13.5 MHz | 9600 | `1405` |
+
+为什么做成寄存器而不是 parameter：综合之后实际时钟会变（13.5MHz / 27MHz /
+nextpnr 报的 fmax……），写死在 parameter 里换个时钟就得重出比特流。做成寄存器
+之后，软件按实际时钟写一个数就行。
+
+> ⚠ **换时钟必须让软件重写 `DIV`**，否则波特率就是错的 —— 这类错误在板上表现为
+> "全是乱码"，很难查。
+> ⚠ **请在空闲时改 `DIV`**：收发进行到一半改，会让当前这一帧的位宽不一致。
+> ⚠ **`DIV` 不能当"任意分频"用**：`uart_rx_std_impl` 的 `rx` 有两级同步触发器，
+> 光同步就带来 1 个 clk 的相位偏差；采样点要落在位中央就得 `DIV+1 >> 2`。
+> 实测 `DIV=0` 时 RX 只有约一半的帧能收对。正经链路请用 116 / 233 这种值。
+> `DIV=0` 只对**发送侧**和 `baud_clk` 有意义（`baud_clk = ~clk`，一个时钟一位）。
+
+### `baud_clk` 输出
+
+`usart1_clkout` 接的是 `uart_dev.baud_clk`，周期 = 位周期。它是给"一个时钟一位"
+那种串口模型当**位时钟**用的（`devices/virt-usart-term/virt_term_*.v`），
+`tbs/cputb-virt-term*.v`、`tbs/debugger-v2/tb.v` 都靠它。
+`usart1_clkin` **已经没有用了**（旧 usart 用它当串口时钟源），端口保留只是为了
+不动板级约束和既有 tb。
+
+---
+
+## 3. 帧格式
+
 ```
 tx: ──1──0──D0──D1──D2──D3──D4──D5──D6──D7──1──
-    │  │                    │      │      │
-    │  └─ 起始位           └──────┘      └─ 停止位
-    └─ 空闲（高电平）
+    │  │                                    │
+    │  └─ 起始位（低）                        └─ 停止位（高）
+    └─ 空闲（高）
 ```
 
-**特性**：
-- ✅ 空闲高电平
-- ✅ 起始位低电平
-- ✅ LSB first 传输
-- ✅ 自动产生同步时钟 `clk_out = ~clk`
+- 8 位数据、**LSB first**、1 起始位 + 1 停止位、无校验
+- 发送：空闲高 → 起始位 → 8 位数据 → 停止位 → 空闲高
+- 接收：自由运行地在**下降沿**启动（不需要任何"武装"动作，所以基准永远是真正的
+  下降沿，不会逐字节漂移）；半比特处复核起始位（毛刺直接丢弃）；之后每个比特
+  **中央**采一次；停止位不为高则判帧错误，**不往外送**
 
 ---
 
-### 2. usart_rx - RX 接收器
+## 4. RX FIFO（`devices/fifo/`）
 
-**功能**：接收 8 位 UART/USART 帧（LSB first）
+- 11 位读写指针 + 2048 深存储器 → **可用 2047**（`head==tail` 空、`head==tail+1`
+  满，故意浪费一格）
+- 一块 18Kb BSRAM 就装得下；旧的 `fifo_32B.v` 只有 32 字节
+- 读请求后 1 个时钟 `rdata` 有效
+- **满时写入被忽略**（`uart_dev` 里还额外做了一层 `rx_valid && !fifo_full` 的门）
 
-**接口**：
-| 信号 | 方向 | 说明 |
-|------|------|------|
-| internal_clk | input | 内部时钟（异步模式用） |
-| rst | input | 异步复位 |
-| external_clk | input | 外部时钟（同步模式用） |
-| clk_sw | input | 时钟选择：1=external，0=internal |
-| rx | input | 串行数据输入 |
-| req_we | input | 写请求 |
-| req_valid | input | 请求有效 |
-| req_rdata | output [7:0] | 接收到的数据 |
-| req_ready | output | 数据可读 |
-| req_done | output | 接收完成 |
-
-**时钟模式**：
-
-**同步模式**（`clk_sw = 1`）：
-- `external_clk` 来自主机的 `clk_out`
-- RX 跟随时钟同步采样
-- 无起始位检测（已由主机同步）
-
-**异步模式**（`clk_sw = 0`）：
-- 使用 `internal_clk`（本地晶振）
-- 检测 `negedge rx` 启动接收
-- 需预设相同波特率
-
-**状态机**：
-```
-stat_ready → stat_d0~stat_d7 → stat_rx_fin → stat_ready
-```
-
-**特性**：
-- ✅ 支持同步/异步模式（`clk_sw` 切换）
-- ✅ 时钟边沿防竞争（下降沿更新，上升沿采样）
-- ✅ 丢弃错过的帧（只在 `stat_ready` 检测起始位）
+> ⚠ `fifo_ctrl.v` / `dual_port_mem.v` 曾经有一个**仿真/综合语义不一致**的坑：
+> 指针用**阻塞** `++`、存储器用**阻塞** `=`，而存储器地址就是那两个指针。
+> 同一个 posedge 上两个 always 块的执行顺序是未定义的，iverilog 恰好先跑指针，
+> 于是写地址/读地址整体错位一格（单字节环回时 `mem[0]` 全是 0）。现已全部改成
+> **非阻塞** `<=`，仿真与硬件一致。顺带修掉了 `queue_tail + 1`（32 位整数）导致
+> 的**满判据在回绕点失效**（`tail==2047` 时 `is_full` 永远为假）。
 
 ---
 
-### 3. usart_ctrl - USART 控制器
+## 5. 数据通路（为什么要按握手来写）
 
-**功能**：APB 从设备接口，连接 TX/RX 模块
-
-**接口**：
-| 信号 | 方向 | 说明 |
-|------|------|------|
-| clk | input | 系统时钟 |
-| rst | input | 异步复位 |
-| req_we | input | 写请求 |
-| req_valid | input | 请求有效 |
-| req_wdata | input [7:0] | 写数据 |
-| req_rdata | output [7:0] | 读数据 |
-| req_addr | input [7:0] | 地址 |
-| req_ready | output | 准备好 |
-| req_done | output | 完成 |
-| tx | output | 串行输出 |
-| rx | input | 串行输入 |
-| clk_in | input | 外部时钟（从主机） |
-| clk_out | output | 外部时钟输出（到从机） |
-
-**寄存器映射**：
-
-| 地址 | 功能 | 访问 |
-|------|------|------|
-| 0x00 | TX/RX 状态 | R/W |
-| 0x01 | 时钟模式配置 | R/W |
-
-**读写操作**：
-
-**写 TX**（`req_we = 1, req_valid = 1, req_addr = 0`）：
-1. 等待 `req_ready`
-2. 写入 `req_wdata`（要发送的 8 位数据）
-3. 等待 `req_done`
-
-**读 RX**（`req_we = 0, req_valid = 1, req_addr = 0`）：
-1. 等待 `req_ready`（`stat_rx_fin` 时）
-2. 读取 `req_rdata`（接收到的数据）
-3. `req_done` 置高一个周期
-
-**配置时钟**（`req_we = 1, req_valid = 1, req_addr = 1`）：
-```verilog
-req_wdata[0] = 0;  // 异步模式（internal_clk）
-req_wdata[0] = 1;  // 同步模式（external_clk）
+```
+CPU ──总线──► uart_dev ──wr──► uart_tx_std_impl ──► tx
+                  │
+                  └──rx_valid──► fifo_ctrl ──► (rx_req = ~empty)
+                                     ▲
+CPU/中断/DMA ◄───────────────────────┘
+     读 DATA = 弹出队首
 ```
 
-**读取时钟配置**（`req_we = 0, req_valid = 1, req_addr = 1`）：
-- 返回 `{7'b0, clk_sw}`
+**发送侧没有缓冲**：`DATA` 写进去就直接起一帧，TX 忙的时候写进来的字节**直接丢掉**。
+所以"内存 → TX"这类批量发送（DMA）**必须**用 `tx_ready` 律速。
 
 ---
 
-## 使用示例
+## 6. 中断与 DMA
 
-### 同步模式（主机 + 从机）
-
-```
-┌─────────────────────┐         ┌─────────────────────┐
-│      MASTER         │         │      SLAVE          │
-│                     │         │                     │
-│  usart_tx           │ ─ clk → │  usart_rx           │
-│  └─ clk_out         │         │  └─ external_clk    │
-│                     │         │                     │
-│  TX 数据            │ ─ tx ──→│  RX 数据            │
-└─────────────────────┘         └─────────────────────┘
-```
-
-### 异步模式（PC 串口通信）
-
-```
-PC ── UART ── rx ─→ usart_rx (internal_clk)
-                 ↑
-            9600 波特率预设
-```
-
-### 总线接口（通过 Controller）
+`rx_req` / `tx_ready` 在 `soc_v2.v` 里并进中断线：
 
 ```verilog
-// 通过 APB 写 TX
-wr_tx: begin
-    req_addr = 8'h0;
-    req_we = 1;
-    req_wdata = 8'h78;  // 发送 0x78
-    req_valid = 1;
-    #120;
-    req_valid = 0;
-end
-
-// 通过 APB 读 RX
-rd_rx: begin
-    req_addr = 8'h0;
-    req_we = 0;
-    req_valid = 1;
-    #120;
-    req_valid = 0;
-end
+assign nb_irq_lines = {dma_irq, uc1_tx_ready, uc1_rx_req, exti};
 ```
+
+`own[6]`（见 `rtl-design/bus_ctrl_reg.v`）决定串口归 CPU 还是归 DMA。
+把 `own[6]` 交给 DMA 之后，DMA 就能用 `DREQ` 选 `rx_req`（收包 / 回显）或
+`tx_ready`（发包）来律速。细节和限制见 `doc/dma-design.md` §7.9 与 §7.9.1。
 
 ---
 
-## 测试
+## 7. 测试
 
-### 运行测试
 ```bash
-cd /home/user/srcs/myrisc-32/agent
-./run_test.sh
+bash test-instr/autotest/run_uart.sh      # uart_dev 单元测试（19 项）
+cd devices/fifo && iverilog -g2012 -s fifo_ctrl_tb -o /tmp/fifo_tb.vvp \
+    fifo_ctrl.v dual_port_mem.v tb.v && vvp /tmp/fifo_tb.vvp   # FIFO 自身（4160 项）
 ```
 
-### 波形文件
-- `/tmp/wave_usart_full.vcd` - 环回测试波形
+`uart_dev_tb.v` 覆盖：复位值、`DIV` 读写回环、单字节环回、多字节先入先出、
+"一次读 = 恰好弹出一个"、发送中 `tx_ready`/`tx_busy`、写满 FIFO（`rx_full`）、
+保留偏移读回 0。
+
+> ⚠ 测试里波特率取小值（`DIV=1`）只是为了跑得快；`DIV=0` 收不稳（见 §2）。
 
 ---
 
-## 关键设计特点
+## 8. 遗留
 
-### 1. 同步/异步双模
-- 通过 `clk_sw` 寄存器切换
-- 同步模式更可靠（无时钟偏移）
-- 异步模式兼容标准 UART
-
-### 2. 主从模式支持
-- TX 是主机（提供 `clk_out`）
-- RX 可作为从机（使用 `external_clk`）
-- 支持多级级联
-
-### 3. 帧格式
-- 8 位数据
-- LSB first
-- 1 起始位 + 1 停止位
-- 无校验位
-
-### 4. 总线接口
-- 类 APB 协议
-- 地址 0x00：TX/RX 数据
-- 地址 0x01：配置寄存器
-
----
-
-## 注意事项
-
-1. **同步模式**：确保 `clk_out` 到 `external_clk` 的时钟路径延迟足够小
-2. **异步模式**：发送端和接收端必须预设相同的波特率
-3. **边沿检测**：异步模式下，`negedge rx` 是异步事件，建议加同步器（未来版本可能改进）
-4. **帧丢失**：如果在接收过程中有新的起始位，当前帧会被丢弃
-
----
-
-## 扩展建议
-
-- ✅ 添加奇偶校验位
-- ✅ 添加 7/9 位数据模式
-- ✅ 添加波特率配置寄存器（异步模式）
-- ✅ 添加 FIFO 缓冲（提高吞吐量）
-- ✅ 添加流控（RTS/CTS）
-
----
-
-**文档版本**：1.0  
-**更新日期**：2026-04-30  
-**模块路径**：`/home/user/srcs/myrisc-32/devices/usart/`
+`devices/usart/` 下的 `usart-controller.v` / `usart-rx.v` / `usart-tx.v` /
+`fifo_32B.v` **已经不在 SoC 实例化**（`rtl_srcs` 里也没有了），只留给
+`make usart_ctrl_tb` 那条老测试。不要在新代码里引用它们。
+`devices/usart/*.c` 和 `devices/virt-usart-term/*.c` 里的示例程序已改到新的
+32 位寄存器布局。

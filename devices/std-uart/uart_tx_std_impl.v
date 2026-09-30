@@ -1,10 +1,16 @@
+// 波特率**运行时可配**：位周期 = reload + 1 个 clk。
+//
+// 原来是 `parameter RELOAD`；改成输入端口，是为了让软件能写"分频寄存器" ——
+// 综合之后 fmax 可能变（13.5MHz / 27MHz / 别的），固定的分频就会算错波特率，
+// 而上板那一刻才发现就晚了。
+//
+// ⚠ 请在**空闲时**改 reload：帧中途改会让当前这一帧各位的宽度不一致。
 module uart_tx_std_impl
-  #(
-    parameter [15:0] RELOAD = 16'd233   // 位周期 = RELOAD+1 个 clk
-    )
   (
    input        clk,
    input        rst,
+
+   input [15:0] reload,       // 位周期 = reload + 1 个 clk
 
    input        start,        // 一拍脉冲; 只在 !busy 时有效
    input  [7:0] data,
@@ -39,14 +45,14 @@ module uart_tx_std_impl
            sh <= 10'h3FF;     // 空闲线上保持高
            if (start) begin
               sh   <= {1'b1, data, 1'b0};   // 停止位 | 8 个数据位 | 起始位
-              baud <= RELOAD;
+              baud <= reload;
               bitn <= 4'h0;
               busy <= 1'b1;
               st   <= S_SHIFT;
            end
         end else begin
            if (baud == 16'h0) begin
-              baud <= RELOAD;
+              baud <= reload;
               sh   <= {1'b1, sh[9:1]};      // 本位发完, 换下一位
               if (bitn == 4'd9) begin        // 停止位也发完了
                  st   <= S_IDLE;

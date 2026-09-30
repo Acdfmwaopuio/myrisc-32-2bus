@@ -10,6 +10,11 @@ module myrisc32_soc#
    )
    (
     input	clk,rst,
+    //片上串口（-D USE_USART 才接出来，否则 tx/clkout 是安全电平）。
+    //clkout 现在是 uart_dev 的 baud_clk（周期 = 位周期 = DIV+1 拍），
+    //给"一个时钟一位"的串口模型当位时钟用（如 virt_term）。
+    //⚠ clkin 已经**没有用了**：旧 usart 用它当串口时钟源，新实现直接从
+    //  clk 分频（DIV 寄存器）。端口保留只是为了不动板级管脚约束与既有 tb。
     output	usart1_tx, usart1_clkout,
     input	usart1_rx, usart1_clkin,
     input [4:0]	exti,
@@ -342,42 +347,50 @@ module myrisc32_soc#
 		.req_ready(ic_ready)
 		);
 
-   // ---- 设备 6：片上 usart1 ----
-   // 默认不定义 USE_USART 时整个片上 usart 被裁掉（常量顶替 + 引脚安全电平）。
-   // 原来这两半分别在 north_bridge 的两处 ifdef 里，现在合并到一处，裁剪范围一眼看得全。
+   // ---- 设备 6：片上串口 uart_dev ----
+   //
+   // 这里换掉了旧的 devices/usart/usart_ctrl.v：串口本体改成 devices/std-uart/
+   // 的那份实现（与硬件调试模块 DM **共用同一份**），RX FIFO 从 32 字节扩到
+   // 2048 字节（devices/fifo/，一块 18Kb BSRAM），波特率从 parameter 改成
+   // **DIV 寄存器**（+0x04，位周期 = DIV+1 拍），综合后时钟变了可以直接软件重写。
+   //
+   // ⚠ 寄存器布局与旧 usart **不兼容**：旧的是 8 位 "+0=data / +1=cfg(clk_sw)"，
+   //   新的是 32 位 "+0x00 DATA / +0x04 DIV / +0x08 STAT"。
+   //   软件侧（devices/usart/*.c、virt-usart-term 的模型）已跟着改。
+   //
+   // 默认不定义 USE_USART 时整个设备被裁掉（常量顶替 + 引脚安全电平）。
+   // 裁掉时 uc1_ready/done 恒 1、rdata 恒 0，正好是"永远立刻完成、读回 0"的从机。
 `ifdef USE_USART
-   wire [7:0]  uc1_req_rdata;
-   wire        uc1_req_ready, uc1_req_done, uc1_rx_req, uc1_tx_ready;
-   usart_ctrl uc1(.clk(clk),
-		  .rst(rst),
-		  .req_wdata(uc1_wdata[7:0]),
-		  .req_addr(uc1_addr[7:0]),
-		  .req_valid(uc1_valid),
-		  .req_we(uc1_we),
-		  .req_rdata(uc1_req_rdata),
-		  .req_done(uc1_req_done),
-		  .req_ready(uc1_req_ready),
-		  .rx_req(uc1_rx_req),
-		  .tx_ready(uc1_tx_ready),
-		  .tx(usart1_tx), .rx(usart1_rx), 
-		  .clk_in(usart1_clkin), .clk_out(usart1_clkout)
-		  );
+   wire uc1_rx_req, uc1_tx_ready;
+   uart_dev uc1(.clk(clk),
+		.rst(rst),
+		// 面向 CPU 的总线从机口（设备 6）
+		.req_valid(uc1_valid),
+		.req_we(uc1_we),
+		.req_addr(uc1_addr),
+		.req_wdata(uc1_wdata),
+		.req_rdata(uc1_rdata),
+		.req_ready(uc1_ready),
+		.req_done(uc1_done),
+		// 串口引脚
+		.tx(usart1_tx), .rx(usart1_rx),
+		// 中断 / DMA 流控（北桥汇总成 irq_lines，见文件末尾）
+		.rx_req(uc1_rx_req),
+		.tx_ready(uc1_tx_ready),
+		// 位时钟：周期 = 位周期，给"一个时钟一位"的串口模型用
+		.baud_clk(usart1_clkout)
+		);
 `else
-   //条件禁用片上 usart：用常量顶替，便于综合整体裁掉
-   wire [7:0]  uc1_req_rdata  = 8'h00;
-   wire        uc1_req_ready  = 1'b1,
-	       uc1_req_done   = 1'b1,
-	       uc1_rx_req     = 1'b0,
-	       uc1_tx_ready   = 1'b0;
-   //usart 被裁掉时把串口引脚置为安全电平（tx 空闲高、clk_out 低）
-   assign usart1_tx      = 1'b1;
-   assign usart1_clkout  = 1'b0;
+   //条件禁用片上串口：用常量顶替，便于综合整体裁掉
+   wire uc1_rx_req   = 1'b0,
+	uc1_tx_ready = 1'b0;
+   assign uc1_rdata = 32'h0;
+   assign uc1_ready = 1'b1;
+   assign uc1_done  = 1'b1;
+   //串口被裁掉时把引脚置为安全电平（tx 空闲高、clk_out 低）
+   assign usart1_tx     = 1'b1;
+   assign usart1_clkout = 1'b0;
 `endif
-
-   //usart 是 8 位设备，桥侧统一按 32 位回读，这里零扩展（原来在桥里做）
-   assign uc1_rdata = {24'b0, uc1_req_rdata};
-   assign uc1_done  = uc1_req_done;
-   assign uc1_ready = uc1_req_ready;
 
    // ---- 设备 7：简单 GPIO ----
    // 单周期从机（ready/done 恒 1），写 odr 的 bit0。

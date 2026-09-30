@@ -24,15 +24,17 @@ rtl_srcs ?= \
   $(addprefix $(RTL_DIR)/,instruction_decoder.v pcptr.v cpu_2bus_ver.v instr_reg.v \
     regf.v mcode_ctrl_v2.v soc_v2.v intr_ctrl.v north_bridge_v2.v gpio_reg.v \
     bus_ctrl_reg.v dma_ctrl.v alu.v div32.v mul32.v wide_ram.v ram_win_adapter.v) \
-  $(addprefix $(ROOT)/devices/usart/,fifo_32B.v usart-controller.v usart-rx.v usart-tx.v)
+  $(addprefix $(ROOT)/devices/std-uart/,uart_rx_std_impl.v uart_tx_std_impl.v uart_dev.v) \
+  $(addprefix $(ROOT)/devices/fifo/,fifo_ctrl.v dual_port_mem.v)
 
 # 调试子系统（DM 本体 + 它自己的 UART）自成一套，源文件放在 tops/dbg/ 下 ——
 # 与 tops/uart-mem 把 uart_mem_core.v 放在本目录是同一个组织方式。
 # 它只被 soc_v2.v 的 `ifdef DBG` 块例化，所以**不进 rtl_srcs**：默认板级构建
 # （blinky）的源文件清单与加调试之前一字不差，也不必解析这两个文件。
 # 需要 DBG 的地方（dbg-sim 目标、将来的 tops/dbg/Makefile）自己把它加进源文件列表。
-dbg_srcs = $(ROOT)/tops/dbg/dbg.v \
-           $(addprefix $(ROOT)/devices/std-uart/,uart_rx_std_impl.v uart_tx_std_impl.v)
+# ⚠ 这里**不再**列 devices/std-uart/*.v：uart_dev.v 现在常驻 rtl_srcs（片上串口
+#   也用它），再列一遍就会在源文件列表里出现两次。DBG 与片上串口共用那一份实现。
+dbg_srcs = $(ROOT)/tops/dbg/dbg.v
 
 # 板卡可选的额外源文件：板卡目录在 include **之前**用递归变量给
 # （如 tops/dbg/Makefile 里的 `board_extra_srcs = $(dbg_srcs)`）。

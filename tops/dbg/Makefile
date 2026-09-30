@@ -13,7 +13,7 @@
 #   1. 顶层 pico_dbg_top.v：多引出 dbg_rx/dbg_tx，rst 换成验证过的 88；
 #   2. 约束 dbg.cst：新增 pin 70/69；
 #   3. 固定打开 -D DBG（见下面的 extra_flags），并因此把 DM 的源文件
-#      （tops/dbg/dbg.v + devices/std-uart/*，即根 Makefile 里的 dbg_srcs）
+#      （tops/dbg/dbg.v；devices/std-uart/* 已在根 Makefile 的 rtl_srcs 里，不再重复）
 #      并进源文件清单 —— 用 board_extra_srcs，必须在 include 之前给（递归变量）。
 #   4. 产物名前缀换成 pico_dbg，免得和 blinky 的产物在 /tmp 下混在一起。
 #

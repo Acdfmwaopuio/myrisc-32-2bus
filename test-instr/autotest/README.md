@@ -20,6 +20,7 @@ bash test-instr/autotest/run_dma_vs_cpu.sh # CPU 搬 RAM->GPIO 的拍数基线�
 bash test-instr/autotest/run_owner.sh    # 北桥所有权 mux + 违规通道（组件级，绕开 CPU）
 bash test-instr/autotest/run_dma_e2e.sh  # **整机级**：CPU 程序（汇编）真的去使用 DMA
 bash test-instr/autotest/run_dma_c.sh    # 同一件事的 **C 版** —— 顺带跑通 C 工具链
+bash test-instr/autotest/run_uart.sh     # 串口设备 uart_dev（组件级，自带 FIFO）
 ```
 
 退出码：`0` = 全过；`1` = 有失败 / 超时 / 汇编编译错误。
@@ -37,7 +38,7 @@ AUTOTEST RESULT: PASS          # 或 FAIL (...)
 
 判据就一行：`grep '^AUTOTEST RESULT: PASS' build/autotest.log`。
 
-十二套测试的结论行互不重名（**唯一例外**见下表脚注），脚本各自 `grep` 自己那一行：
+十三套测试的结论行互不重名（**唯一例外**见下表脚注），脚本各自 `grep` 自己那一行：
 
 | 套件 | 结论行 | 日志 | 波形 |
 |------|--------|------|------|
@@ -53,11 +54,29 @@ AUTOTEST RESULT: PASS          # 或 FAIL (...)
 | `run_owner.sh` | `OWNER RESULT: PASS` | `build/owner.log` | `build/owner.vcd`（`+vcd`）|
 | `run_dma_e2e.sh` | `DMA_E2E RESULT: PASS` | `build/dma_e2e.log` | — |
 | `run_dma_c.sh` | `DMA_E2E RESULT: PASS` ※ | `build/dma_e2e_c.log` | — |
+| `run_uart.sh` | `UART RESULT: PASS` | `build/uart.log` | — |
 
 > ※ `run_dma_e2e.sh`（汇编版）与 `run_dma_c.sh`（C 版）**故意共用同一个 tb**
 > （`dma_e2e_tb.v`），所以结论行相同、判据也完全相同 —— 这样跑一遍就同时证明
 > "DMA 能用"和"C 工具链能用"，而且两者的结果字逐项可比。日志文件不同，
 > 按日志 grep 不冲突。
+
+### 串口设备测试（`run_uart.sh`）
+
+| 文件 | 跑什么 | 结论行 |
+|------|--------|--------|
+| `uart_dev.v`（`devices/std-uart/`）| 总线从机 + `std-uart` 收发 + 大 FIFO，**不跑 CPU / 北桥**，tb 直接当总线主机；`rx` 接 `tx` 做环回 | `UART RESULT` |
+| `run_uart.sh` | 编译 `uart_dev_tb.v` + 设备 + FIFO + 两个 std-uart 实现 | — |
+
+19 项：复位值（`DIV=116` / `tx_ready=1` / `rx_empty=1`）、`DIV` 读写回环、
+单字节环回、多字节先入先出、"一次读 = 恰好弹出一个"、发送中
+`tx_ready`/`tx_busy`、写满 FIFO（2047 可用）、保留偏移读回 0。
+
+设备本身的寄存器表和注意事项见 `agent/USART.md`。
+
+> ⚠ tb 里波特率取 `DIV=1` 只是为了跑得快（位周期 2 拍）。`DIV=0` 时
+> `uart_rx_std_impl` 的两级同步器带来的 1 拍相位偏差正好等于一个位周期，
+> 采样点压在跳变沿上，只有约一半的帧能收对 —— **这是器件的固有限制，不是 bug**。
 
 ### DMA 相关的测试分五类，别混
 

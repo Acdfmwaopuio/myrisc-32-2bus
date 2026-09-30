@@ -1,11 +1,13 @@
+// 波特率**运行时可配**：位周期 = reload + 1 个 clk（见 uart_tx_std_impl.v 顶部
+// 关于"为什么从 parameter 改成输入端口"的说明）。
+//
+// ⚠ 请在**空闲时**改 reload：帧中途改会让当前这一帧的位宽不一致。
 module uart_rx_std_impl
-  #(
-    parameter [15:0] RELOAD = 16'd233   // 位周期 = RELOAD+1 个 clk
-    )
   (
    input  clk,
    input  rst,
    input  rx,
+   input  [15:0] reload,       // 位周期 = reload + 1 个 clk
 
    output reg [7:0] data,
    output reg       valid              // 一拍脉冲, 与 data 同时有效
@@ -43,13 +45,13 @@ module uart_rx_std_impl
           // 空闲: 等起始位下降沿。自由运行, 不需要任何"武装"动作,
           //       所以基准永远是真正的下降沿, 不会像单次触发那样逐字节漂移。
           S_IDLE: if (rx_fall) begin
-                     baud <= {1'b0, RELOAD[15:1]};   // 走半个位周期
+                     baud <= {1'b0, reload[15:1]};   // 走半个位周期
                      st   <= S_HALF;
                   end
 
           // 半比特处: 起始位必须仍然是低。是毛刺就丢掉, 不产生任何字节。
           S_HALF: if (baud == 16'h0) begin
-                     baud <= RELOAD;
+                     baud <= reload;
                      bitn <= 3'h0;
                      if (rx_s) st <= S_IDLE;          // 毛刺, 放弃
                      else      st <= S_DATA;
@@ -58,7 +60,7 @@ module uart_rx_std_impl
 
           // 8 个数据位, LSB 先。每个比特中央采一次。
           S_DATA: if (baud == 16'h0) begin
-                     baud <= RELOAD;
+                     baud <= reload;
                      sh   <= {rx_s, sh[7:1]};         // 移位后 sh[i] = d(i)
                      if (bitn == 3'd7) st   <= S_STOP;
                      else              bitn <= bitn + 3'h1;

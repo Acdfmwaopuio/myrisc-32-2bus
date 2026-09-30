@@ -266,9 +266,8 @@ _L1:
     addi a0, a0, 1     ; str++
     lb   a1, a1, 0     ; a1 = *p
     beq  a1, zero, @_L3
-    lui  a2, 0x10
-    addi a2, a2, 0x400 ; usart1_data addr
-    sb   a2, a1, 0     ; *usart1_data = a1
+    addi a2, zero, -0x0C00 ; uart_dev DATA（0xFFFF_F400，从 r0 负偏移）
+    sb   a2, a1, 0         ; *uart1_data = a1
     jal  zero, zero, @_L1
 
 _L3:

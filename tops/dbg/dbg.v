@@ -148,9 +148,10 @@ module dbg
    reg  [7:0] tx_data;
    wire       tx_busy, tx_done;
 
-   uart_tx_std_impl #(.RELOAD(RELOAD)) utx
+   uart_tx_std_impl utx
      (
       .clk(clk), .rst(rst),
+      .reload(RELOAD),
       .start(tx_start), .data(tx_data),
       .tx(uart_tx), .busy(tx_busy), .done(tx_done)
       );
@@ -158,9 +159,10 @@ module dbg
    wire [7:0] rx_data;
    wire       rx_valid;
 
-   uart_rx_std_impl #(.RELOAD(RELOAD)) urx
+   uart_rx_std_impl urx
      (
       .clk(clk), .rst(rst), .rx(uart_rx),
+      .reload(RELOAD),
       .data(rx_data), .valid(rx_valid)
       );
 
