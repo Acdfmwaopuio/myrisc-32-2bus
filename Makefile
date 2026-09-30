@@ -191,7 +191,7 @@ full_c_compile: $(assembler) $(QBE)
 	$(CPROC) -emit-qbe $(main_src) -o $(ssa)
 	@echo ""
 	@echo "=== 2/4 qbe : $(ssa) → $(asm) ==="
-	$(QBE) -o $(asm) $(ssa)
+	MYRISC32_CRT0=$(QBE_DIR)/myrisc32/crt0.s $(QBE) -o $(asm) $(ssa)
 	@echo ""
 	@echo "=== 3/4 as : $(asm) → $(hex) ==="
 	$(assembler) \

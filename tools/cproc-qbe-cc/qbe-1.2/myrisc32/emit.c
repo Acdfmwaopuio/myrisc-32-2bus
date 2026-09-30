@@ -520,6 +520,48 @@ emitins(Ins *i, Fn *fn, FILE *f)
 	}
 }
 
+/* crt0：设置栈顶 + 跳 main。
+ *
+ * **刻意不硬编码**：栈顶是**内存图的属性**，不是编译器的属性。优先从模板文件
+ * 读（环境变量 MYRISC32_CRT0 指定路径），于是改内存图只要改那个 .s 文件 ——
+ * 不用改 C 源码、也不用重编 qbe。随源码一起入库的模板在 myrisc32/crt0.s。
+ *
+ * 设了环境变量却打不开 -> **直接报错**，不静默退回内置默认值：静默退回正是
+ * 这几天反复踩的那类 bug（配置写错了，程序还是"能跑"，只是全错，很难查）。
+ */
+static void
+emit_crt0(FILE *f)
+{
+	char *path = getenv("MYRISC32_CRT0");
+	FILE *t;
+	int c;
+
+	if (path && *path) {
+		t = fopen(path, "r");
+		if (!t)
+			err("MYRISC32_CRT0=%s: cannot open", path);
+		while ((c = fgetc(t)) != EOF)
+			fputc(c, f);
+		if (ferror(t))
+			err("MYRISC32_CRT0=%s: read error", path);
+		fclose(t);
+		return;
+	}
+
+	/* 没设环境变量时的内置兜底。内容与 myrisc32/crt0.s 一致；仓库里的构建
+	 * 都会设 MYRISC32_CRT0（见 test-instr/autotest/run_dma_c.sh 与根 Makefile
+	 * 的 full_c_compile），所以**以那个文件为准**，这里只是让 qbe 单独跑时
+	 * 也能出一个能用的程序。 */
+	fputs(".text\n", f);
+	fputs("\t.align 4\n", f);
+	fputs("_start:\n", f);
+	fputs("\tlui sp, 0x4\n", f);	/* sp = 0x4000 = block0 顶端 */
+	fputs("\tlui ra, main\n", f);
+	fputs("\taddi ra, ra, main\n", f);
+	fputs("\tjalr zero, ra, 0\n", f);
+	fputs("\n", f);
+}
+
 static int firstfunc = 1;
 
 void
@@ -532,19 +574,7 @@ myrisc32_emitfn(Fn *fn, FILE *f)
 
 	if (firstfunc) {
 		firstfunc = 0;
-		/* crt0 start: set SP and jump to main() */
-		fputs(".text\n", f);
-		fputs("\t.align 4\n", f);
-		fprintf(f, "_start:\n");
-		fprintf(f, "\tlui sp, 0x4\n"); /* sp = 0x4000 = block0 顶端（新内存图 RAM 只有低 32K） */
-		//fprintf(f, "\taddi sp, sp, 0\n");
-
-		
-		fprintf(f, "\tlui ra, main\n");
-		fprintf(f, "\taddi ra, ra, main\n");
-		
-		fprintf(f, "\tjalr zero, ra, 0\n");
-		fprintf(f, "\n");
+		emit_crt0(f);
 	}
 
 	/* function label — no .globl, no .balign */

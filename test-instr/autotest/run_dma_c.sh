@@ -40,6 +40,9 @@ mkdir -p "$BUILD"
 CC_DIR="$ROOT/tools/cproc-qbe-cc"
 CPROC="$CC_DIR/cproc/cproc"
 QBE="$CC_DIR/qbe-1.2/qbe"
+# crt0（栈顶等内存图相关的东西）**由文件配置，不在编译器里硬编码**。
+# 后端通过 MYRISC32_CRT0 读它，所以改内存图只要改这个 .s，不用重编 qbe。
+CRT0="$CC_DIR/qbe-1.2/myrisc32/crt0.s"
 AS="$ROOT/tools/assembler/bin/myrisc32-none-abi-as"
 RTL_DIR="$ROOT/rtl-design"
 
@@ -60,8 +63,8 @@ if ! "$CPROC" -emit-qbe "$DIR/dma_e2e.c" -o "$BUILD/dma_e2e_c.ssa"; then
     echo "DMA_E2E RESULT: FAIL (cproc error)"; exit 1
 fi
 
-echo "== [2/4] qbe : .ssa -> .asm =="
-if ! "$QBE" -o "$BUILD/dma_e2e_c.asm" "$BUILD/dma_e2e_c.ssa"; then
+echo "== [2/4] qbe : .ssa -> .asm（crt0 从 $CRT0 读）=="
+if ! MYRISC32_CRT0="$CRT0" "$QBE" -o "$BUILD/dma_e2e_c.asm" "$BUILD/dma_e2e_c.ssa"; then
     echo "DMA_E2E RESULT: FAIL (qbe error)"; exit 1
 fi
 
