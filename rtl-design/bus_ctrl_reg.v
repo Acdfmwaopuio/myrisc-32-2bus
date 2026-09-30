@@ -4,8 +4,8 @@
 // 设计依据：doc/dma-design.md §4.2（寄存器定义）与 §5.2（模块划分）。
 //
 // 它只管两个寄存器，**故意做成独立小模块** —— 这样能像 intr_ctrl_tb.v 那样
-// 脱离 CPU、脱离北桥单独测（真的做：test-instr/autotest/owner_tb.v 里 1 号从机
-// 就是它）。
+// 脱离 CPU、脱离北桥单独测（真的做：test-instr/autotest/owner_tb.v 里它就是
+// **设备 9**（d9，0xFFFF_FC20-0xFFFF_FC3F））。
 //
 // 为什么所有权寄存器要独立于北桥
 // ------------------------------
@@ -73,13 +73,19 @@ module bus_ctrl_reg #(
 );
 
    // 哪些 OWN 位真的可写：data1-4 的 bit1-4 + usart1 的 bit6 + gpio 的 bit7。
-   // 这是**唯一**需要改的地方：新增一个可归 DMA 的外设 = 改这一行 + §5.1 的表
-   // + 加一条测试。故意不做成散落各处的硬编码。
+   // ⚠ 它**不是**"唯一需要改的地方"：北桥的 own_eff 还把恒 CPU 的四个设备
+   //   （0/5/8/9）硬连线成 0。两者是**故意的双保险** —— 掩码管"哪些位可写"，
+   //   硬连线管"就算位被置 1 也不认"。代价是新增一个可归 DMA 的设备要改两处。
    localparam [15:0] OWN_WR_MASK = 16'b0000_0000_1101_1110;   // 0x00DE
 
-   // 寄存器偏移：+0x00 = OWN，+0x04 = PERR。窗口只有 32 字节、两个寄存器，
-   // 所以 addr[2] 一位就够（0 = OWN，1 = PERR）。
-   wire sel_perr = req_addr[2];
+   // 寄存器偏移：+0x00 = OWN，+0x04 = PERR，窗口 32 字节。
+   // 按 addr[4:2] **精确译码**，其余偏移视为未实现（读 0、写忽略）。
+   // 只用 addr[2] 一位的话，0xFFFF_FC28 会别名到 OWN —— 写一个未实现的偏移
+   // 却悄悄改掉所有权，正是 §3.3 要防的那种松译码。
+   wire [2:0] reg_idx  = req_addr[4:2];
+   wire       sel_own  = (reg_idx == 3'd0);	// +0x00
+   wire       sel_perr = (reg_idx == 3'd1);	// +0x04
+   wire       sel_reg  = sel_own || sel_perr;	// 已实现的偏移
 
    // ---- PERR 的粘滞字段；valid 位就代表"至少发生过一次违规" ----
    reg [3:0] p_dev;
@@ -92,7 +98,8 @@ module bus_ctrl_reg #(
    assign req_ready = 1'b1;        // 单周期从机
    assign req_done  = req_valid;   // 与事务绑定；不要写成恒 1
 
-   wire wr_ok = req_valid && req_we && !in_txn;
+   // 只在"已实现的偏移"上写：未实现的偏移连 W1C 都不该动
+   wire wr_ok = req_valid && req_we && !in_txn && sel_reg;
 
    always @(posedge clk) begin
       if (rst) begin
@@ -141,10 +148,12 @@ module bus_ctrl_reg #(
    //   = 1 + 8 + 1 + 1 + 1 + 4 = 16。写成 9'b0 就变成 17 位，
    //   valid 会被顶到 bit16（32 位赋值的左侧零扩展），软件按 [15] 读永远是 0。
    always @(*) begin
-      if (!sel_perr)
+      if (sel_own)
         req_rdata = {16'h0, own};
-      else
+      else if (sel_perr)
         req_rdata = {p_valid, 8'b0, p_mem, p_cpu, p_dma, p_dev};
+      else
+        req_rdata = 32'h0;		// 未实现的偏移：读 0
    end
 
 endmodule

@@ -231,10 +231,13 @@ module owner_tb;
    //========================================================================
    integer npass = 0, nfail = 0;
 
+   // 类型用 SystemVerilog 的 string、顺序用 (名, 条件, 注) —— 与 dma_tb.v /
+   // dma_vs_cpu_tb.v 保持一致。写成 [255:0] 的话中文 note 在日志里会花屏，
+   // 那样 README 里"输出格式给 LLM agent 解析"就废了（实测过）。
    task chk;
+      input        string nm;
       input        ok;
-      input [255:0] nm;
-      input [255:0] note;
+      input        string note;
       begin
          if (ok) begin
             npass = npass + 1;
@@ -325,7 +328,6 @@ module owner_tb;
    // PERR 的字段（§4.2）直接用位选择读，不包一层 function：
    //   [15] valid（W1C） [6] 内存设备 [5] CPU 违规 [4] DMA 违规 [3:0] 设备号
 
-   integer k;
    reg [31:0] perr_v;
    integer    overlap_seen;
 
@@ -355,21 +357,21 @@ module owner_tb;
       //--------------------------------------------------------------------
       $display("-- TC1 复位值 = 全归 CPU --");
       h0_rd(A_OWN);
-      chk(rd_val[15:0] === 16'h0000, "reset.own", "复位后 OWN = 0（全 CPU）");
-      chk(nb.own_lat === 10'h000,    "reset.latch", "owner 锁存也全 0");
+      chk("reset.own", rd_val[15:0] === 16'h0000, "复位后 OWN = 0（全 CPU）");
+      chk("reset.latch", nb.own_lat === 10'h000, "owner 锁存也全 0");
 
       //--------------------------------------------------------------------
       $display("-- TC2 可写位掩码 = 0x00DE --");
       h0_wr(A_OWN, 32'h0000_FFFF);
       h0_rd(A_OWN);
-      chk(rd_val[15:0] === 16'h00DE, "own.mask", "写 0xFFFF 只留下 0x00DE");
+      chk("own.mask", rd_val[15:0] === 16'h00DE, "写 0xFFFF 只留下 0x00DE");
 
       //--------------------------------------------------------------------
       $display("-- TC3 CPU 撞 DMA 的设备（gpio）应被拒，且设备没被碰 --");
       // 先把 gpio 给 DMA
       h0_wr(A_OWN, 32'h0000_0080);              // own[7]=1
       h0_rd(A_OWN);
-      chk(rd_val[7] === 1'b1, "own.gpio.set", "own[7]=1（gpio 归 DMA）");
+      chk("own.gpio.set", rd_val[7] === 1'b1, "own[7]=1（gpio 归 DMA）");
 
       st7.touch = 1'b0; st7.wrote = 1'b0;
       h0_rd(A_PERR);                             // 先清干净便于判定（W1C 见 TC6）
@@ -377,12 +379,12 @@ module owner_tb;
       h0_wr(A_GPIO, 32'h0000_DEAD);              // CPU 去写归 DMA 的 gpio
       h0_rd(A_PERR);
       perr_v = rd_val;
-      chk(perr_v[15] === 1'b1,               "cpu.viol.valid",  "PERR.valid=1");
-      chk(perr_v[3:0] === D_GPIO,             "cpu.viol.dev",    "违规设备号 = 7 (gpio)");
-      chk(perr_v[5] === 1'b1,            "cpu.viol.who",    "违规方标记为 CPU");
-      chk(perr_v[4] === 1'b0,            "cpu.viol.notdma", "不是 DMA 违规");
-      chk(perr_v[6] === 1'b0,            "cpu.viol.periph", "标记为外设（非内存）");
-      chk(st7.touch === 1'b0,                "cpu.viol.untouched", "gpio 端口没收到 valid");
+      chk("cpu.viol.valid", perr_v[15] === 1'b1, "PERR.valid=1");
+      chk("cpu.viol.dev", perr_v[3:0] === D_GPIO, "违规设备号 = 7 (gpio)");
+      chk("cpu.viol.who", perr_v[5] === 1'b1, "违规方标记为 CPU");
+      chk("cpu.viol.notdma", perr_v[4] === 1'b0, "不是 DMA 违规");
+      chk("cpu.viol.periph", perr_v[6] === 1'b0, "标记为外设（非内存）");
+      chk("cpu.viol.untouched", st7.touch === 1'b0, "gpio 端口没收到 valid");
 
       //--------------------------------------------------------------------
       $display("-- TC4 违规不能拉停：被拒的主机必须拿到 done=1/rdata=0 --");
@@ -390,7 +392,7 @@ module owner_tb;
       // 再显式读一次，确认读也被拒且返回 0。
       h0_wr(A_PERR, 32'h0000_8000);
       h0_rd(A_GPIO);
-      chk(rd_val === 32'h0000_0000, "cpu.viol.rd0", "被拒的读返回 rdata=0");
+      chk("cpu.viol.rd0", rd_val === 32'h0000_0000, "被拒的读返回 rdata=0");
 
       //--------------------------------------------------------------------
       $display("-- TC5 DMA 撞 CPU 的设备（usart1）--");
@@ -399,54 +401,53 @@ module owner_tb;
       h1_wr(A_USART, 32'h0000_1234);             // own[6]=0，归 CPU
       h0_rd(A_PERR);
       perr_v = rd_val;
-      chk(perr_v[15] === 1'b1,     "dma.viol.valid", "PERR.valid=1");
-      chk(perr_v[3:0] === D_USART,  "dma.viol.dev",   "违规设备号 = 6 (usart1)");
-      chk(perr_v[4] === 1'b1,  "dma.viol.who",   "违规方标记为 DMA");
-      chk(st6.touch === 1'b0,      "dma.viol.untouched", "usart1 端口没收到 valid");
+      chk("dma.viol.valid", perr_v[15] === 1'b1, "PERR.valid=1");
+      chk("dma.viol.dev", perr_v[3:0] === D_USART, "违规设备号 = 6 (usart1)");
+      chk("dma.viol.who", perr_v[4] === 1'b1, "违规方标记为 DMA");
+      chk("dma.viol.untouched", st6.touch === 1'b0, "usart1 端口没收到 valid");
 
       //--------------------------------------------------------------------
       $display("-- TC6 DMA 写归它自己的 gpio 应当成功 --");
       h0_wr(A_PERR, 32'h0000_8000);
       st7.touch = 1'b0; st7.wrote = 1'b0; st7.last = 32'h0;
       h1_wr(A_GPIO, 32'h0000_BEEF);
-      chk(st7.touch === 1'b1,        "dma.gpio.touched", "gpio 端口收到 valid");
-      chk(st7.wrote === 1'b1,        "dma.gpio.wrote",   "是一笔写事务");
-      chk(st7.last  === 32'hBEEF,    "dma.gpio.data",    "写出的数据 = 0xBEEF");
+      chk("dma.gpio.touched", st7.touch === 1'b1, "gpio 端口收到 valid");
+      chk("dma.gpio.wrote", st7.wrote === 1'b1, "是一笔写事务");
+      chk("dma.gpio.data", st7.last  === 32'hBEEF, "写出的数据 = 0xBEEF");
       h0_rd(A_PERR);
-      chk(rd_val[15] === 1'b0, "dma.gpio.noviol", "合法访问不产生违规");
+      chk("dma.gpio.noviol", rd_val[15] === 1'b0, "合法访问不产生违规");
 
       //--------------------------------------------------------------------
       $display("-- TC7 PERR 粘滞 + W1C，且写 OWN 不会顺手清 PERR --");
       h0_wr(A_GPIO, 32'h0000_1);                 // 制造一次 CPU 违规
       h0_rd(A_PERR);
-      chk(rd_val[15] === 1'b1, "perr.sticky", "违规后 valid=1");
+      chk("perr.sticky", rd_val[15] === 1'b1, "违规后 valid=1");
       h0_wr(A_OWN, 32'h0000_0000);               // 写 OWN（清掉 gpio 的授权）
       h0_rd(A_PERR);
-      chk(rd_val[15] === 1'b1, "perr.notclearedbyown", "写 OWN 不清 PERR");
+      chk("perr.notclearedbyown", rd_val[15] === 1'b1, "写 OWN 不清 PERR");
       h0_wr(A_PERR, 32'h0000_8000);              // W1C
       h0_rd(A_PERR);
-      chk(rd_val[15] === 1'b0, "perr.w1c", "写 1 清掉 valid");
-      chk(rd_val[3:0] === 4'h0, "perr.w1c.dev", "设备号也一并清零");
+      chk("perr.w1c", rd_val[15] === 1'b0, "写 1 清掉 valid");
+      chk("perr.w1c.dev", rd_val[3:0] === 4'h0, "设备号也一并清零");
 
       //--------------------------------------------------------------------
       $display("-- TC8 恒 CPU 的四个设备真的钉死 --");
       h0_wr(A_OWN, 32'h0000_FFFF);
       h0_rd(A_OWN);
-      chk(rd_val[0] === 1'b0, "fixed.block0", "block0(bit0) 永远读回 0");
-      chk(rd_val[5] === 1'b0, "fixed.intr",   "intr_ctrl(bit5) 永远读回 0");
-      chk(rd_val[8] === 1'b0, "fixed.dma",    "dma_ctrl(bit8) 永远读回 0");
-      chk(rd_val[9] === 1'b0, "fixed.bctl",   "bus_ctrl(bit9) 永远读回 0");
-      chk(rd_val[1] === 1'b1 && rd_val[4] === 1'b1 && rd_val[6] === 1'b1
-          && rd_val[7] === 1'b1, "fixed.others", "可归 DMA 的位正常置 1");
+      chk("fixed.block0", rd_val[0] === 1'b0, "block0(bit0) 永远读回 0");
+      chk("fixed.intr", rd_val[5] === 1'b0, "intr_ctrl(bit5) 永远读回 0");
+      chk("fixed.dma", rd_val[8] === 1'b0, "dma_ctrl(bit8) 永远读回 0");
+      chk("fixed.bctl", rd_val[9] === 1'b0, "bus_ctrl(bit9) 永远读回 0");
+      chk("fixed.others", rd_val[1] === 1'b1 && rd_val[4] === 1'b1 && rd_val[6] === 1'b1
+          && rd_val[7] === 1'b1, "可归 DMA 的位正常置 1");
 
       // DMA 去碰 block0（硬连线 CPU）必须违规
       h0_wr(A_PERR, 32'h0000_8000);
       h1_rd(A_BLOCK0);
-      chk(rd_val === 32'h0, "fixed.block0.dma", "DMA 读 block0 被拒、返回 0");
+      chk("fixed.block0.dma", rd_val === 32'h0, "DMA 读 block0 被拒、返回 0");
       h0_rd(A_PERR);
       perr_v = rd_val;
-      chk(perr_v[3:0] === D_BLOCK0 && perr_v[4] === 1'b1,
-          "fixed.block0.perr", "违规设备号=0、违规方=DMA");
+      chk("fixed.block0.perr", perr_v[3:0] === D_BLOCK0 && perr_v[4] === 1'b1, "违规设备号=0、违规方=DMA");
 
       //--------------------------------------------------------------------
       $display("-- TC9 owner 锁存：事务在飞时改 OWN 不能撕裂（§7.2）--");
@@ -454,7 +455,7 @@ module owner_tb;
       // （= 事务在飞）再让 CPU 把 own[1] 清零。锁存必须保住这笔事务。
       h0_wr(A_OWN, 32'h0000_0002);               // own[1]=1 → data1 归 DMA
       h0_rd(A_OWN);
-      chk(rd_val[1] === 1'b1, "latch.granted", "own[1]=1（data1 归 DMA）");
+      chk("latch.granted", rd_val[1] === 1'b1, "own[1]=1（data1 归 DMA）");
       h0_wr(A_PERR, 32'h0000_8000);
 
       overlap_seen = 0;
@@ -466,7 +467,7 @@ module owner_tb;
       // 等事务真的在飞（设备端口 valid 起来），这正是锁存生效的窗口
       tmo = 0;
       while (!d1_valid && tmo < 50) begin @(negedge clk); tmo = tmo + 1; end
-      chk(d1_valid === 1'b1, "latch.inflight", "DMA 对 data1 的事务确实在飞");
+      chk("latch.inflight", d1_valid === 1'b1, "DMA 对 data1 的事务确实在飞");
 
       // 就在这一刻，CPU 把 own[1] 清零（组合 mux 如果不锁存，此刻就会撕裂）
       h0_addr = A_OWN; h0_wdata = 32'h0000_0000; h0_we = 1'b1; h0_be = 4'hF;
@@ -479,17 +480,14 @@ module owner_tb;
       // 等 DMA 那笔事务收工
       tmo = 0;
       while (!h1_done && tmo < 50) begin @(negedge clk); tmo = tmo + 1; end
-      chk(h1_rdata === 32'hCAFE_BABE, "latch.data",
-          "事务期间改 OWN，读回的数据仍然正确（没被撕裂）");
-      chk(overlap_seen === 1, "latch.overlap",
-          "改 OWN 与在飞事务确实重叠（否则这条用例是空跑）");
+      chk("latch.data", h1_rdata === 32'hCAFE_BABE, "事务期间改 OWN，读回的数据仍然正确（没被撕裂）");
+      chk("latch.overlap", overlap_seen === 1, "改 OWN 与在飞事务确实重叠（否则这条用例是空跑）");
       h1_valid = 1'b0;
       @(negedge clk);
 
       // 事务结束后锁存应当跟随新值
       repeat (2) @(negedge clk);
-      chk(nb.own_lat[1] === 1'b0, "latch.release",
-          "事务结束后锁存跟随 own[1]=0");
+      chk("latch.release", nb.own_lat[1] === 1'b0, "事务结束后锁存跟随 own[1]=0");
 
       //--------------------------------------------------------------------
       repeat (5) @(negedge clk);
@@ -533,7 +531,9 @@ module dev_stub(
    always @(posedge clk) begin
       if (valid) begin
          touch <= 1'b1;
-         if (we) begin
+         // byte_en=0 的写是无效事务（真实从机也会忽略），顺手把这个端口用起来，
+         // 免得它是个"连了不看"的死输入
+         if (we && byte_en != 4'h0) begin
             wrote <= 1'b1;
             last  <= wdata;
          end

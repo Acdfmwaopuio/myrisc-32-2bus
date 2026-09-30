@@ -13,7 +13,7 @@ module myrisc32_soc#
     output	usart1_tx, usart1_clkout,
     input	usart1_rx, usart1_clkin,
     input [4:0]	exti,
-    inout	gpio, //简单 GPIO: CPU 写 0x0001_0800 的 bit0
+    inout	gpio, //简单 GPIO: CPU 写 0xFFFF_F800（偏移 -0x800）的 bit0
     //调试链路（板载 USB-UART：pin 70 -> dbg_rx, pin 69 <- dbg_tx）。
     //不定义 DBG 时整块调试逻辑被裁掉，dbg_tx 恒为 1（串口空闲高）、dbg_rx 不用；
     //所以现有的 tb / pico_top 不改一行也不受影响。
@@ -96,6 +96,8 @@ module myrisc32_soc#
    wire [3:0]  bc_byte_en;
 
    // DMA 的状态/中断（irq 走 nb_irq_lines[7]，见文件末尾）
+   // dma_busy 目前**只连不读**：留作将来"冻结 DMA"（§7.6 的 Q6）和调试观察用。
+   // 综合会把它优化掉，所以现在不占资源；但名字留着，免得下次要加时找不到钩子。
    wire        dma_irq, dma_busy;
       
    // ---- 调试模块（DM）：第二总线主机 + CPU 时钟门控 ----

@@ -10,7 +10,7 @@
 //   rst     = pin 88   KEY，板上有下拉，按下为高
 //   dbg_rx  = pin 70   调试器 -> FPGA（已由 tops/uart-mem 实测连通）
 //   dbg_tx  = pin 69   FPGA -> 调试器（同上）
-//   gpio    = pin 15   板载 LED0，CPU 用 sw 写 0x0001_0800 的 bit0 驱动
+//   gpio    = pin 15   板载 LED0，CPU 用 sw 写 0xFFFF_F800 的 bit0 驱动
 //   mclk    = pin 16   送给 CPU 的时钟测试点
 //
 // 时钟：默认把输入时钟二分频（13.5 MHz）后送给 CPU。nextpnr 报告本设计

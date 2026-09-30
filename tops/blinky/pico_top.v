@@ -2,7 +2,7 @@
 //
 //   clk  : pin 4 （系统时钟，与 myrisc32_pico/tops/clkstep.cst 一致）
 //   rst  : pin 87（按键，高有效）
-//   gpio : pin 15（唯一引出的 GPIO，由 CPU 用 sw 写 0x0001_0800 的 bit0 驱动）
+//   gpio : pin 15（唯一引出的 GPIO，由 CPU 用 sw 写 0xFFFF_F800 的 bit0 驱动）
 //   mclk : pin 16（送给 CPU 的时钟测试点）
 //
 // 程序镜像由 wide_ram 的 $readmemh("/tmp/main_words.hex") 在综合时载入

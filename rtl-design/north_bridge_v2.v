@@ -223,59 +223,59 @@ module north_bridge_v2 #
                     D_USART  = 4'd6, D_GPIO  = 4'd7, D_DMA   = 4'd8,
                     D_BCTL   = 4'd9;
 
+   // MMIO 槽号 = addr[14:10]（5 位 32 槽正好覆盖 32K）。
+   // ⚠ **不能只用 addr[13:10]**：那会丢掉 addr[14]，让 0xFFFF_B000 和
+   //   0xFFFF_F000 都译成 intr_ctrl（两者 addr[13:10] 都是 12）。
+   localparam [4:0] MS_INTR  = 5'd28,	// 0xFFFF_F000  偏移 -0x1000
+                    MS_USART = 5'd29,	// 0xFFFF_F400  偏移 -0x0C00
+                    MS_GPIO  = 5'd30,	// 0xFFFF_F800  偏移 -0x0800
+                    MS_CTL   = 5'd31;	// 0xFFFF_FC00(_FC20) 偏移 -0x0400
+
    //========================================================================
-   // 译码：每个主机一份（两套地址可能指向不同设备）
+   // 地址译码：**写一次，两个主机各调一次**
    //
-   // 刻意**不用 function**：这里两个主机各要一份独立译码，写成两个 always 块
-   // 比"一个函数调用两次"更贴近实际结构（两份地址、两份结果），也避免工具链
-   // 对 function 的支持差异。
+   // 为什么是 task：它需要在 always @(*) 里复用、而且给出"选中哪个设备"这个
+   // 多输出结果 —— always 本身做不到去重，task 是 Verilog 里干这件事的正规
+   // 写法（会被 inline，不产生额外层次）。iverilog -g2012 / yosys
+   // read_verilog / synth_gowin 三处都实测通过。
+   //
+   // 以前这里把同一张地址表写了两遍（h0/h1 各一段），改内存图时漏改一份就会
+   // 让 h1 静默译错 —— 这是最典型的"复制粘贴造成的双份真相"。
+   //
+   // 设备号和槽号都用 localparam，不再写裸字面量（原来是 h0_sel[5] / 5'd28）。
    //========================================================================
    reg [N_DEV-1:0] h0_sel;
    reg [N_DEV-1:0] h1_sel;
 
-   // 主机口 0
-   always @(*) begin
-      h0_sel = {N_DEV{1'b0}};
-      if (h0_req_addr[31:14] == 18'h0)
-        h0_sel[0] = 1'b1;				// 0 block0  16K
-      else if ((h0_req_addr[31:15] == 17'h0) && h0_req_addr[14])
-        case (h0_req_addr[13:12])			// 1-4 data1-4  各 4K
-          2'd0:    h0_sel[1] = 1'b1;
-          2'd1:    h0_sel[2] = 1'b1;
-          2'd2:    h0_sel[3] = 1'b1;
-          default: h0_sel[4] = 1'b1;
-        endcase
-      else if ((h0_req_addr[31:16] == 16'hFFFF) && h0_req_addr[15])
-        case (h0_req_addr[14:10])			// MMIO 32K，槽号 5 位
-          5'd28:   h0_sel[5] = 1'b1;			// 5 intr_ctrl  0xFFFF_F000
-          5'd29:   h0_sel[6] = 1'b1;			// 6 usart1     0xFFFF_F400
-          5'd30:   h0_sel[7] = 1'b1;			// 7 gpio       0xFFFF_F800
-          5'd31:   h0_sel[h0_req_addr[5] ? 9 : 8] = 1'b1; // 9 bus_ctrl / 8 dma_ctrl
-          default: h0_sel = {N_DEV{1'b0}};
-        endcase
-      // 其余（含 0x0000_8000-0xFFFF_7FFF 空洞）不译码 → 走"错误事务"分支
-   end
+   task decode_addr;
+      input  [data_digits - 1:0] a;
+      output reg [N_DEV - 1:0]	 sel;
+      begin
+         sel = {N_DEV{1'b0}};
+         if (a[31:14] == 18'h0)
+           sel[D_BLOCK0] = 1'b1;			// 16K @0x0000_0000
+         else if ((a[31:15] == 17'h0) && a[14])
+           case (a[13:12])				// data1-4，各 4K @0x0000_4000
+             2'd0:    sel[D_DATA1] = 1'b1;
+             2'd1:    sel[D_DATA2] = 1'b1;
+             2'd2:    sel[D_DATA3] = 1'b1;
+             default: sel[D_DATA4] = 1'b1;
+           endcase
+         else if ((a[31:16] == 16'hFFFF) && a[15])
+           case (a[14:10])				// MMIO 32K，槽号 5 位
+             MS_INTR:  sel[D_INTR]  = 1'b1;
+             MS_USART: sel[D_USART] = 1'b1;
+             MS_GPIO:  sel[D_GPIO]  = 1'b1;
+             MS_CTL:   sel[a[5] ? D_BCTL : D_DMA] = 1'b1;
+             default:  sel = {N_DEV{1'b0}};
+           endcase
+         // 其余（含 0x0000_8000-0xFFFF_7FFF 空洞）不译码 → 走"错误事务"分支
+      end
+   endtask
 
-   // 主机口 1
    always @(*) begin
-      h1_sel = {N_DEV{1'b0}};
-      if (h1_req_addr[31:14] == 18'h0)
-        h1_sel[0] = 1'b1;
-      else if ((h1_req_addr[31:15] == 17'h0) && h1_req_addr[14])
-        case (h1_req_addr[13:12])
-          2'd0:    h1_sel[1] = 1'b1;
-          2'd1:    h1_sel[2] = 1'b1;
-          2'd2:    h1_sel[3] = 1'b1;
-          default: h1_sel[4] = 1'b1;
-        endcase
-      else if ((h1_req_addr[31:16] == 16'hFFFF) && h1_req_addr[15])
-        case (h1_req_addr[14:10])
-          5'd28:   h1_sel[5] = 1'b1;
-          5'd29:   h1_sel[6] = 1'b1;
-          5'd30:   h1_sel[7] = 1'b1;
-          5'd31:   h1_sel[h1_req_addr[5] ? 9 : 8] = 1'b1;
-          default: h1_sel = {N_DEV{1'b0}};
-        endcase
+      decode_addr(h0_req_addr, h0_sel);
+      decode_addr(h1_req_addr, h1_sel);
    end
 
    //========================================================================
@@ -383,54 +383,53 @@ module north_bridge_v2 #
                             d4_done,  d3_done,  d2_done,  d1_done,  d0_done};
 
    //========================================================================
-   // 回读 / 应答：按各主机自己的选择 mux
+   // 回读 / 应答：同样**写一次，两个主机各调一次**
+   //
+   // ⚠ 这里刻意把 task 要读的信号**全部做成参数**，而不是让 task 直接去读
+   //   模块级的网线。原因（实测，踩过）：
+   //     iverilog 的 `always @(*)` 会追 task 的**参数**，但**追不进 task 内部
+   //     读的模块级信号**。单独改那种信号不会触发重算，输出停在旧值。
+   //     症状是"设备侧的 done 已经拉高、主机侧的 done 恒 0"—— 很难查。
+   //   全做成参数之后 @(*) 自动完整，不需要手维护敏感表（手维护就会漏）。
+   //
+   //   sel 是 one-hot，所以循环里"最后一个命中的"就是唯一的那个。
+   //   未译码 / 违规 → 错误事务 ready=1, done=1, rdata=0（§7.3，绝不拉停）：
+   //   本设计没有总线异常通道，"不给响应"等于主机永远等下去。
    //========================================================================
-   wire h0_undec = ~|h0_sel;
-   wire h1_undec = ~|h1_sel;
-   wire h0_viol  = |viol_h0;
-   wire h1_viol  = |viol_h1;
-
-   // 回读选择用 for 循环在 always 里展开（不用 function）：
-   // h0_sel/h1_sel 是 one-hot，所以循环里"最后一个命中的"就是唯一的那个。
-   integer mi;
-
-   // 主机口 0 的应答
-   always @(*) begin
-      // 未译码 / 违规 → 错误事务：ready=1, done=1, rdata=0（§7.3，绝不拉停）
-      if (h0_undec || h0_viol) begin
-         h0_req_ready = 1'b1;
-         h0_req_done  = 1'b1;
-         h0_req_rdata = 32'h0;
-      end else begin
-         h0_req_ready = 1'b0;
-         h0_req_done  = 1'b0;
-         h0_req_rdata = 32'h0;
-         for (mi = 0; mi < N_DEV; mi = mi + 1)
-           if (h0_sel[mi]) begin
-              h0_req_ready = dev_ready[mi];
-              h0_req_done  = dev_done[mi];
-              h0_req_rdata = dev_rdata[mi*data_digits +: data_digits];
-           end
+   task decide_resp;
+      input  [N_DEV - 1:0]		     sel;
+      input  [N_DEV - 1:0]		     viol;
+      input  [N_DEV - 1:0]		     d_ready;
+      input  [N_DEV - 1:0]		     d_done;
+      input  [N_DEV * data_digits - 1:0]     d_rdata;
+      output reg			     ry;
+      output reg			     dn;
+      output reg [data_digits - 1:0]	     rd;
+      integer				     k;
+      begin
+         if ((sel == {N_DEV{1'b0}}) || (|viol)) begin
+            ry = 1'b1;				// 未译码或违规：给错误事务
+            dn = 1'b1;
+            rd = {data_digits{1'b0}};
+         end else begin
+            ry = 1'b0;
+            dn = 1'b0;
+            rd = {data_digits{1'b0}};
+            for (k = 0; k < N_DEV; k = k + 1)
+              if (sel[k]) begin
+                 ry = d_ready[k];
+                 dn = d_done[k];
+                 rd = d_rdata[k*data_digits +: data_digits];
+              end
+         end
       end
-   end
+   endtask
 
-   // 主机口 1 的应答
    always @(*) begin
-      if (h1_undec || h1_viol) begin
-         h1_req_ready = 1'b1;
-         h1_req_done  = 1'b1;
-         h1_req_rdata = 32'h0;
-      end else begin
-         h1_req_ready = 1'b0;
-         h1_req_done  = 1'b0;
-         h1_req_rdata = 32'h0;
-         for (mi = 0; mi < N_DEV; mi = mi + 1)
-           if (h1_sel[mi]) begin
-              h1_req_ready = dev_ready[mi];
-              h1_req_done  = dev_done[mi];
-              h1_req_rdata = dev_rdata[mi*data_digits +: data_digits];
-           end
-      end
+      decide_resp(h0_sel, viol_h0, dev_ready, dev_done, dev_rdata,
+                  h0_req_ready, h0_req_done, h0_req_rdata);
+      decide_resp(h1_sel, viol_h1, dev_ready, dev_done, dev_rdata,
+                  h1_req_ready, h1_req_done, h1_req_rdata);
    end
 
    //========================================================================
