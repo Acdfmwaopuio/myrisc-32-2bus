@@ -315,7 +315,8 @@ flag1 + ISR1 证据字。它是唯一能抓住"重跑 `sw`"的判据。
 
 > 另有一套**手动轨迹**用的老平台，和这套并存、互不冲突：
 > `tbs/cputb-exti.v` + `test-instr/test-intr.asm`，用 `make test_intr` 编译
-> （程序要先汇编到 `/tmp/main.hex`，`-D test` 下 `virt_sram` 从那里 `$readmemh`）。
+> （程序要先汇编到 `/tmp/main.hex`；`make test_intr` 会用 `hex2words.py` 把它转成
+> 字级 hex，再让宽 RAM 从 `/tmp/main_words.hex` 载入 —— 即 `-D sim -D RAM_INIT`）。
 > 它把 `exti` 硬接成常高、只打每拍的 `pc_pointing` / `instr`，没有断言和退出码，
 > 适合盯波形；好处是 ISR 向量放在 **0x1918** 的远地址，正好压一下向量表的远址路径。
 > 要自动判据就用上面的 `run_intr_cpu.sh`。
@@ -545,11 +546,28 @@ gtkwave test-instr/autotest/build/br.vcd          # 条件分支
 
 ## 实现要点
 
-- 预装镜像：tb 在 `#1` 先把 SoC 的 `virt_sram` 整块清零，再
-  `$readmemh(<build>/xxx.hex, soc.mem.sram.data, 0, 65535)`。
-  即使 `/tmp/main.hex` 有旧镜像也不会混进来；**本测试不写 `/tmp/main.hex`**。
-- `vvp` 必须从仓库根执行：`mcode_ctrl_v2.v` 用相对路径 `./data/mcode_init.hex`
-  和 `./data/oem.hex` 载入微码。`run*.sh` 已 `cd "$ROOT"`。
-- 编译开关 `-D test -D USE_MULDIV`：前者让 `virt_sram` 清零、`regf` 可复位；
-  后者打开 ALU 里的乘除法单元（否则乘除恒 0，会误判）。
-- 源文件清单与根 `Makefile` 的 `rtl_srcs` 一致，见 `run.sh`。
+- **预装镜像**：tb 先在 `#1` 把 **block0**（16K = 4096 字）清零，再
+  `$readmemh(<build>/xxx.hex, soc.mem.ram.mem)`。
+  - `soc.mem` 是 **block0**（`ram_win_adapter #(.AW(12), .INIT(1))`），所以
+    清零与 `$readmemh` **只覆盖低 16K**。data1-4（各 4K）是另外四个例化。
+    ⚠ **访问 0x4000 以上必须按块分派**（见各 tb 的 `memw()`）：直接写
+    `soc.mem.ram.mem[偏移]` 会越界读到 x，而不是报错。
+  - 即使 `/tmp/main.hex` 有旧镜像也不会混进来；**本测试不写 `/tmp/main.hex`**。
+- **`vvp` 必须从仓库根执行**：`mcode_ctrl_v2.v` 用相对路径
+  `./data/mcode_init.hex` 和 `./data/oem.hex` 载入微码。`run*.sh` 已 `cd "$ROOT"`。
+- **编译开关**（各套件按需给，**不是统一的**）：
+
+  | 开关 | 作用 | 谁在用 |
+  |---|---|---|
+  | `-D test` | `regf` 可复位、`mcode_ctrl_v2` 暴露 `mc.step`（tb 靠它判指令边界） | 跑 CPU 的套件：`run.sh` / `run_mem` / `run_br` / `run_jmp` / `run_muldiv` / `run_intr_cpu` / `run_dma_vs_cpu` |
+  | `-D sim` | 宽 RAM 在 `initial` 里清零（否则没写过的字读到 x） | 组件级套件 `run_dma` / `run_owner`，以及板级仿真 |
+  | `-D USE_MULDIV` | 打开 ALU 的乘除法单元（否则乘除恒 0，会误判） | `run.sh` |
+  | `-D RAM_INIT` | 宽 RAM 从 `/tmp/main_words.hex` 载入程序。⚠ 新内存图下**只有 block0 的例化带 `.INIT(1)`**，data1-4 保持空 | 板级构建、`make jal-tb` |
+
+- **汇编器会自动重编**：`tools/assembler/bin/` 不进版本库，而且**源码改动会改变
+  它接受的语言**（`lexer.c` 修过之后 `-0x800` 这种负十六进制字面量才可用，新内存图
+  的程序全靠它）。所以每个用汇编器的 `run*.sh` 在汇编前无条件
+  `make -s -C "$ROOT/tools/assembler"` 一次 —— 已是最新时几乎零开销。
+- **源文件清单有三处，加 RTL 文件时都要改**：根 `Makefile` 的 `rtl_srcs`、
+  各 `run*.sh` 里的 `RTL_FILES`、（板级构建直接复用 `rtl_srcs`）。漏了会在
+  elaboration 阶段报 `Unknown module type`。

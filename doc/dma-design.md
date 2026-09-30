@@ -3,13 +3,23 @@
 > 目标：用「CPU 写一组寄存器 → 启动 → DMA 自己搬 → 搬完触发中断」的方式，把一个
 > 波形数组从内存搬到 GPIO，**CPU 在搬运期间去干别的事**。
 >
-> 状态：**P2 原型已落地**——`rtl-design/dma_ctrl.v` 已实现并综合通过（0 BSRAM，
-> 368 FF），`test-instr/autotest/dma_tb.v`（54 项）全绿，实测 **6.00 拍/次传输**。
+> 状态（滚动更新；最后核对 `1c6dd61`）：
+>
+> | 阶段 | 状态 | 证据 / 还差什么 |
+> |---|---|---|
+> | **P0** 内存图搬迁 | ✅ `bcb8292` | 低 32K RAM（block0 16K + data1-4 各 4K）+ 高 32K MMIO；10 套 autotest 全绿 |
+> | **P1** 北桥 2 主 10 从 + OWN/PERR | ✅ `02b15ba`→`1c6dd61` | `north_bridge_v2.v` + 新增 `bus_ctrl_reg.v`；`owner_tb.v` 35 项全绿 |
+> | **P2** DMA 引擎本体 | ✅ 且**已接进 soc** | `dma_ctrl.v`（0 BSRAM、368 FF、6.00 拍/次）；`dma_tb.v` 54 项全绿；`soc_v2.v` 里 CPU 侧从机口与设备侧主机口都已接线 |
+> | **P3** 中断 + 流控 + 端到端 | ⬜ 未做 | `dma_ctrl` 还没有 `dreq`/`pace` 输入；外设直通**名义可行、节拍未接**（§7.9） |
+> | **P4** 收尾（Q6/Q8…） | ⬜ 未做 | `debug_stop` 不冻结 DMA（§7.6），DM 下载镜像时若 DMA 在搬会撕裂 |
+> | **P5** 上机性能基线 | ⬜ 未做 | 只在仿真里量过。**综合一直没跑**，所以 §3.4 的"BSRAM 32→16 块"尚无实测数字 |
+>
 > 步长是 32 位补码（`-1 = 0xFFFF_FFFF`），所以固定 / 自增 / 倒序 / 跨步采样都只是
 > 往 `SRC_INC` / `DST_INC` 里写不同的值。
-> **P0（内存图）/ P1（北桥 2 主 N 从）/ P3（中断 + 流控）/ P4（收尾）/
-> P5（上机性能基线）都还没做**，所以 DMA 目前还接不进 soc：它是在组件级用小译码器
-> 单独验的。本文其余部分仍是设计参照。
+>
+> ⚠ 本文的实现细节已经**按落地情况校正过一次**（§3.2 / §5.2 / §5.4 / §5.5 / §7.7）。
+> 与代码不一致时**以代码为准**，并且请顺手把这里改掉——文档说 A、代码是 B 是最误导
+> 下一个读代码的人的。
 >
 > **性能基线（仿真，双方都是实测）**：CPU 版 RAM→GPIO 拷贝 **54 拍/样本**，
 > DMA 版 **6 拍/样本 = 9.0x**。CPU 那 54 拍里 40 拍（74%）是取指 —— 见 §9.5。
@@ -224,27 +234,35 @@ li  r5, -0x800          ; li 展开成 addi r, r0, imm16，±32K 直接可用
 
 ### 3.2 MMIO 内部布局（外设集中在顶端）
 
-| 地址 | 设备 | 偏移（`sw/lw` 立即数） | 槽号 `addr[13:10]` | 原地址 |
+| 地址 | 设备 | 偏移（`sw/lw` 立即数） | 槽号 `addr[14:10]` | 原地址 |
 |---|---|---|---|---|
-| `0xFFFF_F000 - 0xFFFF_F3FF` | `intr_ctrl` | `-0x1000` | 12 | `0x1_0000` |
-| `0xFFFF_F400 - 0xFFFF_F7FF` | `usart1` | `-0x0C00` | 13 | `0x1_0400` |
-| `0xFFFF_F800 - 0xFFFF_FBFF` | `gpio` | `-0x0800` | 14 | `0x1_0800` |
-| `0xFFFF_FC00 - 0xFFFF_FC3F` | **DMA 引擎 + 总线控制** | `-0x0400` | 15 | 新增 |
-| `0xFFFF_E000 - 0xFFFF_E003` | 周期计数器（**建议加**，§9.5 方案 B） | `-0x2000` | 8 | 新增 |
+| `0xFFFF_F000 - 0xFFFF_F3FF` | `intr_ctrl` | `-0x1000` | 28 | `0x1_0000` |
+| `0xFFFF_F400 - 0xFFFF_F7FF` | `usart1` | `-0x0C00` | 29 | `0x1_0400` |
+| `0xFFFF_F800 - 0xFFFF_FBFF` | `gpio` | `-0x0800` | 30 | `0x1_0800` |
+| `0xFFFF_FC00 - 0xFFFF_FC3F` | **DMA 引擎 + 总线控制** | `-0x0400` | 31 | 新增 |
+| `0xFFFF_E000 - 0xFFFF_E003` | 周期计数器（**建议加**，§9.5 方案 B） | `-0x2000` | 24 | 新增 |
 | 其余 | 预留 | — | — | — |
 
-子译码用 **`addr[13:10]`**（1K 粒度，16 个槽）。注意这里比现在多用了一位 `addr[12]`：
-新加的周期计数器放在 `0xFFFF_E000`，它和 `intr_ctrl` 的 `addr[11:10]` 相同，只靠
-`addr[12]` 区分 —— **如果只用 `addr[11:10]`，计数器会和 intr_ctrl 撞车**。
+子译码用 **`addr[14:10]`（5 位 = 32 槽 × 1K = 32K）**。
+
+> ⚠ **不能只用 `addr[13:10]`**（本节初稿就是这么写的，已改）。4 位会丢掉 `addr[14]`，
+> 于是 `0xFFFF_B000` 和 `0xFFFF_F000` 的 `addr[13:10]` **都是 12** → 前者会别名到
+> `intr_ctrl`。这正是 §3.3 要防的那种镜像，只是被译码宽松自己引进来的。
+> 顺带：新加的周期计数器在 `0xFFFF_E000`，它和 `intr_ctrl` 只差 `addr[12]` ——
+> 5 位槽号天然区分得开，不需要额外补位。
 
 ```verilog
+// rtl-design/north_bridge_v2.v 的实际写法（已落地）
+localparam [4:0] MS_INTR  = 5'd28,   // 0xFFFF_F000
+                 MS_USART = 5'd29,   // 0xFFFF_F400
+                 MS_GPIO  = 5'd30,   // 0xFFFF_F800
+                 MS_CTL   = 5'd31;   // 0xFFFF_FC00 / 0xFFFF_FC20
+
 wire mmio_sel = (req_addr[31:16] == 16'hFFFF) && req_addr[15];
-wire [3:0] mslot = req_addr[13:10];
-wire ic_sel    = mmio_sel && (mslot == 4'd12);   // 0xFFFF_F000，和现在等价
-wire uc1_sel   = mmio_sel && (mslot == 4'd13);   // 0xFFFF_F400
-wire gpio_sel  = mmio_sel && (mslot == 4'd14);   // 0xFFFF_F800
-wire ctl_sel   = mmio_sel && (mslot == 4'd15);   // DMA + 总线控制，再用 addr[5] 分
-wire cnt_sel   = mmio_sel && (mslot == 4'd8);    // 周期计数器
+wire [4:0] mslot = req_addr[14:10];
+// 三个外设各占一个槽；MS_CTL 再用 addr[5] 分成两个设备：
+//   addr[5]=0 → dma_ctrl(8)    0xFFFF_FC00-0xFFFF_FC1F
+//   addr[5]=1 → bus_ctrl_reg(9) 0xFFFF_FC20-0xFFFF_FC3F
 ```
 
 外设刻意贴着窗顶放（`-0x1000` 起），**不贴着 `-0x8000` 的立即数极限**——留余量，
@@ -264,15 +282,20 @@ wire cnt_sel   = mmio_sel && (mslot == 4'd8);    // 周期计数器
 
 漏掉任何一条，`0x8000` 就可能悄悄镜像进 data1。
 
-### 3.4 每块 RAM 的参数
+### 3.4 每块 RAM 的参数（✅ 已落地）
 
 ```verilog
-wide_ram        #(.AW(12)) block0 (...);   // 4096 字 = 16K
-ram_win_adapter #(.AW(12)) mem0   (...);
-wide_ram        #(.AW(10)) d1 (...);       // 1024 字 = 4K，data1-4 各一份
-ram_win_adapter #(.AW(10)) mem1   (...);
-// ... mem2 / mem3 / mem4
+// rtl-design/soc_v2.v 的实际写法（实例名与本节初稿不同，见下）
+ram_win_adapter #(.AW(12), .INIT(1)) mem (.clk(clk), ...);  // block0 16K，唯一载入程序镜像
+ram_win_adapter #(.AW(10)) d1 (...);   // 1024 字 = 4K，data1-4 各一份
+ram_win_adapter #(.AW(10)) d2 (...);
+ram_win_adapter #(.AW(10)) d3 (...);
+ram_win_adapter #(.AW(10)) d4 (...);
 ```
+
+> ⚠ 例化名初稿写的是 `mem0`/`mem1..mem4`，落地时改成了 **`mem`（block0）+
+> `d1`..`d4`**，理由见 §5.5。`INIT(1)` 是新增的参数：5 块 RAM 同时综合，程序
+> 镜像只能进 block0（否则 data1-4 会去读同一个 hex 文件）。
 
 **BSRAM 预算**：`/tmp/ramwrap.json`（AW=14 的宽 RAM 聚焦综合实测）显示 16384 字用
 **32 块 SP**，即一块 18Kb 在那个深度下只放 1 个 bit lane。按这个几何换算：
@@ -285,7 +308,10 @@ ram_win_adapter #(.AW(10)) mem1   (...);
 
 相比现在的 64K（32 块）**释放 16 块**。
 
-### 3.5 软件侧连带改动（P0 的清单）
+### 3.5 软件侧连带改动（P0 的清单）—— ✅ 已全部落地 `bcb8292`
+
+> 除了"各 tb 的清零循环"那一行是按实际情况调整的（见 §12 的说明），其余都按
+> 本表执行了。`devices/usart/*.c` 那几处改了但**C 流程没有重跑**。
 
 | 文件 | 改动 |
 |---|---|
@@ -466,7 +492,7 @@ tbs/cputb-remote.v   tbs/dbg-tb.v   tbs/debugger-v2/tb.v
 module bus_ctrl_reg #(parameter data_digits = 32) (
    input             clk, rst,
 
-   // 总线从机口（北桥掩码后的窗口内偏移）
+   // 总线从机口（**完整地址**；本模块自己用 addr[4:2] 精确译码，见下）
    input             req_valid,
    input             req_we,
    input [31:0]      req_addr,
@@ -491,8 +517,14 @@ module bus_ctrl_reg #(parameter data_digits = 32) (
 - **`own` 宽度取 16**（位号对齐 `perr_dev` 的 4 位），可写的位由一条
   `localparam OWN_WR_MASK = 16'b0000_0000_1101_1110`（= `0x00DE`：data1-4 的
   bit1-4 + usart1 的 bit6 + gpio 的 bit7）决定，其余位写入被忽略、读回也是 0。
-  **这张掩码是唯一需要改的地方**——将来加一个可归 DMA 的外设，改这一行 +
-  §5.1 的表 + 加一条测试。
+  ⚠ **这张掩码不是"唯一需要改的地方"**（本节初稿这么写，已更正）：北桥的
+  `own_eff` 还把恒 CPU 的四个设备（0/5/8/9）**硬连线成 0**。两者是**故意的
+  双保险** —— 掩码管"哪些位可写"，硬连线管"就算位被置 1 也不认"。代价是新增
+  一个可归 DMA 的设备要改**两处**（`OWN_WR_MASK` + `own_eff`）；漏了后者会被
+  `owner_tb` 的 TC8（`fixed.block0` 那组）抓到。
+- 寄存器偏移按 **`addr[4:2]` 精确译码**（+0x00 = OWN、+0x04 = PERR），其余偏移
+  视为未实现：**读 0、写忽略**。只用 `addr[2]` 一位的话，`0xFFFF_FC28` 会别名到
+  OWN —— 写一个未实现的偏移却悄悄改掉所有权，正是 §3.3 要防的那种松译码。
 - `req_done = req_valid` 而不是恒 1：与 `gpio_reg.v:36` 那个 `req_done = 1'b1`
   的写法不同。**新设计的从机一律用 `= req_valid`**，让 done 与事务绑定；`gpio_reg`
   那样的恒 1 只是因为它是幂等寄存器才碰巧安全（见 `gpio_reg.v:26-28`）。
@@ -531,11 +563,15 @@ module dma_ctrl #(
    input             perr,           // 被北桥拒绝（违规）→ 中止 + 置 err
    output wire       busy,           // 给软件/调试看
 
-   // ---- 流控（Q7 / §7.9；v1 可以先接常量 0，把 pace 位做成永远等不到）----
+   // ---- 流控（Q7 / §7.9）⚠ **这两个端口目前不存在，属 P3** ----
    input             dreq,           // 选中的那个外设的请求（§7.9）
    input [2:0]       dreq_sel        // 由 soc_v2 按 DREQ 寄存器 mux（见 §5.5）
 );
 ```
+
+> **流控还没做**（原计划"v1 可以先接常量 1"）。实际落地的 `dma_ctrl.v` 里
+> **根本没有 `dreq` / `dreq_sel` / `pace` 这几个东西**——原型就是全速搬。
+> 行为上和"接常量 1"等价，所以别去找那个常量。
 
 > **v1 可以先不做流控**：把 `dreq` 接常量 1（= 永远"就绪"），行为就退化成
 > 现在原型的样子（全速搬）。`pace` 位和 `DREQ` 寄存器先留着占位，等 P3 接 usart
@@ -645,8 +681,25 @@ input [31:0]      dev0_rdata;
    h0_violation = h0_req_valid && (h0 选中的设备 own==1)
    h1_violation = h1_req_valid && (h1 选中的设备 own==0，或该设备不可归 DMA)
    ```
-   违例时对该主机返回 `ready=1, done=1, rdata=0`（与 `:117` 未译码地址的行为一致），
+   违例时对该主机返回 `ready=1, done=1, rdata=0`（与未译码地址的行为一致），
    并置 `perr_set`。**被违规拒绝的主机，其设备端口不发 valid。**
+
+**落地时的三点差异**（`02b15ba`→`1c6dd61`，代码为准）：
+
+1. **译码与应答各收成一个 `task`，两个主机各调一次**。上面"为每个主机做一份
+   独立的译码"如果照字面抄成两段 always，就是同一张地址表写两遍 —— 改内存图
+   时漏改一份会让 h1 静默译错。
+2. ⚠ **`always @(*)` + `task` 有个坑，踩过**：iverilog 的隐式敏感表会追 task 的
+   **参数**，但**追不进 task 内部读的模块级信号**。第一版把
+   `dev_ready/dev_done/dev_rdata` 留给 task 自由读，结果"设备侧 `done` 已经拉高、
+   主机侧 `done` 恒 0"，输出停在旧值。修法是把 task 要读的信号**全部做成参数**，
+   让 `@(*)` 自动完整 —— 手维护显式敏感表迟早会漏，而漏了就是这种静默停住。
+   注意 `make check` 与 yosys `check` **都发现不了**，只有功能仿真能抓。
+3. 端口名是 `d0_*` .. `d9_*`（对应 §5.1 的设备号 0-9）；`dev_valid/dev_we/
+   dev_ready/dev_done` 是 10 位扁平向量，`dev_addr/dev_wdata/dev_byte_en` 是
+   **unpacked 数组** `[0:N_DEV-1]`，端口绑定用**一条拼接赋值**而不是 10 条逐设备
+   切片。设备数提取成 `localparam N_DEV = 10`（**不是 parameter**：端口列表是逐个
+   写死的，个数是结构性的、不可配置）。
 
 ### 5.5 接线（`rtl-design/soc_v2.v`）
 
@@ -657,17 +710,22 @@ dm  (主机口 0) ──┘                                      ├─ 北桥 �
 dma_ctrl (主机口 1) ────────────────────────────────────┘
 ```
 
-- 5 个 `ram_win_adapter` 例化名建议 `mem0`（`AW=12`）、`mem1`..`mem4`（`AW=10`）
-  （**不要**再用 `mem`，这样 tb 编译失败得干脆，能立刻发现漏改的地方）。
-- `intr_ctrl` 的地址掩码不变 —— 它在新基址 `0xFFFF_F000` 下窗口是
-  `0xFFFF_F000-0xFFFF_F3FF`，`{22'h0, s_addr[9:0]}`（`:173`）仍然对得上。
-- 中断线：`assign nb_irq_lines = {dma_irq, uc1_tx_ready, uc1_rx_req, exti};`
-  （`:234-235`）。那个 `{...}` 是 **8 位**（`exti` 是 5 位），所以 `irq[7]` 是唯一的
-  空位，正好给 DMA。**DMA 的中断号是 7**，ISR 入口表项在 `intr_ctrl` 偏移
+- **RAM 例化名：`mem` = block0，`d1`..`d4` = data1-4**。本节初稿建议改成
+  `mem0`/`mem1..mem4`（"这样 tb 编译失败得干脆，能立刻发现漏改的地方"），
+  **落地时没采用**：那会再破坏 10 个 tb 的 `soc.mem.ram.mem[]`，而收益只是让
+  改错时失败得更响。折中是保留 `mem` 指 block0，并在每个 tb 里加 `memw()`
+  按块分派 —— 访问 0x4000 以上会读到 x（越界），不会静默给错数据。
+- `intr_ctrl` 的地址由北桥译码后从**每设备自己的地址线**给出，掩码是
+  `{22'h0, ic_addr[9:0]}`（不再是公共 `s_addr`）。新基址 `0xFFFF_F000` 下窗口
+  `0xFFFF_F000-0xFFFF_F3FF` 仍然对得上。
+- 中断线（**已落地**）：`assign nb_irq_lines = {dma_irq, uc1_tx_ready, uc1_rx_req, exti};`
+  那个 `{...}` 是 **8 位**（`exti` 是 5 位），所以 `irq[7]` 是唯一的空位，正好给
+  DMA。**DMA 的中断号是 7**，ISR 入口表项在 `intr_ctrl` 偏移
   `0x20 + 4*7 = 0x3C` → 绝对地址 **`0xFFFF_F03C`**。
-- **流控请求的 mux**（Q7）：`soc_v2.v` 里把 `uc1_rx_req` / `uc1_tx_ready`
-  （`usart_ctrl` 已经在输出，现在只接到中断线上）按 `DREQ` 寄存器选一个送给
-  `dma_ctrl.dreq`：
+- **流控请求的 mux（Q7）—— ⬜ 还没做**（属 P3）。做法是把 `soc_v2.v` 里的
+  `uc1_rx_req` / `uc1_tx_ready`（`usart_ctrl` 已经在输出，目前只接到中断线上）
+  按 `DREQ` 寄存器选一个送给 `dma_ctrl.dreq`。⚠ 但 `dma_ctrl.v` 目前**根本没有
+  `dreq` / `dreq_sel` 端口**，所以下面这段是**设计、不是现状**：
 
   ```verilog
   // DREQ: 0 = usart1.rx_req（收到字节）, 1 = usart1.tx_ready（可以发）
@@ -817,18 +875,24 @@ reg in_txn;   // 从"本从机被选中且 valid"到"valid 撤下"之间为 1
 - **建议**：`debug_stop` 有效时同时冻结 DMA（在 `dma_ctrl` 加一根 `freeze` 输入，
   或让 DM 先写 `CTL.en=0`）。v1 可以只写进文档 + 在 DM 里加一根 freeze。
 
-### 7.7 `dbg.v` 的 `RAM_LIMIT` 要改（新图下反而变简单）
+### 7.7 `dbg.v` 的 `RAM_LIMIT`（✅ 已落地）
 
-`tops/dbg/dbg.v:73` 是 `RAM_LIMIT = 32'h0001_0000`，语义是"RAM = 低 64K 的单一上界"。
-新图下 RAM 是**连续的低 32K**（`0x0000_0000-0x0000_7FFF`），所以单一上界正好还能用：
+`tops/dbg/dbg.v` 原来是 `RAM_LIMIT = 32'h0001_0000`，语义是"RAM = 低 64K 的单一上界"。
+新图下 RAM 是**连续的低 32K**（`0x0000_0000-0x0000_7FFF`），所以单一上界正好还能用，
+已经改成：
 
 ```verilog
 parameter [31:0] RAM_LIMIT = 32'h0000_8000,   // 低 32K 全是 RAM
 ```
 
+`tops/dbg/dbg_host.py` 里的同名常量也一起改了（它是主机侧的镜像，两边必须一致）。
+**这条是内存图重构的直接后果、不是可选项**：不改的话 DM 会往 `0x8000-0xFFFF` 那个
+空洞里写，而北桥对未译码地址是**静默成功**（`done=ready=1`），表现就是"下载成功
+但不跑"。
+
 比"DMA 版旧方案"的两段不连续区间简单得多。**但更稳的做法是复用北桥的译码结果**
-（"这笔事务是不是内存设备"），而不是自己再算一遍 —— `dbg.v:61` 的注释已经抱怨过
-"不自己查一遍就会静默失败"。
+（"这笔事务是不是内存设备"），而不是自己再算一遍 —— 那条注释（`dbg.v:61`）已经
+抱怨过"不自己查一遍就会静默失败"。
 
 连带：`tbs/dbg-tb.v:260` 断言 `0x0001_0000` 是坏地址（`ST_BAD_ADDR`）。新图下
 `0x0001_0000` 落在**中间空洞**里 → 未译码 → 仍然判坏地址，**用例碰巧还能用**，
@@ -900,51 +964,78 @@ valid 就写两次。
 
 每个阶段都**独立可回归**。不要跳阶段，尤其是 P0 必须在 P1 之前绿掉。
 
-### P0：内存图搬迁（无 DMA）
+> 状态图例：✅ 已落地（附提交号） / 🔶 部分 / ⬜ 未做。
+
+### P0：内存图搬迁（无 DMA）—— ✅ 已落地 `bcb8292`
 
 **改**：`wide_ram` 的例化参数（block0 `AW=12`、data1-4 `AW=10`）、新增 5 份例化、
 `north_bridge_v2.v` 的译码、`rtl-design/soc_v2.v`、§3.5 列出的全部文件、
 约 10 个 tb 的层次路径。
 
-**验收**：**PR 里所有既有回归全绿**，且一个字节的测试内容都没改（只改地址和路径）。
+**验收**（实际跑的命令；套件数已从当时写的 7 涨到 10）：
 
 ```bash
-for s in run.sh run_mem.sh run_br.sh run_jmp.sh run_muldiv.sh run_intr_cpu.sh run_ramwin.sh; do
+for s in run.sh run_mem.sh run_br.sh run_jmp.sh run_muldiv.sh \
+         run_intr_cpu.sh run_ramwin.sh run_dma.sh run_dma_vs_cpu.sh run_owner.sh; do
     bash test-instr/autotest/$s || echo "FAIL $s"
 done
-make build && vvp /tmp/a.out
-make jal-tb
-make dbg-sim
+make jal-tb && make dbg-sim
 ```
 
-**这一阶段的产物是"干净的新地基"**，风险全在机械改动上，没有新逻辑。单独提交。
+结果：10 套全绿 + `jal-tb` + `dbg-sim`(39 项)；`dma_vs_cpu` 拍数
+**54.00 / 6.00 / 9.00x 与重构前一致**（block0 仍是 2 拍对齐访问，取指路径没动）——
+这正是"只改地址和路径、不改测试内容"那条验收标准。
 
-**顺带一个低成本的验收**（不用等 DMA）：写一段小程序，只做
-`sw r1, -0x800(r0)` / `lw r4, 0x1234(r0)`，确认**负立即数寻址在真硬件上通**。
-这条一旦成立，整个顶层内存图的收益就坐实了。
+**顺带修了一个汇编器的潜伏 bug**：`tools/assembler/src/lexer.c` 的 `parse_imm`
+在 `str+2` 上判进制前缀，带符号就错位，所以**负十六进制字面量一直是坏的**
+（`-1` / `-2048` 这类十进制负数是好的，所以一直没被发现）。而新内存图的程序全靠
+`-0x800` 这种写法。配套在 `Makefile` 和 7 个 `run*.sh` 里加了"汇编器源码改了
+就自动重编"——`bin/` 不进版本库，不重编就会拿旧二进制去汇编、报一个看不懂的错。
 
-### P1：北桥 2 主 N 从 + OWN / PERR（还是没有 DMA）
+**仍未做**：`sw r1, -0x800(r0)` 的**真硬件**验收（要等 P5 上机）。综合一直没跑，
+所以 §3.4 的"BSRAM 32→16 块"**还没有实测数字**。
 
-**改**：`north_bridge_v2.v`（两主机口 + 端口 mux + 违规响应 + per-device owner 锁存）、
-新增 `rtl-design/bus_ctrl_reg.v`、`soc_v2.v` 接线。DMA 主机口临时接常量 0。
+### P1：北桥 2 主 N 从 + OWN / PERR —— ✅ 已落地 `02b15ba`→`1c6dd61`
 
-**验收**：新增 `test-instr/autotest/owner_tb.v`（照 `intr_ctrl_tb.v` 的写法，
-**不跑 CPU**，直接驱动两个主机口）：
+**改**：`north_bridge_v2.v`（两主机口 + 端口 mux + 违规响应 + per-device owner
+锁存）、新增 `rtl-design/bus_ctrl_reg.v`、`soc_v2.v` 接线。
 
-1. 复位后 `own=0`，两个主机都能读 block0（h1 读 block0 应违规）；
-2. 写 `OWN[1]=1` 后，h1 能读写 data1，h0 访问 data1 → **拿到 done=1/rdata=0 且不卡死**，
-   `PERR.valid=1`、`PERR[3:0]=1`、`PERR[5]=1`；
-3. h1 访问 block0 / intr_ctrl / dma_ctrl / bus_ctrl_reg → 违规，`PERR[4]=1`；
-4. **外设也能归 DMA**：写 `OWN[6]=1`（usart1）后 h1 能读写 `0xFFFF_F400`，
-   而 h0 访问它 → 违规。**这条是"允许 DMA 控制外设"的直接验收**；
-5. **`own` 事务中途变更**：h1 读 data1 时把 valid 拉起，然后在 done 之前写 `OWN[1]=0`，
-   事务仍须正确完成（§7.2 的锁存生效）；
-6. `PERR` 的 W1C；`OWN` 的只读位写不进（block0 / intr_ctrl / dma_ctrl / bus_ctrl_reg）。
+**与原计划的一处差异**：原计划说"DMA 主机口临时接常量 0"，实际**直接把
+`dma_ctrl` 接上了**（P2 的引擎本来就已经存在且测过），所以设备 8（面向 CPU 的
+寄存器窗）和主机口 1（面向设备的搬运口）都是真接线，不是占位。
 
-### P2：DMA 引擎本体（不接中断，不做流控）
+**验收**：`test-instr/autotest/owner_tb.v` + `run_owner.sh`，**35 项全绿**。
+它**不跑 CPU**，直接以两个总线主机的身份驱动 h0/h1 —— 这是唯一能构造
+"同拍两个主机访问不同设备"与"事务在飞时改 `OWN`"的办法，CPU 级测试做不到。
+对照原计划的 6 条：
+
+| 原计划 | 实际用例 |
+|---|---|
+| 1. 复位 `own=0`；h1 读 block0 违规 | TC1 + TC8（`fixed.block0.dma`） |
+| 2. `OWN[1]=1` 后 h0 访问 data1 → `done=1/rdata=0` 不卡死 + PERR | TC3 / TC4（用 gpio 而非 data1，机制完全相同） |
+| 3. h1 访问 block0 / intr / dma / bctl → 违规 | TC8（四个恒 CPU 设备一起验） |
+| 4. 外设也能归 DMA（`OWN[6]`） | TC5（usart1 违规）+ TC6（gpio 合法写成功） |
+| 5. `own` 事务中途变更不撕裂 | TC9（**并额外断言重叠真的发生了**，否则这条是空跑） |
+| 6. `PERR` 的 W1C；只读位写不进 | TC7 + TC2（掩码）+ TC8 |
+
+**额外补的**：违规时**设备端口不发 valid**（TC3/TC5 断言被拒的设备根本没被碰过）；
+`PERR` 的 DMA / CPU / 内存 三个标记位。
+
+**仍未做**：Q6（`debug_stop` 不冻结 DMA，§7.6）。
+
+### P2：DMA 引擎本体（不接中断，不做流控）—— ✅ 已落地 `8e16c62`，且已接进 soc
 
 **改**：新增 `rtl-design/dma_ctrl.v`，`soc_v2.v` 把主机口 1 接上，
 `dreq` 临时接常量 1。
+
+> ⚠ **与计划的两点差异**：
+> 1. 计划把"组件级单独验"和"接进 soc"分成两步，实际**两步都完成了**：
+>    `dma_ctrl` 既能在 `dma_tb.v` 里用小译码器单独测，也已经在 `soc_v2.v` 里
+>    接上了北桥的设备 8（面向 CPU 的寄存器窗）与主机口 1（面向设备的搬运口）。
+>    **但它还没被端到端跑过** —— 真正让它搬数据的那支程序属于 P3。
+> 2. 计划写"`dreq` 临时接常量 1"，实际是**这个输入根本还不存在**：
+>    `dma_ctrl.v` 没有 `dreq`/`dreq_sel` 端口，原型就是全速搬。
+>    "接常量 1"和"没有这根线"在行为上等价，但别被文档误导去找那个常量。
 
 **验收**：新增 `test-instr/autotest/dma_tb.v`（**已实现，54 项全绿**）：
 
@@ -1178,37 +1269,37 @@ mux"，大约翻倍，仍是几百 LUT 量级。GW2AR-18 有 20736 LUT4 / 15552 
 
 ## 12. 文件清单
 
-**新增**
+**新增**（✅ = 已落地，附提交号）
 
-| 文件 | 说明 |
-|---|---|
-| `rtl-design/bus_ctrl_reg.v` | OWN / PERR 寄存器（§5.2） |
-| `rtl-design/dma_ctrl.v` | DMA 引擎（§5.3） |
-| `test-instr/autotest/owner_tb.v` | 所有权 + 违规 + 中途变更的组件级 tb（P1） |
-| `test-instr/autotest/run_owner.sh` | 上述的回归入口（照 `run_ramwin.sh` 写） |
-| `test-instr/autotest/dma_tb.v` | DMA 引擎组件级 tb（P2） |
-| `test-instr/autotest/run_dma.sh` | 同上 |
-| `test-instr/autotest/dma_intr_tb.v` | 中断 + 流控 + 外设直通 + 判据 A/B/C（P3） |
-| `test-instr/autotest/run_dma_intr.sh` | 同上 |
-| `tops/blinky/prog/dma_wave.s` | 端到端波形程序（P3） |
-| `tops/blinky/prog/dma_echo.s` | 外设直通（usart 回显）程序（P3） |
-| `test-instr/autotest/dma_vs_cpu.asm` + `dma_vs_cpu_tb.v` + `run_dma_vs_cpu.sh` | **CPU 版 RAM→GPIO 拷贝循环 + 拍数统计**（§9.5；已在 autotest 里，仿真量出 54.00 拍/样本 / 9.00x，上机复用同一份 `.asm`） |
-| `rtl-design/perf_counter.v`（可选，§9.5 方案 B） | 自由运行的 32 位周期计数器，挂 MMIO `0xFFFF_E000` |
-| `doc/dma-design.md` | 本文 |
+| 文件 | 说明 | 状态 |
+|---|---|---|
+| `rtl-design/bus_ctrl_reg.v` | OWN / PERR 寄存器（§5.2） | ✅ `02b15ba` |
+| `rtl-design/dma_ctrl.v` | DMA 引擎（§5.3） | ✅ `8e16c62` |
+| `test-instr/autotest/owner_tb.v` + `run_owner.sh` | 所有权 + 违规 + 中途变更的组件级 tb（P1），**35 项** | ✅ `02b15ba` |
+| `test-instr/autotest/dma_tb.v` + `run_dma.sh` | DMA 引擎组件级 tb（P2），**54 项** | ✅ `8e16c62` |
+| `test-instr/autotest/dma_vs_cpu.asm` + `dma_vs_cpu_tb.v` + `run_dma_vs_cpu.sh` | CPU 版 RAM→GPIO 拷贝循环 + 拍数统计（§9.5），**54.00 拍/样本 / 9.00x** | ✅ `d7aa216` |
+| `test-instr/autotest/dma_intr_tb.v` + `run_dma_intr.sh` | 中断 + 流控 + 外设直通 + 判据 A/B/C（P3） | ⬜ |
+| `tops/blinky/prog/dma_wave.s` | 端到端波形程序（P3） | ⬜ |
+| `tops/blinky/prog/dma_echo.s` | 外设直通（usart 回显）程序（P3） | ⬜ |
+| `rtl-design/perf_counter.v`（可选，§9.5 方案 B） | 自由运行的 32 位周期计数器，挂 MMIO `0xFFFF_E000` | ⬜（P5 的前置） |
+| `doc/dma-design.md` | 本文 | ✅ |
 
 **修改**
 
-| 文件 | 阶段 | 改动 |
-|---|---|---|
-| `rtl-design/north_bridge_v2.v` | P0/P1 | 译码收紧；改 M 主 N 从（10 个设备端口） |
-| `rtl-design/soc_v2.v` | P0/P1/P2/P3 | 5 块 RAM；两主机口；DMA 接线；irq7；`dreq` mux |
-| `rtl-design/wide_ram.v` | P0 | 例化参数（block0 `AW=12`、data1-4 `AW=10`；模块本体不用改） |
-| `Makefile` | P0 | `rtl_srcs` 加新文件；tb 目标 |
-| `tops/*/Makefile`、`tops/*/*.v` | P0 | 地址注释 + `.s` 地址 |
-| `tops/dbg/dbg.v` | P4 | `RAM_LIMIT` → 低 32K（§7.7） |
-| `tools/cproc-qbe-cc/qbe-1.2/myrisc32/emit.c` | P0 | 栈顶 `lui sp, 0x4` |
-| `devices/usart/*.c`、`doc/assembly_syntax.md` | P0 | 地址搬迁到顶端负偏移 |
-| 约 10 个 tb | P0 | `soc.mem.ram.mem[]` → 五块分派 |
+| 文件 | 阶段 | 改动 | 状态 |
+|---|---|---|---|
+| `rtl-design/north_bridge_v2.v` | P0/P1 | 译码收紧到块/槽；改 2 主 10 从（每设备一套完整端口 + owner mux + 违规上报 + owner 锁存） | ✅ `bcb8292`→`1c6dd61` |
+| `rtl-design/soc_v2.v` | P0/P1/P2 | 5 块真 RAM；两个主机口；`bus_ctrl_reg` 与 `dma_ctrl` 接线；`irq[7]` 给 DMA | ✅（`dreq` mux 属 P3，⬜） |
+| `rtl-design/wide_ram.v`、`ram_win_adapter.v` | P0 | 新增 `INIT` 参数：5 块 RAM 同时综合，程序镜像**只能进 block0** | ✅ |
+| `Makefile` | P0 | `rtl_srcs` 加新文件；**汇编器定义上移到规则之前 + 源码→二进制规则** | ✅ |
+| `tools/assembler/src/lexer.c` | P0 | `parse_imm` 支持负十六进制/二/八进制字面量（**原来一直是坏的**） | ✅ |
+| `tops/dbg/dbg.v` + `tops/dbg/dbg_host.py` | P0（原排 P4） | `RAM_LIMIT` → `0x0000_8000`（§7.7） | ✅ |
+| `tools/cproc-qbe-cc/qbe-1.2/myrisc32/emit.c` | P0 | 栈顶 `lui sp, 0x4` | ✅ |
+| `devices/usart/*.c`、`devices/virt-usart-term/*.c` | P0 | 地址搬到顶端负偏移 | ✅（**C 流程未重跑**） |
+| `tops/blinky/*.s`、`tops/dbg/prog/*.s`、`test-instr/*.asm` | P0 | 地址改成负偏移 | ✅ |
+| 7 个 `test-instr/autotest/run*.sh` | P0 | 源文件清单补新文件；清零循环 16384→4096；汇编前自动重编 | ✅ |
+| 13 个引用 `soc.mem.ram.mem[]` 的 tb | P0 | 清零循环改 4096；`mem` = block0，**访问 0x4000 以上要按块分派** | ✅（只改了确实需要的） |
+| `test-instr/autotest/README.md` | P0/P1 | 十套套件；DMA 测试分四类；实现要点按新内存图重写 | ✅ |
 
 ---
 
