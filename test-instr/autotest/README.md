@@ -14,6 +14,9 @@ bash test-instr/autotest/run_mem.sh      # lui / lw / lb / sw / sb，单独跑
 bash test-instr/autotest/run_jmp.sh      # jal / jalr，单独跑
 bash test-instr/autotest/run_br.sh       # 6 条条件分支 × 2 方向，单独跑
 bash test-instr/autotest/run_intr_cpu.sh # 中断（CPU 级：iret 返回地址等），单独跑
+bash test-instr/autotest/run_ramwin.sh   # 宽 RAM + 窗口适配器对拍旧 hsb_ram
+bash test-instr/autotest/run_dma.sh      # DMA 控制器（组件级，自带内存+虚拟 GPIO）
+bash test-instr/autotest/run_dma_vs_cpu.sh # CPU 搬 RAM->GPIO 的拍数基线（DMA 对照组）
 ```
 
 退出码：`0` = 全过；`1` = 有失败 / 超时 / 汇编编译错误。
@@ -31,7 +34,7 @@ AUTOTEST RESULT: PASS          # 或 FAIL (...)
 
 判据就一行：`grep '^AUTOTEST RESULT: PASS' build/autotest.log`。
 
-六套测试的结论行互不重名，脚本各自 `grep` 自己那一行：
+八套测试的结论行互不重名，脚本各自 `grep` 自己那一行：
 
 | 套件 | 结论行 | 日志 | 波形 |
 |------|--------|------|------|
@@ -41,6 +44,26 @@ AUTOTEST RESULT: PASS          # 或 FAIL (...)
 | `run_jmp.sh` | `JMP RESULT: PASS` | `build/jmp.log` | `build/jmp.vcd` |
 | `run_br.sh` | `BR RESULT: PASS` | `build/br.log` | `build/br.vcd` |
 | `run_intr_cpu.sh` | `INTR_CPU RESULT: PASS` | `build/intr_cpu.log` | `build/intr_cpu.vcd` |
+| `run_ramwin.sh` | `RAMWIN RESULT: PASS` | `build/ram_win.log` | — |
+| `run_dma.sh` | `DMA RESULT: PASS` | `build/dma.log` | — |
+| `run_dma_vs_cpu.sh` | `DMA_VS_CPU RESULT: PASS` | `build/dma_vs_cpu.log` | — |
+
+### DMA 相关的测试分三类，别混
+
+| 类别 | 文件 | 跑什么 | 结论行 |
+|------|------|--------|--------|
+| **组件测试**（引擎本身） | `dma_tb.v` + `run_dma.sh` | 只例化 `dma_ctrl` + 一块真 `wide_ram`/`ram_win_adapter` + 虚拟 GPIO（真 `gpio_reg` + 32 位记录器），tb 自带小译码器当北桥。**不跑 CPU / 微码 / 汇编** —— 54 项，秒级 | `DMA RESULT` |
+| **性能对照**（CPU 侧基线） | `dma_vs_cpu.asm` + `dma_vs_cpu_tb.v` + `run_dma_vs_cpu.sh` | 整个 SoC + 微码；跑 5 条指令的 `RAM -> GPIO` 拷贝循环，量**拍/样本**并和 DMA 的 6.00 对比 | `DMA_VS_CPU RESULT` |
+| 宽 RAM 对拍 | `ram_win_tb.v` + `run_ramwin.sh` | 新旧 RAM 实现打同一组总线激励、读回窗口逐位对拍 | `RAMWIN RESULT` |
+
+分界同样很清楚：**组件测试里没有总线、没有北桥、没有所有权** —— 它自带一个
+mini 译码器把内存和 GPIO 挂上去，所以测的是"引擎搬得对不对"；而
+**性能对照里没有 DMA**（P0/P1 还没做，DMA 还没接进 soc），它量的是 CPU 侧基线，
+DMA 侧引用的是 `dma_tb` 实测的常数。等 DMA 接进 soc 之后，这份 tb 可以扩成
+"同一次仿真里两边都跑一遍"。
+
+> 拍数是**仿真值**（零延迟模型）。上机后要按 `doc/dma-design.md` §9.5 / P5
+> 用**同一份 `.asm`** 在真板上再量一次，才能验证时序余量和判据 B（CPU 零停摆）。
 
 ### 中断相关的测试分三类，别混
 
@@ -305,6 +328,9 @@ flag1 + ISR1 证据字。它是唯一能抓住"重跑 `sw`"的判据。
 | `run_jmp.sh`（jal/jalr） | **9/9 PASS** |
 | `run_br.sh`（6 条条件分支 × 2 方向） | **12/12 PASS** |
 | `run_intr_cpu.sh`（中断进入 + iret 返回） | **7/7 PASS** |
+| `run_ramwin.sh`（宽 RAM + 适配器 vs 旧 hsb_ram） | **339/339 PASS** |
+| `run_dma.sh`（DMA 控制器组件级） | **54/54 PASS** |
+| `run_dma_vs_cpu.sh`（CPU 搬 RAM->GPIO 拍数基线） | **4/4 PASS**（54.00 拍/样本，DMA 6.00 → **9.00x**） |
 
 ### 修过的问题：多拍指令必须「等待字 + 占位字」
 
