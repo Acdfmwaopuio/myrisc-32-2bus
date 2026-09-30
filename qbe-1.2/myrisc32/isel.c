@@ -151,6 +151,52 @@ sel(Ins i, Fn *fn)
 		err("myrisc32: no arithmetic shift right");
 	}
 
+	/* 强度削减：**乘以 2 的幂 → 一条左移**。
+	 *
+	 * 为什么非有不可：乘除单元在 rtl-design/alu.v:62 被
+	 * `ifdef USE_MULDIV 整段裁掉，而**默认构建不带这个开关**（板级也一样），
+	 * 此时 mulu 算出来是垃圾。而 C 里最常见的那处乘法就是**指针下标**：
+	 * `a[i]`（int *）本质是"i 乘以 4"。
+	 *
+	 * 为什么放在这里、而不是 emit 阶段：emit 之前 fixarg() 已经把常量
+	 * 物化成 `li t0, C` + 一个寄存器操作数了（见 ops.h 里 mul 的 V(0)），
+	 * 那时候已经看不到"常量是几"，做不了幂次判断。
+	 *
+	 * 改成 Oshl 之后不需要任何新的 emit 代码 —— omap 里本来就有
+	 * `{ Oshl, Ki, "shl %=, %0, %1" }`，而**移位器不受 USE_MULDIV 管**，
+	 * 所以这一条是**零硬件代价**的。
+	 *
+	 * 覆盖不到的：乘/除以**非** 2 的幂（i*3、i*10…）仍然要 mulu/divu，
+	 * 那种情况得给构建加 -D USE_MULDIV。 */
+	if (i.op == Omul) {
+		Ref rc, rx;
+		rc = rx = R;
+		if (rtype(i.arg[1]) == RCon) {		/* 常量一般在 arg[1] */
+			rc = i.arg[1];
+			rx = i.arg[0];
+		} else if (rtype(i.arg[0]) == RCon) {	/* 但乘法可交换，两个都看 */
+			rc = i.arg[0];
+			rx = i.arg[1];
+		}
+		/* 注意判 rtype(rx)==RTmp，不是 isreg(rx)：
+		 * util.c 的 isreg() 是 `rtype(r)==RTmp && r.val < Tmp0`，
+		 * 只认**物理寄存器**；isel 阶段操作数还是临时（Tmp*），
+		 * 用 isreg 会永远为假、这条削减静默失效。 */
+		if (rtype(rx) == RTmp) {
+			Con *c = &fn->con[rc.val];
+			if (c->type == CBits) {
+				int64_t k = c->bits.i, sh = 0;
+				if (k >= 1 && (k & (k - 1)) == 0) {
+					while (((int64_t)1 << sh) < k)
+						sh = sh + 1;
+					i.op = Oshl;
+					i.arg[0] = rx;
+					i.arg[1] = getcon(sh, fn);
+				}
+			}
+		}
+	}
+
 	if (INRANGE(i.op, Oalloc, Oalloc1)) {
 		i0 = curi - 1;
 		salloc(i.to, i.arg[0], fn);

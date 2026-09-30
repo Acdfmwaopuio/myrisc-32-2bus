@@ -218,6 +218,20 @@ emitins(Ins *i, Fn *fn, FILE *f)
 			fixmem(&i->arg[1], fn, f);
 		/* R-type with immediate: use addi if available, else load into t0 */
 		if (rtype(i->arg[1]) == RCon && !isstore(i->op)) {
+			if (i->op == Oshl) {
+				/* 移位量是常数 → 用**立即数**形式 shli。
+				 * 汇编器的 `shl` 只收寄存器（`shli` 才是立即数形式），
+				 * 所以不能靠 omap 那条 "shl %=, %0, %1" —— %1 是常数时
+				 * 汇编器会报"期望寄存器"。
+				 * isel 把"乘以 2 的幂"削成 Oshl 时给的正是常数移位量。 */
+				con = &fn->con[i->arg[1].val];
+				assert(con->type == CBits);
+				fprintf(f, "\tshli %s, %s, %d\n",
+					rname[i->to.val],
+					rname[i->arg[0].val],
+					(int)con->bits.i);
+				return;
+			}
 			if (i->op == Oadd) {
 				/* addi rd, rs1, imm */
 				con = &fn->con[i->arg[1].val];
@@ -370,9 +384,20 @@ emitins(Ins *i, Fn *fn, FILE *f)
 				i->to.val, i->cls, f);
 			break;
 		case RSlot:
-			i->op = Oload;
-			fixmem(&i->arg[0], fn, f);
-			goto Table;
+			/* 从栈槽把值取到寄存器 = 一条 lw。
+			 *
+			 * ⚠ 这里**不能**走"改成 Oload 再 goto Table"那条路：
+			 *   omap 表里只有 add/sub/mul/and/copy… **没有任何 load 条目**
+			 *   （load 是在 case Oload 里单独发的），所以那条路必然
+			 *   die("no match for load(w)")。
+			 *   症状是"只要 C 函数的局部变量溢出到栈槽就编不过"——
+			 *   小的例子（usart 那几个）不会溢出，所以一直没暴露。
+			 *
+			 * 宽度：myrisc32 是 32 位，字/长都发 lw；原代码转成 Oload 之后
+			 * 也是按 lw 发的，所以行为一致。 */
+			fprintf(f, "\tlw %s, sp, %d\n",
+				rname[i->to.val], slot(i->arg[0], fn));
+			break;
 		default:
 			assert(isreg(i->arg[0]));
 			goto Table;
@@ -467,7 +492,15 @@ emitins(Ins *i, Fn *fn, FILE *f)
 		break;
 	case Oextsw:
 	case Oextuw:
-		/* 32-bit target: no-op */
+		/* 32 位目标上"扩展到 32 位"是恒等操作，但**绝不能什么都不发**。
+		 *
+		 * 这条指令仍然定义 `to`、使用 `arg0`；寄存器分配器就是按这个
+		 * 数据流给它们分配寄存器的。不发指令 = `to` 那个寄存器**从来没被
+		 * 写过**，后续使用者读到的是垃圾（而且往往被分配成跟别的活值
+		 * 同一个寄存器，于是"看起来是那个值"）。踩过：C 里 `a[i]` 的
+		 * `i` 是 int、地址计算要 long，正好走 extuw，结果下标被算成
+		 * 源数据常量。 */
+		emitf("mv %=, %0", i, fn, f);
 		break;
 	case Oextsb:
 		/* lb + sign extension: andi rd, rs, 0xFF */
@@ -503,7 +536,7 @@ myrisc32_emitfn(Fn *fn, FILE *f)
 		fputs(".text\n", f);
 		fputs("\t.align 4\n", f);
 		fprintf(f, "_start:\n");
-		fprintf(f, "\tlui sp, 0x10\n"); /* sp = 0x10000 (64K stack top) */
+		fprintf(f, "\tlui sp, 0x4\n"); /* sp = 0x4000 = block0 顶端（新内存图 RAM 只有低 32K） */
 		//fprintf(f, "\taddi sp, sp, 0\n");
 
 		
