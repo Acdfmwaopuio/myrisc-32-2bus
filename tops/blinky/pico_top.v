@@ -1,9 +1,10 @@
-// Tang Nano 20K 板级顶层 —— 只引出一个 GPIO
+// Tang Nano 20K 板级顶层 —— 引出 8 位准双向 GPIO
 //
-//   clk  : pin 4 （系统时钟，与 myrisc32_pico/tops/clkstep.cst 一致）
-//   rst  : pin 87（按键，高有效）
-//   gpio : pin 15（唯一引出的 GPIO，由 CPU 用 sw 写 0xFFFF_F800 的 bit0 驱动）
-//   mclk : pin 16（送给 CPU 的时钟测试点）
+//   clk     : pin 4 （系统时钟，与 myrisc32_pico/tops/clkstep.cst 一致）
+//   rst     : pin 87（按键，高有效）
+//   gpio[7:0]: 8 位准双向口，引脚见 pico.cst（CPU 写 0xFFFF_F800 的 ODR，
+//              读 0xFFFF_F804 的 IDR；写 0 = 强拉低，写 1 = 释放 + 弱上拉）
+//   mclk    : pin 16（送给 CPU 的时钟测试点）
 //
 // 程序镜像由 wide_ram 的 $readmemh("/tmp/main_words.hex") 在综合时载入
 // （定义 RAM_INIT 时生效），顶层 Makefile 会在综合前把 prog 指定的 hex
@@ -13,7 +14,7 @@ module pico_top
   (
    input  clk,
    input  rst,
-   output gpio,
+   inout [7:0] gpio,
    output mclk
    );
 

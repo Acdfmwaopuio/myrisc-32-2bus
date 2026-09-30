@@ -20,7 +20,9 @@ module myrisc32_soc#
     output	usart1_tx, usart1_clkout,
     input	usart1_rx,
     input [4:0]	exti,
-    inout	gpio, //简单 GPIO: CPU 写 0xFFFF_F800（偏移 -0x800）的 bit0
+    inout [7:0]	gpio, //8 位准双向 GPIO（设备 7）：+0x00 ODR（写 0 强拉低 / 写 1 释放）
+                          //                    +0x04 IDR（引脚真实电平）
+                          //基址 0xFFFF_F800（偏移 -0x800），弱上拉在板级 .cst 里
     //调试链路（板载 USB-UART：pin 70 -> dbg_rx, pin 69 <- dbg_tx）。
     //不定义 DBG 时整块调试逻辑被裁掉，dbg_tx 恒为 1（串口空闲高）、dbg_rx 不用；
     //所以现有的 tb / pico_top 不改一行也不受影响。
@@ -394,18 +396,22 @@ module myrisc32_soc#
    assign usart1_clkout = 1'b0;
 `endif
 
-   // ---- 设备 7：简单 GPIO ----
-   // 单周期从机（ready/done 恒 1），写 odr 的 bit0。
-   gpio_reg gpio_dev(.clk(clk),
-		     .rst(rst),
-		     .req_valid(gpio_valid),
-		     .req_we(gpio_we),
-		     .req_wdata(gpio_wdata),
-		     .req_rdata(gpio_rdata),
-		     .req_ready(gpio_ready),
-		     .req_done(gpio_done),
-		     .gpio(gpio)
-		     );
+   // ---- 设备 7：8 位准双向 GPIO ----
+   // 单周期从机（ready 恒 1、done 与事务绑定）。
+   // 现在要按地址分寄存器了（+0x00 ODR / +0x04 IDR），所以 addr 必须接进来
+   // —— 原来只写 bit0，地址接不接都一样，现在是"不接就只认 ODR"。
+   gpio_reg #(.gpio_w(8))
+   gpio_dev(.clk(clk),
+	     .rst(rst),
+	     .req_valid(gpio_valid),
+	     .req_we(gpio_we),
+	     .req_addr(gpio_addr),
+	     .req_wdata(gpio_wdata),
+	     .req_rdata(gpio_rdata),
+	     .req_ready(gpio_ready),
+	     .req_done(gpio_done),
+	     .gpio(gpio)
+	     );
 
    // ---- 设备 9：总线控制寄存器（OWN / PERR）----
    // 它输出 own 给北桥，北桥回 perr_* 给它记录。

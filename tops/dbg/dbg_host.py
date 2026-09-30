@@ -85,6 +85,9 @@
     python3 tops/dbg/dbg_host.py --dark                # 追加全 0 判定测试
     python3 tops/dbg/dbg_host.py --restore             # 跑完把 gpio_blink 装回去
     python3 tops/dbg/dbg_host.py --no-download         # 只验链路与 RAM 自检
+
+    # 直接下载 C 程序（现场走 cproc -> qbe -> 汇编器，仍然不重新综合）
+    python3 tops/dbg/dbg_host.py --prog tops/dbg/prog/breath_dma.c --secs 20
 """
 
 import argparse
@@ -377,6 +380,60 @@ def assemble(as_src, out_hex):
     return out_hex
 
 
+def _toolchain(root):
+    """C 工具链的四个部件（cproc / qbe / crt0 / 汇编器）"""
+    cc = os.path.join(root, "tools/cproc-qbe-cc/cproc/cproc")
+    qbe = os.path.join(root, "tools/cproc-qbe-cc/qbe-1.2/qbe")
+    crt0 = os.path.join(root, "tools/cproc-qbe-cc/qbe-1.2/myrisc32/crt0.s")
+    asm = os.path.join(root, "tools/assembler/bin/myrisc32-none-abi-as")
+    for p in (cc, qbe, asm):
+        if not os.path.exists(p):
+            sys.exit("找不到 %s。\n先跑：make -C tools/cproc-qbe-cc/qbe-1.2 && make -C tools/assembler" % p)
+    return cc, qbe, crt0, asm
+
+
+def compile_c(c_src, out_hex):
+    """把 .c 现场编译成字节级 hex：cproc -> qbe -> 汇编器
+
+    与 test-instr/autotest/run_dma_c.sh、run_breath.sh 里那条链完全一样
+    （同一份 crt0、同一个汇编器），所以"仿真里验过的程序"和"下载到板上的
+    程序"是同一份源码、同一个产物格式。
+
+    ⚠ crt0 的栈顶是**内存图**的属性，靠 MYRISC32_CRT0 指的那个 .s 决定。
+      这里显式传，免得 qbe 退回到内置兜底值。
+    """
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    cc, qbe, crt0, asm = _toolchain(root)
+    ssa = out_hex + ".ssa"
+    as1 = out_hex + ".asm"
+    env = dict(os.environ, MYRISC32_CRT0=crt0)
+
+    for argv, what, e in (
+            ([cc, "-emit-qbe", c_src, "-o", ssa], "cproc", None),
+            ([qbe, "-o", as1, ssa], "qbe", env),
+            ([asm, "-i", as1, "-o", out_hex, "-f", "hex"], "汇编器", None)):
+        r = subprocess.run(argv, capture_output=True, text=True, env=e)
+        if r.returncode != 0:
+            sys.exit("%s 失败（%s）：\n%s%s" % (what, " ".join(argv), r.stdout, r.stderr))
+    print("    编译 %s -> %s（cproc -> qbe -> 汇编器）" % (c_src, out_hex))
+    return out_hex
+
+
+def build_program(src, out_hex):
+    """按扩展名挑编译方式：.s 汇编 / .c 走 C 工具链 / .hex 直接当镜像用
+
+    有 .c 这条路，才有"写一个 C 程序、下载、看现象"这种用法
+    （例如 tops/dbg/prog/breath_dma.c 的 DMA 呼吸灯）——
+    全程还是同一个比特流，没有重新综合。
+    """
+    ext = os.path.splitext(src)[1].lower()
+    if ext == ".c":
+        return compile_c(src, out_hex)
+    if ext in (".hex", ".mem"):
+        return src
+    return assemble(src, out_hex)
+
+
 # ---------------------------------------------------------------- 测试脚手架
 class T:
     def __init__(self):
@@ -412,7 +469,8 @@ def main():
     ap.add_argument("--port", default="/dev/ttyUSB1", help="默认 /dev/ttyUSB1")
     ap.add_argument("--baud", type=int, default=115200)
     ap.add_argument("--prog", action="append", default=None,
-                    help="要下载的 .s，可重复；默认 prog/blink_2x.s 和 prog/blink_half.s")
+                    help="要下载的程序，可重复。接受 .s（汇编）/ .c（走 C 工具链）"
+                         "/ .hex（现成镜像）；默认 prog/blink_2x.s 和 prog/blink_half.s")
     ap.add_argument("--secs", type=float, default=5.0, help="每支程序跑多久，默认 5 秒")
     ap.add_argument("--no-download", action="store_true", help="只验链路与 RAM，不下载程序")
     ap.add_argument("--dark", action="store_true",
@@ -534,7 +592,7 @@ def main():
                 t.fail("HALT 失败：%s" % st_name(st))
                 return 1
 
-            hex_path = assemble(src, "/tmp/dbg_host_%d.hex" % i)
+            hex_path = build_program(src, "/tmp/dbg_host_%d.hex" % i)
             mem = load_hex(hex_path)
             base, img = image_bytes(mem)
             print("    镜像 %d 字节，地址 0x%08x..0x%08x"

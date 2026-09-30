@@ -48,7 +48,7 @@ module dma_vs_cpu_tb;
    reg clk = 0, rst = 1;
    always #5 clk = ~clk;
 
-   wire gpio;
+   wire [7:0] gpio;   // 8 位准双向 GPIO
 
    myrisc32_soc soc (
       .clk(clk), .rst(rst),

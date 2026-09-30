@@ -346,7 +346,10 @@ synth_file ?= $(BUILD_DIR)/$(out_tag)_syn.json
 pnr_file   ?= $(BUILD_DIR)/$(out_tag)_pnr.json
 bit_file   ?= $(BUILD_DIR)/$(out_tag).fs
 
-board_srcs = $(rtl_srcs) $(board_extra_srcs) $(top_src)
+# sim_cells.v 是厂商原语（BUFG 等）的**仿真替身**，整个文件用 `__ICARUS__`
+# 包着：iverilog 预定义它 -> 替身生效；yosys 不定义 -> 对综合完全透明（展开为
+# 空），不会和 Gowin 原语库里的真原语撞成重复定义。所以它两边都能进这个清单。
+board_srcs = $(rtl_srcs) $(board_extra_srcs) $(top_src) $(RTL_DIR)/sim_cells.v
 
 # ---- 规则 ----
 all: $(bit_file)

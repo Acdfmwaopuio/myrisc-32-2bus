@@ -61,7 +61,17 @@ module dbg_tb;
    reg  rst     = 1;
    reg  host_tx = 1;                 // 主机 -> DUT.dbg_rx
    wire dut_tx;                      // DUT.dbg_tx -> 主机
-   wire gpio;
+   wire [7:0] gpio;   // 8 位准双向 GPIO
+
+   // 8 位准双向 GPIO 的**弱上拉模型**：板上它来自 .cst 的 PULL_MODE=UP，
+   // 而 .cst 对 iverilog 完全不可见 —— 不在这里 pullup，写 1（输出级释放）
+   // 的位会读到 z，和板上读到的 1 不一致，就会去追一个不存在的 bug。
+   genvar gpu;
+   generate
+      for (gpu = 0; gpu < 8; gpu = gpu + 1) begin : g_pullup
+         pullup pu (gpio[gpu]);
+      end
+   endgenerate
 
    myrisc32_soc #(.dbg_reload(RELOAD)) soc
      (

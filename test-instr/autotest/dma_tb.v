@@ -125,7 +125,10 @@ module dma_tb;
    //========================================================================
    // tb 侧的小译码器：把 DMA 的主机口接到两个从机
    //   RAM  : 0x0000-0x0FFF  -> wide_ram + ram_win_adapter（窗口语义，和 soc 里一样）
-   //   GPIO : 0x1000-0x1FFF  -> gpio_reg（真设备，只有 bit0）
+   //   GPIO : 0x1000-0x1FFF  -> gpio_reg（真设备，8 位准双向）
+   //          ⚠ 它是**准双向口**：写 1 = 输出级释放，靠弱上拉给高。tb 里没有
+   //            上拉（.cst 对 iverilog 不可见），所以必须显式加 pullup，
+   //            否则写 1 的位读到 z —— 那是 tb 缺模型，不是 RTL 的错。
    //========================================================================
    wire mem_sel  = (m_addr[31:16] == 16'h0) && (m_addr[15:12] == 4'h0);
    wire gpio_sel = (m_addr[31:16] == 16'h0) && (m_addr[15:12] != 4'h0);
@@ -142,14 +145,23 @@ module dma_tb;
    // ---- 虚拟 GPIO：真设备 + tb 侧 32 位记录器 ----
    wire        gpio_ready, gpio_done;
    wire [31:0] gpio_rdata;
-   wire        gpio_pin;
+   wire [7:0]  gpio_pin;
 
-   gpio_reg vgpio (
+   gpio_reg #(.gpio_w(8)) vgpio (
       .clk(clk), .rst(rst),
-      .req_valid(m_valid && gpio_sel), .req_we(m_we), .req_wdata(m_wdata),
+      .req_valid(m_valid && gpio_sel), .req_we(m_we),
+      .req_addr(m_addr), .req_wdata(m_wdata),
       .req_rdata(gpio_rdata), .req_ready(gpio_ready), .req_done(gpio_done),
       .gpio(gpio_pin)
    );
+
+   // 弱上拉的仿真模型（板上是 .cst 的 PULL_MODE=UP）
+   genvar gpu;
+   generate
+      for (gpu = 0; gpu < 8; gpu = gpu + 1) begin : g_pullup
+         pullup pu (gpio_pin[gpu]);
+      end
+   endgenerate
 
    assign m_ready = mem_sel ? mem_ready : gpio_ready;
    assign m_done  = mem_sel ? mem_done  : gpio_done;
@@ -179,7 +191,7 @@ module dma_tb;
    integer    gn = 0;             // 笔数
    integer    mtot = 0;           // 主机口完成的事务总数
    integer    bcyc = 0;           // busy 期间经过的拍数（量吞吐用）
-   reg [31:0] vgpio32 = 32'h0;    // 32 位虚拟引脚（gpio_reg 只看 bit0）
+   reg [31:0] vgpio32 = 32'h0;    // 最近一次写到 GPIO 的原始 32 位数据（观察用）
 
    always @(posedge clk) begin
       if (dma_busy) bcyc = bcyc + 1;
@@ -354,7 +366,9 @@ module dma_tb;
       chk("one.cnt",   gn == 1,            "GPIO 恰好被写 1 次");
       chk("one.val",   gn == 1 && glog[0] === 32'hDEAD_BEEF, "写出去的就是内存里的字");
       chk("one.txn",   mtot == 2,          "共 2 笔事务（1 读 + 1 写）");
-      chk("one.pin",   gpio_pin === 1'b1,  "真 gpio_reg 的引脚 = 样本 bit0");
+      // 样本 0xDEADBEEF 的低 8 位 = 0xEF：ODR 的 bit0=1 -> 释放，靠上拉读到 1；
+      // 其余位里写 1 的也都被上拉到 1，写 0 的位被强驱动到 0
+      chk("one.pin",   gpio_pin === 8'hEF, "真 gpio_reg 的引脚 = 样本低 8 位（写 1 的位靠上拉）");
 
       //=====================================================================
       // TC5 【主场景】114 个 4 字节样本 → 虚拟 GPIO，src 自增 / dst 固定
@@ -372,9 +386,11 @@ module dma_tb;
         if (glog[i] !== (32'hA000_0000 + i)) bad = bad + 1;
       chk("wave.seq",  bad == 0, "114 个样本逐笔与内存一致（这就是波形）");
       chk("wave.last", vgpio32 === (32'hA000_0000 + 113), "虚拟引脚停在最后一个样本");
-      // 最后一个样本 0xA000_0071 是奇数 -> bit0 = 1
-      chk("wave.pin",  gpio_pin === ((32'hA000_0000 + 113) & 32'h1),
-                       "真引脚 = 最后一个样本的 bit0");
+      // 最后一个样本 0xA000_0071：低 8 位 = 0x71。
+      // 准双向口下"写 1 的位"是释放 -> 靠 tb 的 pullup 读到 1，"写 0 的位"强低，
+      // 所以 8 位真引脚应该**等于样本低 8 位**（不是只等于 bit0）。
+      chk("wave.pin",  gpio_pin === ((32'hA000_0000 + 113) & 8'hFF),
+                       "真引脚 8 位 = 最后一个样本的低 8 位");
       $display("  NOTE  wave: 114 次传输用了 %0d 拍（%.2f 拍/次）", bcyc, bcyc / 114.0);
 
       //=====================================================================

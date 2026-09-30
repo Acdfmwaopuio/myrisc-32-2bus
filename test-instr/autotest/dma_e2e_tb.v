@@ -26,7 +26,7 @@ module dma_e2e_tb;
    reg rst = 1'b1;
    always #5 clk = ~clk;
 
-   wire gpio;
+   wire [7:0] gpio;   // 8 位准双向 GPIO
 
    myrisc32_soc soc(.clk(clk), .rst(rst),
                     .usart1_tx(), .usart1_clkout(),

@@ -10,12 +10,16 @@
 //   rst     = pin 88   KEY，板上有下拉，按下为高
 //   dbg_rx  = pin 70   调试器 -> FPGA（已由 tops/uart-mem 实测连通）
 //   dbg_tx  = pin 69   FPGA -> 调试器（同上）
-//   gpio    = pin 15   板载 LED0，CPU 用 sw 写 0xFFFF_F800 的 bit0 驱动
+//   gpio[7:0]= 8 位准双向口（引脚见 dbg.cst）。CPU 写 0xFFFF_F800 的 ODR、
+//             读 0xFFFF_F804 的 IDR：写 0 = 强拉低，写 1 = 释放 + 弱上拉
+//             （板载 LED 是低电平点亮，但本板卡的 gpio 已经全部改到排针上）
 //   mclk    = pin 16   送给 CPU 的时钟测试点
 //
-// 时钟：默认把输入时钟二分频（13.5 MHz）后送给 CPU。nextpnr 报告本设计
-//   fmax ≈ 26.5MHz，若输入就是 27MHz 则直连属于临界；要直连就加
-//   `make user_flags="-D CLK_27M"`（dbg_reload 会自动跟着换）。
+// 时钟：默认把输入时钟二分频（13.5 MHz）后送给 CPU，**分频结果过 BUFG**
+//   （原因见下面 `else` 分支里的注释：不过全局缓冲会产生 ~0.85ns 的跨列偏斜，
+//   造成 hold 违例）。nextpnr 报告本设计 fmax ≈ 26.5MHz，若输入就是 27MHz 则
+//   直连属于临界；要直连就加 `make user_flags="-D CLK_27M"`（dbg_reload 会自动
+//   跟着换）。直连那条路直接从时钟脚进来，本来就落在全局时钟网上，不需要 BUFG。
 //
 // 上板怎么用（DM 在 soc_v2 里由 `ifdef DBG` 打开，本板卡的 Makefile 固定开）：
 //   1. 主机发 HALT  -> CPU 时钟被钳住，状态保留
@@ -33,7 +37,7 @@ module pico_dbg_top
    input  rst,
    input  dbg_rx,
    output dbg_tx,
-   output gpio,
+   inout  [7:0] gpio,
    output mclk
    );
 
@@ -41,8 +45,23 @@ module pico_dbg_top
    wire cpu_clk = clk;              // 直连（fmax 临界）
    localparam [15:0] DBG_RELOAD = 16'd233;   // 27MHz  -> 115200
 `else
-   reg  clk_div = 1'b0;
-   always@(posedge clk) clk_div <= ~clk_div;
+   // 二分频 -> 13.5MHz。⚠ 分频出来的时钟**必须走全局时钟网**。
+   //
+   // 直接拿 fabric 里一个触发器的输出当全芯片时钟（`clk_div <= ~clk_div`
+   // 然后 `wire cpu_clk = clk_div`），布线器会把它当**普通信号**布，跨列偏斜
+   // 实测可达 0.85ns。这个偏斜打穿了 rst_cnt 这种相邻位计数器的 hold 检查：
+   // 那次 PnR 报了 2 个 hold 违例，`clk-skew -0.85ns`，而数据通路本身有
+   // +0.77ns 正裕量 —— 即**逻辑完全够用，坏的是时钟**。
+   //
+   // BUFG 把 clk_div 放到全局时钟脊上，偏斜降到 ~0.1ns 量级。
+   // 注意 hold 违例与频率无关（是竞争条件），所以**不能靠降频绕过**，只能修时钟。
+   //
+   // 综合时 BUFG 由 yosys 的 Gowin 原语库提供；iverilog 没有那个库，
+   // 仿真替身在 rtl-design/sim_cells.v（用 `__ICARUS__` 包着，对综合透明）。
+   reg  clk_div_i = 1'b0;
+   always@(posedge clk) clk_div_i <= ~clk_div_i;
+   wire clk_div;
+   BUFG bufg_clkdiv (.I(clk_div_i), .O(clk_div));
    wire cpu_clk = clk_div;          // 二分频 -> 13.5MHz
    localparam [15:0] DBG_RELOAD = 16'd116;   // 13.5MHz -> 115200（+0.16%）
 `endif
