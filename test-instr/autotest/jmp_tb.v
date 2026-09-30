@@ -94,7 +94,8 @@ module jmp_tb;
       if (!$value$plusargs("hex=%s", hexpath))
         hexpath = "jmp.hex";
       #1;
-      for (k = 0; k < 16384; k = k + 1)
+      // block0 只有 16K = 4096 字（doc/dma-design.md §3）
+      for (k = 0; k < 4096; k = k + 1)
         soc.mem.ram.mem[k] = 32'h0;
       $readmemh(hexpath, soc.mem.ram.mem);
       #100;

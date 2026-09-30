@@ -38,8 +38,16 @@ module myrisc32_soc#
    wire [31:0] s_addr, s_wdata;
    wire [3:0]  s_byte_en;
    wire        s_we;
-   wire        mem_valid,  mem_ready,  mem_done;
-   wire [31:0] mem_rdata;
+   wire        b0_valid,  b0_ready,  b0_done;
+   wire [31:0] b0_rdata;
+   wire        d1_valid,  d1_ready,  d1_done;
+   wire [31:0] d1_rdata;
+   wire        d2_valid,  d2_ready,  d2_done;
+   wire [31:0] d2_rdata;
+   wire        d3_valid,  d3_ready,  d3_done;
+   wire [31:0] d3_rdata;
+   wire        d4_valid,  d4_ready,  d4_done;
+   wire [31:0] d4_rdata;
    wire        ic_valid,   ic_ready,   ic_done;
    wire [31:0] ic_rdata;
    wire        uc1_valid,  uc1_ready,  uc1_done;
@@ -132,8 +140,20 @@ module myrisc32_soc#
 		   .s_addr(s_addr), .s_wdata(s_wdata),
 		   .s_byte_en(s_byte_en), .s_we(s_we),
 
-		   .mem_valid(mem_valid), .mem_ready(mem_ready), 
-		   .mem_done(mem_done), .mem_rdata(mem_rdata),
+		   .b0_valid(b0_valid), .b0_ready(b0_ready),
+		   .b0_done(b0_done),   .b0_rdata(b0_rdata),
+
+		   .d1_valid(d1_valid), .d1_ready(d1_ready),
+		   .d1_done(d1_done),   .d1_rdata(d1_rdata),
+
+		   .d2_valid(d2_valid), .d2_ready(d2_ready),
+		   .d2_done(d2_done),   .d2_rdata(d2_rdata),
+
+		   .d3_valid(d3_valid), .d3_ready(d3_ready),
+		   .d3_done(d3_done),   .d3_rdata(d3_rdata),
+
+		   .d4_valid(d4_valid), .d4_ready(d4_ready),
+		   .d4_done(d4_done),   .d4_rdata(d4_rdata),
 
 		   .ic_valid(ic_valid), .ic_ready(ic_ready),   
 		   .ic_done(ic_done),   .ic_rdata(ic_rdata),
@@ -145,22 +165,82 @@ module myrisc32_soc#
 		   .gpio_done(gpio_done), .gpio_rdata(gpio_rdata)
 		   );
 
-   // ---- 从机 0：内存（实例名保持 mem，tb 的 soc.mem.* 引用不变）----
+   // ---- 从机 0-4：内存，分 5 块独立 RAM（新内存图，见 north_bridge_v2.v 头部）----
    //   宽 RAM + 窗口适配器（原 hsb_ram 字节串行实现已移入 legacy/）。
-   //   AW=14 -> 16384 字 = 64KB，与原来同容量，所以 BSRAM 占用不变
-   //   （32 块 18Kb），只是每次访问从 ~7 拍降到 2 拍。
-   //   改 AW=11 即 8KB，BSRAM 从 32 块降到 4 块。
-   //   tb 分层访问 RAM 内容的新路径：soc.mem.ram.mem[字地址]
-   ram_win_adapter #(.AW(14)) mem(.clk(clk),
+   //
+   //   为什么必须是 5 块**真** RAM 而不是一块 64K 切 5 个地址段：
+   //   只有物理分开，CPU 在 block0 里取指/跑栈 与 DMA 在 data1-4 里搬数据
+   //   才可能真并行（doc/dma-design.md §2.2/§2.3）。一块 RAM 逻辑分块的话，
+   //   两边仍然争同一个 BSRAM 口，必须再加一个 RAM 口仲裁器。
+   //
+   //   地址怎么对上：适配器不接基址，直接吃 s_addr，自己按 AW 取低位。
+   //   因为每块都比自身大小对齐，s_addr[AW+1:2] 正好是块内字偏移：
+   //     block0 @0x0000  AW=12 -> addr[13:2]   data1 @0x4000 AW=10 -> addr[11:2]
+   //   所以桥那边把地址原样广播就行，不需要减基址。
+   //
+   //   BSRAM：block0 16K = 8 块，data1-4 各 4K = 2 块，合计 16 块（原 64K 用 32 块）。
+   //
+   //   实例名刻意保持 `mem` 指 block0：tb 里那些 soc.mem.ram.mem[字地址] 对
+   //   0x0000-0x3FFF 仍然有效。⚠ 但 block0 现在只有 4096 字，访问 0x4000 以上
+   //   必须按块分派（见各 tb 的 memw()），清零循环也要从 16384 改成 4096。
+   ram_win_adapter #(.AW(12), .INIT(1)) mem(.clk(clk),
 		.rst(rst),
 		.req_wdata(s_wdata),
 		.req_addr(s_addr),
-		.req_valid(mem_valid),
+		.req_valid(b0_valid),
 		.req_byte_en(s_byte_en),
 		.req_we(s_we),
-		.req_rdata(mem_rdata),
-		.req_done(mem_done),
-		.req_ready(mem_ready)
+		.req_rdata(b0_rdata),
+		.req_done(b0_done),
+		.req_ready(b0_ready)
+		);
+
+   ram_win_adapter #(.AW(10)) d1(.clk(clk),
+		.rst(rst),
+		.req_wdata(s_wdata),
+		.req_addr(s_addr),
+		.req_valid(d1_valid),
+		.req_byte_en(s_byte_en),
+		.req_we(s_we),
+		.req_rdata(d1_rdata),
+		.req_done(d1_done),
+		.req_ready(d1_ready)
+		);
+
+   ram_win_adapter #(.AW(10)) d2(.clk(clk),
+		.rst(rst),
+		.req_wdata(s_wdata),
+		.req_addr(s_addr),
+		.req_valid(d2_valid),
+		.req_byte_en(s_byte_en),
+		.req_we(s_we),
+		.req_rdata(d2_rdata),
+		.req_done(d2_done),
+		.req_ready(d2_ready)
+		);
+
+   ram_win_adapter #(.AW(10)) d3(.clk(clk),
+		.rst(rst),
+		.req_wdata(s_wdata),
+		.req_addr(s_addr),
+		.req_valid(d3_valid),
+		.req_byte_en(s_byte_en),
+		.req_we(s_we),
+		.req_rdata(d3_rdata),
+		.req_done(d3_done),
+		.req_ready(d3_ready)
+		);
+
+   ram_win_adapter #(.AW(10)) d4(.clk(clk),
+		.rst(rst),
+		.req_wdata(s_wdata),
+		.req_addr(s_addr),
+		.req_valid(d4_valid),
+		.req_byte_en(s_byte_en),
+		.req_we(s_we),
+		.req_rdata(d4_rdata),
+		.req_done(d4_done),
+		.req_ready(d4_ready)
 		);
 
    // ---- 从机 1：中断控制器 ----

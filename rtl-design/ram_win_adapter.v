@@ -37,7 +37,8 @@
 //   * 主机必须：等 ready -> 抬 valid -> 等 done(此刻收 rdata) -> 撤 valid -> 等 ready
 //=============================================================================
 module ram_win_adapter #(
-   parameter AW = 11                       // 字地址位宽（默认 2048 字 = 8KB）
+   parameter AW = 11,                      // 字地址位宽（默认 2048 字 = 8KB）
+   parameter INIT = 0                      // 透传给 wide_ram：1 = 载入程序镜像
 )(
    input               clk,
    input               rst,
@@ -93,7 +94,7 @@ module ram_win_adapter #(
    wire [31:0]   ram_wdata = acc_second ? wdata_B : wdata_A;
    wire [31:0]   ram_rdata;
 
-   wide_ram #(.AW(AW)) ram (
+   wide_ram #(.AW(AW), .INIT(INIT)) ram (
       .clk   (clk),
       .rst   (rst),
       .en    (ram_en),

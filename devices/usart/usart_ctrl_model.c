@@ -12,4 +12,5 @@ typedef struct usart_ctrl
   }stat_cfg_reg;
 }uc_t;
 
-uc_t uc = *(uc_t*)(0x10000+0x400);
+// 新内存图：usart1 在 0xFFFF_F400（doc/dma-design.md §3），即从 r0 出发偏移 -0x0C00
+uc_t uc = *(uc_t*)(-0x0C00);

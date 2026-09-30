@@ -1,5 +1,6 @@
-#define usart1_data *(volatile char*)0x10400
-#define usart1_cfg  *(volatile char*)0x10401
+// 新内存图：usart1 在 0xFFFF_F400，从 r0 出发偏移 -0x0C00
+#define usart1_data *(volatile char*)(-0x0C00)
+#define usart1_cfg  *(volatile char*)(-0x0C00 + 1)
 #define uint32_t unsigned int
 
 uint32_t print(char* str)
@@ -30,7 +31,7 @@ uint32_t scan(char *buf)
 
 char* __itoa(unsigned int num)
 {     
-    char *buf = (char*)0xE000, *buf2 = (char*)0xE100,
+    char *buf = (char*)0x3000, *buf2 = (char*)0x3100,
 	 *p = buf, *p2 = buf2;
     
 	 do

@@ -56,21 +56,34 @@ static Opcode lookup_insn(const char *name) {
 static bool parse_imm(const char *str, int64_t *out) {
     char *endptr;
     int64_t val;
-    
-    if (strncmp(str, "0b", 2) == 0) {
-        val = strtoll(str + 2, &endptr, 2);
-    } else if (strncmp(str, "0x", 2) == 0) {
-        val = strtoll(str + 2, &endptr, 16);
-    } else if (strncmp(str, "0o", 2) == 0) {
-        val = strtoll(str + 2, &endptr, 8);
-    } else {
-        val = strtoll(str, &endptr, 10);
+    bool neg = false;
+    const char *p = str;
+
+    // 先剥符号再认进制前缀。
+    // 原来直接在 str 上判 "0x"/"0b"/"0o"，于是带负号的十六进制（"-0x800"）
+    // 走到十进制分支、在 'x' 处停下判为非法 —— 也就是说**负十六进制字面量
+    // 一直是坏的**（"-1"、"-2048" 这类十进制负数是好的，所以一直没被发现）。
+    // 新内存图大量依赖 "-0x800" 这种负偏移写法，必须在这里修掉。
+    if (*p == '-' || *p == '+') {
+        neg = (*p == '-');
+        p++;
     }
-    
-    if (endptr == str || *endptr != '\0') {
+
+    if (strncmp(p, "0b", 2) == 0) {
+        val = strtoll(p + 2, &endptr, 2);
+    } else if (strncmp(p, "0x", 2) == 0) {
+        val = strtoll(p + 2, &endptr, 16);
+    } else if (strncmp(p, "0o", 2) == 0) {
+        val = strtoll(p + 2, &endptr, 8);
+    } else {
+        val = strtoll(p, &endptr, 10);
+    }
+
+    // 十六/二/八进制分支是从 p+2 起扫的，endptr 也要相应地跟 p 比
+    if (endptr == p || *endptr != '\0') {
         return false;
     }
-    *out = val;
+    *out = neg ? -val : val;
     return true;
 }
 

@@ -21,9 +21,16 @@
 //   所以 Makefile 先用 tools/hex2words.py 把汇编器输出的字节级 hex 转一遍。
 //   不定义 RAM_INIT（或综合时）就不读文件；清不清零由 -D sim 决定：
 //   仿真构建要带 -D sim，否则没写过的字读到 x。
+//
+// INIT 参数（内存分块之后必需）
+// ----------------------------
+//   新内存图有 5 块 RAM 同时被综合。程序镜像**只能进 block0**，data1-4 必须保持空。
+//   所以载入与否不能再由 RAM_INIT 一个宏决定，要按实例区分：INIT=1 才 $readmemh。
+//   仿真清零（-D sim）对所有块都要做，与 INIT 无关。
 //=============================================================================
 module wide_ram #(
-   parameter AW = 11                       // 字地址位宽：2^11 = 2048 字 = 8KB
+   parameter AW = 11,                      // 字地址位宽：2^11 = 2048 字 = 8KB
+   parameter INIT = 0                      // 1 = 上电从 /tmp/main_words.hex 载入程序
 )(
    input             clk,
    input             rst,
@@ -50,7 +57,7 @@ module wide_ram #(
         mem[i] = 32'h0000_0000;
 `endif
 `ifdef RAM_INIT
-      $readmemh("/tmp/main_words.hex", mem);
+      if (INIT) $readmemh("/tmp/main_words.hex", mem);
 `endif
    end
 

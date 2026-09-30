@@ -34,7 +34,7 @@ module dma_vs_cpu_tb;
    // ---- 与 dma_vs_cpu.asm 里的 `li r7, 100` 必须一致 ----
    localparam integer NCPY = 100;
    localparam [31:0]  SRC_BASE = 32'h0000_1000;
-   localparam [31:0]  GPIO_ADDR = 32'h0001_0800;
+   localparam [31:0]  GPIO_ADDR = 32'hFFFF_F800;   // 新内存图：MMIO 顶端，偏移 -0x800
 
    // ---- 性能护栏（拍/样本）----
    //   仿真基线 54.00。区间给得比较宽：这是"防止通路变慢"的护栏，不是精确断言。
@@ -104,8 +104,8 @@ module dma_vs_cpu_tb;
    initial begin
       if (!$value$plusargs("hex=%s", hexpath)) hexpath = "dma_vs_cpu.hex";
 
-      // 清零整块 RAM，再装程序
-      for (k = 0; k < 16384; k = k + 1) soc.mem.ram.mem[k] = 32'h0;
+      // 清零 block0（16K = 4096 字），再装程序
+      for (k = 0; k < 4096; k = k + 1) soc.mem.ram.mem[k] = 32'h0;
       $readmemh(hexpath, soc.mem.ram.mem);
 
       // 源数据：NCPY 个可区分的字（0xC0DE_0000 + i）

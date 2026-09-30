@@ -23,6 +23,15 @@ BUILD="$DIR/build"
 mkdir -p "$BUILD"
 
 AS="$ROOT/tools/assembler/bin/myrisc32-none-abi-as"
+
+# 汇编器的 bin/ 不进版本库，而且源码改动会改变它接受的语言：lexer.c 修好之后
+# "-0x800" 这种负十六进制字面量才可用，而新内存图（doc/dma-design.md §3）的
+# 程序全靠这种写法。这里无条件 make 一次 —— 已是最新时几乎零开销，改了源码
+# 就自动重编。不这么做就会出现"改了 lexer.c 却拿旧二进制去汇编"，
+# 失败信息完全指不到真正的原因。
+make -s -C "$ROOT/tools/assembler" >/dev/null || {
+  echo "!! 汇编器构建失败，先跑 make -C tools/assembler 看错误" >&2; exit 1; }
+
 RTL_DIR="$ROOT/rtl-design"
 
 # 与根 Makefile 的 rtl_srcs 保持一致（不含板级顶层/测试台）

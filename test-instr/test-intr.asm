@@ -1,8 +1,8 @@
 // 【手动轨迹】配合 tbs/cputb-exti.v（`make test_intr`）手动看逐拍轨迹用，不是自动回归。
 .org 0x00
 main:
-	// 构造基址指针 64K
-	lui s0, 0x10
+	// intr_ctrl 基址 0xFFFF_F000（新内存图：MMIO 在顶端 32K，偏移 -0x1000）
+	li  s0, -0x1000
 
 	// 配置 exti[0] 的 ISR 地址：0x1918
 	li  t0, 0x1918

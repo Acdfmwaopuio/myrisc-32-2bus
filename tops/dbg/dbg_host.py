@@ -106,8 +106,8 @@ ST_NAME = {ST_OK: "OK", ST_SUM_ERR: "SUM_ERR", ST_BAD_OP: "BAD_OP",
 
 PING_MAGIC = 0x00114514
 
-# dbg.v 里 RAM_LIMIT 默认 0x0001_0000：只有低 64KB 是内存窗口
-RAM_LIMIT = 0x00010000
+# dbg.v 里 RAM_LIMIT 默认 0x0000_8000：新内存图下只有低 32KB 是内存窗口
+RAM_LIMIT = 0x00008000
 
 # 必须 > dbg.v 的 TMO_BURST（1600 个位周期 ≈ 14ms @13.5MHz/115200）。
 # 流式块失败后要等 DM 自己超时退出 P_RXL，再重发整条。

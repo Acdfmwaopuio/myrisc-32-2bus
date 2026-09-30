@@ -53,6 +53,27 @@ srcs = $(rtl_srcs) $(sim_dev_srcs)
 # iverilog 不按「包含文件所在目录」查找，必须显式给 -I
 rtl_inc = -I $(RTL_DIR)
 
+# ---- 汇编器 ----
+# bin/ 不进版本库（tools/assembler/.gitignore 里忽略），而且**汇编器源码的改动
+# 会改变它接受的语言**：lexer.c 修过之后 "-0x800" 这种负十六进制字面量才可用，
+# 而新内存图（doc/dma-design.md §3）的程序全靠这种写法。所以这里做两件事：
+#
+#   1. 在**所有规则之前**定义 assembler。make 的依赖列表是解析时就展开的，
+#      定义写在规则后面的话，前面那些 `$(assembler)` 会展开成空串，
+#      依赖静默丢失 —— 正是"改了 lexer.c 却仍用旧二进制"的根源。
+#   2. 给出「源码 → 二进制」的规则，凡是用汇编器的目标都依赖它。
+#
+# 效果：`make dbg-sim` / 板级构建 / 各 autotest 脚本都会在需要时自动重编，
+# 拿不到旧二进制，也就不可能拿到假失败。
+assembler ?= $(ROOT)/tools/assembler/bin/myrisc32-none-abi-as
+
+ASM_DIR  := $(ROOT)/tools/assembler
+ASM_SRCS := $(wildcard $(ASM_DIR)/src/*.c) $(wildcard $(ASM_DIR)/src/*.h) \
+            $(ASM_DIR)/Makefile
+
+$(assembler): $(ASM_SRCS)
+	$(MAKE) -C $(ASM_DIR)
+
 # ---- 临时产物目录 ----
 # 仿真产物（.vvp / .vcd）一律写这里：/tmp 是 tmpfs 内存盘，不落盘、不磨损
 # SSD。这些文件没有留存价值，堆在仓库里只会白白增加写入量。
@@ -130,10 +151,10 @@ build_asm:
 
 main_src ?= /tmp/main.c
 
-test_c_language:
+test_c_language: $(assembler)
 	./tools/tcc-src/myrisc32-none-abi-tcc -S $(main_src) \
 	-I ./tools/tcc-src/include/ -o /tmp/main.asm
-	./tools/assembler/bin/myrisc32-none-abi-as -i /tmp/main.asm \
+	$(assembler) -i /tmp/main.asm \
 	 -o /tmp/main.hex -f hex 
 	cp /tmp/main.hex ./data/ram_init.hex
 	python3 ./tools/hex2words.py /tmp/main.hex /tmp/main_words.hex
@@ -152,7 +173,7 @@ asm="/tmp/main.asm"
 dias="/tmp/main.dias.asm"
 hex="/tmp/main.hex"
 
-full_c_compile:
+full_c_compile: $(assembler)
 	@echo "=== 1/4 cproc : $(main_src) → $(ssa) ==="
 	$(CPROC) -emit-qbe $(main_src) -o $(ssa)
 	@echo ""
@@ -160,12 +181,12 @@ full_c_compile:
 	$(QBE) -o $(asm) $(ssa)
 	@echo ""
 	@echo "=== 3/4 as : $(asm) → $(hex) ==="
-	./tools/assembler/bin/myrisc32-none-abi-as \
+	$(assembler) \
 		-i $(asm) \
 		-o $(hex) -f hex
 	@echo ""
 	@echo "=== 4/4 disasm : $(hex) → $(dias) ==="
-	./tools/assembler/bin/myrisc32-none-abi-as -d $(hex) \
+	$(assembler) -d $(hex) \
 		-o $(dias)
 	@echo ""
 	@echo " 完成：$(main_src) → $(hex)"
@@ -178,7 +199,7 @@ full_c_compile:
 # （沿用旧 virt_sram 硬编码 /tmp/main.hex 的那套约定），所以这里不跟 $(SIM_DIR) 走。
 dbg_hex ?= /tmp/dbg_program.hex
 
-$(dbg_hex): $(ROOT)/tops/blinky/gpio_blink.s
+$(dbg_hex): $(ROOT)/tops/blinky/gpio_blink.s $(assembler)
 	$(assembler) -i $(ROOT)/tops/blinky/gpio_blink.s -o $(dbg_hex) -f hex
 
 # 路径全部用 $(ROOT)/... 拼：这样从仓库根和从 tops/dbg/ 里 make 都能跑。
@@ -195,7 +216,7 @@ dbg-sim: $(dbg_hex)
 # （它是 tmpfs 里的中间产物，综合规则每次都会重新 cp 过去）。
 # RAM_INIT 让 wide_ram 从 /tmp/main_words.hex（hex2words.py 转出来的字级 hex）
 # 载入程序；-D sim 让它顺手把 RAM 清零，这样程序没写过的字不再是 x。
-jal-tb:
+jal-tb: $(assembler)
 	$(assembler) -i $(ROOT)/tops/dbg/prog/jal_call.s -o /tmp/main.hex -f hex
 	python3 $(ROOT)/tools/hex2words.py /tmp/main.hex /tmp/main_words.hex
 	iverilog -D test -D sim -D RAM_INIT $(rtl_inc) -s jal_tb \
@@ -269,7 +290,7 @@ synthesizer ?= yosys
 pnr_tool    ?= nextpnr-himbaechel
 packer      ?= gowin_pack
 burner      ?= openFPGALoader
-assembler   ?= $(ROOT)/tools/assembler/bin/myrisc32-none-abi-as
+# assembler 定义在文件上方（必须在规则之前，见那里的说明）
 
 # ---- 器件 / 板卡 ----
 DEVICE   ?= GW2AR-LV18QN88C8/I7
@@ -316,7 +337,7 @@ board_srcs = $(rtl_srcs) $(board_extra_srcs) $(top_src)
 all: $(bit_file)
 bit: $(bit_file)
 
-$(board_hex): $(board_asm)
+$(board_hex): $(board_asm) $(assembler)
 	@mkdir -p $(BUILD_DIR)
 	$(assembler) -i $(board_asm) -o $(board_hex) -f hex
 

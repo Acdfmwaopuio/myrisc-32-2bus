@@ -1,7 +1,8 @@
 #include <stdarg.h>
 
-#define usart1_data *(char*)0x10400
-#define usart1_cfg  *(char*)0x10401
+// 新内存图：usart1 在 0xFFFF_F400，从 r0 出发偏移 -0x0C00
+#define usart1_data *(char*)(-0x0C00)
+#define usart1_cfg  *(char*)(-0x0C00 + 1)
 
 void print(char* str)
 {
