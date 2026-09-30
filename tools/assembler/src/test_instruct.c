@@ -8,20 +8,32 @@
 
 static int tests_run = 0;
 static int tests_passed = 0;
+static int tests_failed = 0;
+
+// 当前用例是否已经失败。ASSERT 失败时置位并 return 出该用例，
+// RUN_TEST 据此决定计入“通过”还是“失败”——否则断言失败会被静默算成通过。
+static bool current_failed = false;
 
 #define TEST(name) static void name(void)
 #define RUN_TEST(name) do { \
     tests_run++; \
+    current_failed = false; \
     printf("  Running %s... ", #name); \
     name(); \
-    tests_passed++; \
-    printf("✓\n"); \
+    if (current_failed) { \
+        tests_failed++; \
+        printf("✗\n"); \
+    } else { \
+        tests_passed++; \
+        printf("✓\n"); \
+    } \
 } while(0)
 
 #define ASSERT(cond, msg) do { \
     if (!(cond)) { \
         printf("✗ FAILED: %s\n", msg); \
         printf("    at %s:%d\n", __FILE__, __LINE__); \
+        current_failed = true; \
         return; \
     } \
 } while(0)
@@ -204,6 +216,7 @@ int main(void) {
     
     printf("\n=== 测试结果 ===\n");
     printf("通过：%d / %d\n", tests_passed, tests_run);
+    if (tests_failed) printf("失败：%d\n", tests_failed);
     
-    return (tests_passed == tests_run) ? 0 : 1;
+    return (tests_failed == 0) ? 0 : 1;
 }
