@@ -1,4 +1,7 @@
 `timescale 1ns/1ps   
+// 【手动轨迹】不是自动回归：exti 硬接常高、只打逐拍 PC/指令，无断言。
+//   程序用 test-instr/test-intr.asm（汇编到 /tmp/main.hex），`make test_intr` 编译。
+//   自动回归的中断测试：组件 `make intr_ctrl_tb` / CPU 级 `run_intr_cpu.sh`。
 module cputb_exti;
    reg clk = 0, rst = 0;
    reg [31:0] count = 0;

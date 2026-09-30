@@ -13,7 +13,7 @@ bash test-instr/autotest/run_muldiv.sh   # 6 条乘除，单独跑
 bash test-instr/autotest/run_mem.sh      # lui / lw / lb / sw / sb，单独跑
 bash test-instr/autotest/run_jmp.sh      # jal / jalr，单独跑
 bash test-instr/autotest/run_br.sh       # 6 条条件分支 × 2 方向，单独跑
-bash test-instr/autotest/run_intr.sh     # 中断进入 + iret 返回，单独跑
+bash test-instr/autotest/run_intr_cpu.sh # 中断（CPU 级：iret 返回地址等），单独跑
 ```
 
 退出码：`0` = 全过；`1` = 有失败 / 超时 / 汇编编译错误。
@@ -40,7 +40,20 @@ AUTOTEST RESULT: PASS          # 或 FAIL (...)
 | `run_mem.sh` | `MEM RESULT: PASS` | `build/mem.log` | `build/mem.vcd` |
 | `run_jmp.sh` | `JMP RESULT: PASS` | `build/jmp.log` | `build/jmp.vcd` |
 | `run_br.sh` | `BR RESULT: PASS` | `build/br.log` | `build/br.vcd` |
-| `run_intr.sh` | `INTR RESULT: PASS` | `build/intr.log` | `build/intr.vcd` |
+| `run_intr_cpu.sh` | `INTR_CPU RESULT: PASS` | `build/intr_cpu.log` | `build/intr_cpu.vcd` |
+
+### 中断相关的测试分三类，别混
+
+| 类别 | 文件 | 跑什么 | 结论行 |
+|------|------|--------|--------|
+| **组件测试** | `intr_ctrl_tb.v`（`make intr_ctrl_tb`） | 只例化 `intr_ctrl`，直接打 `req_*` 握手口；不碰 CPU / 微码 / 汇编 | `INTRCTRL RESULT` |
+| **CPU 级测试** | `intr_cpu.asm` + `intr_cpu_tb.v` + `run_intr_cpu.sh` | 整个 SoC + 微码；tb 驱动 `exti`，验中断入口 / `iret_addr` 返回地址 / `isr_running` | `INTR_CPU RESULT` |
+| 手动轨迹 | `tbs/cputb-exti.v` + `test-instr/test-intr.asm`（`make test_intr`） | 整个 SoC，`exti` 常高，只打逐拍 PC / 指令，无断言 | 无 |
+
+分界很清楚：**组件测试里根本没有 CPU** —— `iret` 返回地址、中断入口那句硬布线
+（`mcode_ctrl_v2.v` 的 `32'h00002003`）、`isr_running` 清零都在 CPU 侧，它一条都覆盖不到；
+反过来 **CPU 级测试看不到控制器细节** —— 优先级编码、向量表对齐、
+软件触发/清除的按位语义，都在组件测试里。
 
 ## 测试内容（19 条 I/R）
 
@@ -192,9 +205,9 @@ bash test-instr/autotest/run_br.sh
 （额外导出了 `pc_branch_en` / `pc_branch_type` / `pc_branch` /
 `branch_happen` / `dtmp0`，调分支时最有用）。
 
-## 中断进入 / 中断返回单独测试（`run_intr.sh`）
+## 中断（CPU 级）单独测试（`run_intr_cpu.sh`）
 
-`intr.asm` + `intr_tb.v`。被测的是这条链路：
+`intr_cpu.asm` + `intr_cpu_tb.v`。被测的是 **CPU 侧**这条链路：
 
 * **进入**：`mcode_ctrl_v2.v` 里那句硬布线的 `interrupt_pending -> ctrl_signal = 32'h00002003`
   （写微码源 `00-0-interrupted-ifetch` 是同一件事，但它被 `mcode_packer.py` 的
@@ -249,9 +262,9 @@ flag1 + ISR1 证据字。它是唯一能抓住"重跑 `sw`"的判据。
 | `intr2-taken` | `mem[0x3F8] == 0xBB`（`iret` 之后还能再次进入中断 → `isr_running` 清零了） |
 
 > `ret-seqn` / `ret-once` / `ret-wr-cnt` 在**中断根本没进去**时会"空过"
-> （日志本来就完整）。所以 `intr-taken` 是它们的前提；套件结论看 `INTR RESULT` 那一行。
+> （日志本来就完整）。所以 `intr-taken` 是它们的前提；套件结论看 `INTR_CPU RESULT` 那一行。
 
-判据：`grep '^INTR RESULT: PASS' build/intr.log`；波形 `build/intr.vcd`
+判据：`grep '^INTR_CPU RESULT: PASS' build/intr_cpu.log`；波形 `build/intr_cpu.vcd`
 （额外导出了 `intr` / `isr_entry` / `interrupt_pending` / `isr_running` /
 `iret_addr` / `nb_irq_lines` / `ic.irqs` / `ic.isr_en` / `ic.isr_global_en`，
 以及程序里的 `exti`）。
@@ -261,19 +274,19 @@ flag1 + ISR1 证据字。它是唯一能抓住"重跑 `sw`"的判据。
 > （程序要先汇编到 `/tmp/main.hex`，`-D test` 下 `virt_sram` 从那里 `$readmemh`）。
 > 它把 `exti` 硬接成常高、只打每拍的 `pc_pointing` / `instr`，没有断言和退出码，
 > 适合盯波形；好处是 ISR 向量放在 **0x1918** 的远地址，正好压一下向量表的远址路径。
-> 要自动判据就用上面的 `run_intr.sh`。
+> 要自动判据就用上面的 `run_intr_cpu.sh`。
 
 > 中断控制器**本身**（不经过 CPU）另有一套单元测试：
-> `make intr_ctrl_tb`（`tbs/intr-ctrl-tb.v`，只编译 `rtl-design/intr_ctrl.v`，
+> `make intr_ctrl_tb`（`test-instr/autotest/intr_ctrl_tb.v`，只编译 `rtl-design/intr_ctrl.v`，
 > 结论行 `INTRCTRL RESULT: PASS/FAIL`，退出码 0/1）。
 > 它直接驱动 `intr_ctrl` 的 `req_*` 握手口，覆盖寄存器回环、使能门控、
 > 优先级编码、向量表对齐、电平触发、上跳沿触发、软件触发(0x10) 与清除(0x0c)，
 > 共 17 项。当前结果：**14/17**，`edge-latch` / `swtrig-latch` / `swtrig-clear` 三项失败
-> （详见 `tbs/intr-ctrl-tb.v` 顶部说明）。
+> （详见 `intr_ctrl_tb.v` 顶部说明）。
 
 ### 用变更测试验证过这套判据
 
-改 RTL 里一行再跑 `intr_tb`，确认判据真的抓得住（不是空过）：
+改 RTL 里一行再跑 `intr_cpu_tb`，确认判据真的抓得住（不是空过）：
 
 | 注入的故障 | 结果 |
 |------------|------|
@@ -291,7 +304,7 @@ flag1 + ISR1 证据字。它是唯一能抓住"重跑 `sw`"的判据。
 | `run_mem.sh`（lui/lw/lb/sw/sb） | **5/5 PASS** |
 | `run_jmp.sh`（jal/jalr） | **9/9 PASS** |
 | `run_br.sh`（6 条条件分支 × 2 方向） | **12/12 PASS** |
-| `run_intr.sh`（中断进入 + iret 返回） | **7/7 PASS** |
+| `run_intr_cpu.sh`（中断进入 + iret 返回） | **7/7 PASS** |
 
 ### 修过的问题：多拍指令必须「等待字 + 占位字」
 

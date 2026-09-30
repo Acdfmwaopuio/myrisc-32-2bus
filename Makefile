@@ -81,6 +81,8 @@ cputb-remote:
 	@echo "编译成功：$(SIM_DIR)/a_remote.vvp"
 	@echo "运行：vvp $(SIM_DIR)/a_remote.vvp"
 
+# 手动轨迹平台（不是自动回归）：exti 常高、只打逐拍 PC/指令，无断言。
+# 自动回归用 `make intr_ctrl_tb`（组件）和 test-instr/autotest/run_intr_cpu.sh（CPU 级）。
 test_intr:
 	iverilog $(rtl_inc) $(srcs) tbs/cputb-exti.v \
 	-s cputb_exti -D test -D usart1_tty_rx -o "$(SIM_DIR)/a.out"
@@ -91,7 +93,7 @@ test_intr:
 intr_ctrl_tb:
 	iverilog $(rtl_inc) -g 2012 -s intr_ctrl_tb \
 	    -o "$(SIM_DIR)/intr_ctrl_tb.vvp" \
-	    "$(RTL_DIR)/intr_ctrl.v" "$(ROOT)/test-instr/autotest/intr-ctrl-tb.v"
+	    "$(RTL_DIR)/intr_ctrl.v" "$(ROOT)/test-instr/autotest/intr_ctrl_tb.v"
 	vvp "$(SIM_DIR)/intr_ctrl_tb.vvp" "+vcd=$(SIM_DIR)/intr_ctrl.vcd" 2>&1 \
 	    | tee "$(SIM_DIR)/intr_ctrl.log"
 	@grep -q "^INTRCTRL RESULT: PASS" "$(SIM_DIR)/intr_ctrl.log" \

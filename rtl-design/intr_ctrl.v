@@ -89,48 +89,51 @@ else `assign_irqid(7);
 	   isr_global_en <= 0;
 	   past_irq_line_stat <= 0;
 	end // if (rst)
-	irqs <= irqs | irq_trig; //采集触发脉冲
-	// 检测中断发生，变成触发脉冲
-	for(k = 0; k < N_IRQ; k = k + 1)begin
-	   irq_trig[k] <= 0; //默认非触发状态
-	   if(isr_global_en && isr_en[k] && irq_lines[k])
-	     if(~isr_trig_type[k])irq_trig[k] <= 1;//电平触发
-	     else if(~past_irq_line_stat[k])irq_trig[k] <= 1;//上升沿触发
-	end
-		
-	case(status)
-	  st_ready:begin
-	     if(req_valid)begin
-		if(req_write) //写入逻辑
-		  case(req_addr)
-		    8'h00: isr_global_en <= req_wdata == 1; //全局中断使能		  
-		    8'h04: isr_en <= req_wdata[N_IRQ-1:0]; //具体中断使能
-		    8'h08: isr_trig_type <= req_wdata[N_IRQ-1:0]; //中断触发方式
-		    8'h0c:  //软件手动清除中断标志位
-		      irqs <= ~req_wdata & irqs; //写入 1 清除对应位
-		    8'h10: //软件手动触发中断，复用中断号寄存器的地址		
-		      irqs <= req_wdata | irqs; //写入 1 触发对应位
-		    default: //ISR 入口配置
-		      if(is_access_isr_vec_table) 
-			isr_addr[isr_index] <= req_wdata;
-		  endcase
-		else //读取逻辑
-		  case(req_addr)
-		    8'h00: req_rdata <= `ZEXT(isr_global_en);
-		    8'h04: req_rdata <= `ZEXT(isr_en);
-		    8'h08: req_rdata <= `ZEXT(isr_trig_type);
-		    8'h0c: req_rdata <= `ZEXT(irqs);
-		    8'h10: req_rdata <= {{(32-3){1'b0}}, (intr_id)}; //当前中断号，只读
-		    8'h14: req_rdata <= isr_entry; //当前中断入口，只读
-		    // 避免在ISR中花费时间通过中断号查找
-		    
-		    default:
-		      if(is_access_isr_vec_table)
-			req_rdata <= isr_addr[isr_index];
-		      else req_rdata <= 0;
-		  endcase // case (req_addr)
-	     end // if (req_valid)
-	  end // case: st_ready
-	endcase // case (status)
+	else begin
+	   irqs <= irqs | irq_trig; //采集触发脉冲（复位拍不能走这句）
+	   // 检测中断发生，变成触发脉冲
+	   for(k = 0; k < N_IRQ; k = k + 1)begin
+	      irq_trig[k] <= 0; //默认非触发状态
+	      if(isr_global_en && isr_en[k] && irq_lines[k])
+		if(~isr_trig_type[k])irq_trig[k] <= 1;//电平触发
+		else if(~past_irq_line_stat[k])irq_trig[k] <= 1;//上升沿触发
+	   end
+	   
+	   case(status)
+	     st_ready:begin
+		if(req_valid)begin
+		   if(req_write) //写入逻辑
+		     case(req_addr)
+		       8'h00: isr_global_en <= req_wdata == 1; //全局中断使能		  
+		       8'h04: isr_en <= req_wdata[N_IRQ-1:0]; //具体中断使能
+		       8'h08: isr_trig_type <= req_wdata[N_IRQ-1:0]; //中断触发方式
+		       8'h0c:  //软件手动清除中断标志位
+			 irqs <= ~req_wdata & irqs; //写入 1 清除对应位
+		       8'h10: //软件手动触发中断，复用中断号寄存器的地址		
+			 irqs <= req_wdata | irqs; //写入 1 触发对应位
+		       default: //ISR 入口配置
+			 if(is_access_isr_vec_table) 
+			   isr_addr[isr_index] <= req_wdata;
+		     endcase
+		   else //读取逻辑
+		     case(req_addr)
+		       8'h00: req_rdata <= `ZEXT(isr_global_en);
+		       8'h04: req_rdata <= `ZEXT(isr_en);
+		       8'h08: req_rdata <= `ZEXT(isr_trig_type);
+		       8'h0c: req_rdata <= `ZEXT(irqs);
+		       8'h10: req_rdata <= {{(32-3){1'b0}}, (intr_id)}; //当前中断号，只读
+		       8'h14: req_rdata <= isr_entry; //当前中断入口，只读
+		       // 避免在ISR中花费时间通过中断号查找
+		       
+		       default:
+			 if(is_access_isr_vec_table)
+			   req_rdata <= isr_addr[isr_index];
+			 else req_rdata <= 0;
+		     endcase // case (req_addr)
+		end // if (req_valid)
+	     end // case: st_ready
+	   endcase // case (status)
+	end // else: !if(rst)
      end
+
 endmodule

@@ -1,14 +1,17 @@
 //=============================================================================
-// intr_tb.v -- 中断进入 + 中断返回(iret) 单独测试台（配合 intr.asm）
+// intr_cpu_tb.v -- 【CPU 带中断测试】中断进入 + 中断返回(iret)（配合 intr_cpu.asm）
+//                  跑整个 SoC + 微码，tb 主动驱动 exti 制造中断；
+//                  重点是 CPU 侧：中断入口、iret_addr 返回地址、isr_running。
+//                  （只测中断控制器本身的是另一套：intr_ctrl_tb.v + make intr_ctrl_tb）
 //
-// 用法：用同目录 run_intr.sh（汇编 + 编译 + 从仓库根运行），别单独跑 vvp。
+// 用法：用同目录 run_intr_cpu.sh（汇编 + 编译 + 从仓库根运行），别单独跑 vvp。
 //
 // 与其它 tb 最大的不同：这里 tb 要**主动制造中断**。
 //   intr_ctrl 的 irq_lines 低位就是 SoC 的 exti[4:0]，所以：
 //     * 见到 mem[0x3F0] == 1（主程序配好中断控制器、设好日志指针后写的握手字）
 //       -> 拉高 exti[0]，制造第一次中断（irq0 -> ISR0 @0x280）
 //     * 见到 mem[0x3F4] == 1（主程序跑完 9 组编号、写完日志结束符后写的）
-//       -> 拉高 exti[1]，制造第二次中断（irq1 -> ISR1 @0x2A0）
+//       -> 拉高 exti[1]，制造第二次中断（irq1 -> ISR1 @0x2B0）
 //   用内存握手字而不是"猜 PC 数值"，程序一改布局 tb 也不用跟着改。
 //
 // 判据（核心是 iret 返回地址对不对）：
@@ -29,20 +32,20 @@
 //
 // 输出：
 //   每条: "  PASS/FAIL  <name>  <说明>"
-//   汇总: "INTR SUMMARY: <pass>/7 PASS, <fail> FAIL"
-//   结论: "INTR RESULT: PASS" / "INTR RESULT: FAIL (...)"
-//   run_intr.sh 以退出码 0/1 反映结论。
+//   汇总: "INTR_CPU SUMMARY: <pass>/7 PASS, <fail> FAIL"
+//   结论: "INTR_CPU RESULT: PASS" / "INTR_CPU RESULT: FAIL (...)"
+//   run_intr_cpu.sh 以退出码 0/1 反映结论。
 //=============================================================================
 `timescale 1ns/1ps
 
-module intr_tb;
+module intr_cpu_tb;
 
    localparam integer N        = 7;
    localparam [31:0]  MARK     = 32'h000000AA;
    localparam integer MAXC     = 20000;
    localparam [15:0]  LOG_BASE = 16'h0300;
    localparam integer LOGMAX   = 64;
-   localparam [31:0]  LOG_END  = 32'h000007FF;   // intr.asm 写的日志结束符
+   localparam [31:0]  LOG_END  = 32'h000007FF;   // intr_cpu.asm 写的日志结束符
    localparam [31:0]  ISR0_PC  = 32'h00000280;   // 配置给 irq0 的入口
    localparam [31:0]  FLAG0    = 32'h000003F0;   // 握手字：请求第一次中断
    localparam [31:0]  FLAG1    = 32'h000003F4;   // 握手字：请求第二次中断
@@ -115,39 +118,39 @@ module intr_tb;
    // ---- 波形导出（只导关键信号；不含 64KB SRAM / 微码 BRAM）----
    initial begin
       if (!$value$plusargs("vcd=%s", vcdpath))
-        vcdpath = "intr.vcd";
+        vcdpath = "intr_cpu.vcd";
       $dumpfile(vcdpath);
       $dumpvars(0,
-         intr_tb.clk, intr_tb.rst, intr_tb.exti,
+         intr_cpu_tb.clk, intr_cpu_tb.rst, intr_cpu_tb.exti,
          // 取指 / 微码控制
-         intr_tb.soc.cu.pc_pointing,
-         intr_tb.soc.cu.past_pc,
-         intr_tb.soc.cu.mc_mpc,
-         intr_tb.soc.cu.mc_opcode,
-         intr_tb.soc.cu.mc_ctrl_signal,
-         intr_tb.soc.cu.ir_instruct_out,
-         intr_tb.soc.cu.id_opcode,
+         intr_cpu_tb.soc.cu.pc_pointing,
+         intr_cpu_tb.soc.cu.past_pc,
+         intr_cpu_tb.soc.cu.mc_mpc,
+         intr_cpu_tb.soc.cu.mc_opcode,
+         intr_cpu_tb.soc.cu.mc_ctrl_signal,
+         intr_cpu_tb.soc.cu.ir_instruct_out,
+         intr_cpu_tb.soc.cu.id_opcode,
          // 中断通路（出了问题主要看这几个）
-         intr_tb.soc.cu.intr,
-         intr_tb.soc.cu.isr_entry,
-         intr_tb.soc.cu.interrupt_pending,
-         intr_tb.soc.cu.isr_running,
-         intr_tb.soc.cu.iret_addr,
-         intr_tb.soc.nb_intr,
-         intr_tb.soc.nb_irq_lines,
-         intr_tb.soc.ic.irqs,
-         intr_tb.soc.ic.isr_en,
-         intr_tb.soc.ic.isr_global_en,
+         intr_cpu_tb.soc.cu.intr,
+         intr_cpu_tb.soc.cu.isr_entry,
+         intr_cpu_tb.soc.cu.interrupt_pending,
+         intr_cpu_tb.soc.cu.isr_running,
+         intr_cpu_tb.soc.cu.iret_addr,
+         intr_cpu_tb.soc.nb_intr,
+         intr_cpu_tb.soc.nb_irq_lines,
+         intr_cpu_tb.soc.ic.irqs,
+         intr_cpu_tb.soc.ic.isr_en,
+         intr_cpu_tb.soc.ic.isr_global_en,
          // 寄存器堆写口
-         intr_tb.soc.cu.rf.we,
-         intr_tb.soc.cu.rf.wa,
-         intr_tb.soc.cu.rf.wd);
+         intr_cpu_tb.soc.cu.rf.we,
+         intr_cpu_tb.soc.cu.rf.wa,
+         intr_cpu_tb.soc.cu.rf.wd);
    end
 
    // ---- 预装程序：清零整块 RAM，再读入 hex ----
    initial begin
       if (!$value$plusargs("hex=%s", hexpath))
-        hexpath = "intr.hex";
+        hexpath = "intr_cpu.hex";
       #1;
       for (k = 0; k < 65536; k = k + 1)
         soc.mem.sram.data[k] = 8'h00;
@@ -267,13 +270,13 @@ module intr_tb;
                soc.cu.rf.regs[9], soc.cu.rf.regs[10], soc.cu.rf.regs[14],
                soc.cu.rf.regs[15]);
 
-      $display("INTR SUMMARY: %0d/%0d PASS, %0d FAIL", npass, N, nfail);
+      $display("INTR_CPU SUMMARY: %0d/%0d PASS, %0d FAIL", npass, N, nfail);
       if (nfail == 0)
-        $display("INTR RESULT: PASS");
+        $display("INTR_CPU RESULT: PASS");
       else if (timed_out)
-        $display("INTR RESULT: FAIL (%0d/%0d 项不符, 且未跑到 marker)", nfail, N);
+        $display("INTR_CPU RESULT: FAIL (%0d/%0d 项不符, 且未跑到 marker)", nfail, N);
       else
-        $display("INTR RESULT: FAIL (%0d/%0d 项不符)", nfail, N);
+        $display("INTR_CPU RESULT: FAIL (%0d/%0d 项不符)", nfail, N);
       $finish;
    end
 

@@ -1,44 +1,55 @@
 //=============================================================================
-// intr-ctrl-tb.v -- 中断控制器 intr_ctrl 单元测试（不跑 CPU，直接打总线口）
+// intr_ctrl_tb.v -- 【组件测试】中断控制器 intr_ctrl 的单元测试
+//                    只例化 intr_ctrl，不跑 CPU / 微码 / 汇编；直接打它的 req_* 握手口
+//                    （CPU 带中断的测试是另一套：intr_cpu.asm + intr_cpu_tb.v + run_intr_cpu.sh）
 //
 // 为什么单独测：intr_ctrl 的职责是"把 irq_lines 变成 intr/intr_id/isr_entry"，
 //   和 CPU 微码那一堆东西无关。直接驱动它的 req_* 握手口，可以把
 //   「电平/边沿触发」「使能门控」「优先级编码」「向量表」「软件触发/清除」
 //   一条条钉死，不受取指时序干扰。
 //
-// 握手时序（从 intr_ctrl.v 读出来的，必须照它来）：
-//   * 数据更新逻辑 (:104) 是 `always@(posedge ~clk)` 且只在 `status==st_ready`
-//     那一档干活 —— 也就是 req_* 必须在 posedge clk 之后变化，等紧接的那个
-//     negedge 才被采样。
-//   * status (:95) 在 posedge clk 更新：st_ready→st_done 只要 req_valid。
-//   所以一次事务是 3 拍：posedge 拉 req_valid → negedge 数据落地
-//   → posedge 见 req_done 并撤 req_valid → posedge status 回 st_ready。
-//   下面的 bus_wr / bus_rd 就是这个节奏；如果直接按"组合握手"的直觉去驱动，
-//   数据逻辑会在 st_done 档空转，一个寄存器都写不进去。
+// ── 被测语义：两段式「触发脉冲 + 挂起标志」 ────────────────────────────────
+//   * irq_trig : 每拍算出的触发脉冲。
+//                电平源(trig=0)：线高 且 全局/单独使能 时，每拍为 1；
+//                上跳沿源(trig=1)：只在线上跳那一拍为 1。
+//   * irqs     : 挂起标志，`irqs <= irqs | irq_trig` 累积。
+//                只由 **软件写 0x0c**（写 1 清对应位）或复位清除。
+//   * intr = (irqs != 0)，intr_id 按 irqs 优先级编码。
 //
-// 判据里有两处是**按挂起标志(flag)语义**下的期望，不是按现状描述：
-//   * edge-latch  : 上跳沿触发的中断，应该在"被清除前"一直挂着；
-//                   否则线一保持在 1 就再没有上跳沿，中断整个丢掉。
-//   * swtrig-latch: 软件触发(写 0x10)应置起标志并保持到写 0x0c 清除；
-//                   这正是 0x0c「写 1 清除」和 0x0c「读回 irqs」存在的理由。
-//   这两项会直接把**实测脉冲拍数**打出来，方便判读是不是"一锤子买卖"。
+//   由这两段式直接推出三条时序规则，本 tb 的每个用例都按它写：
+//     1) 电平源一旦挂起，**撤线不会自动清**（这就是"挂起"的意义）；
+//     2) 关掉 isr_en / isr_global_en 只是不再产生新脉冲，
+//        **不会清掉已经挂起的位**（见 mask-keep）；
+//     3) 所以用例之间要显式清场，而且必须**先撤线/关使能再写 0x0c** ——
+//        线还拉着的时候清完，下一拍又会被 irq_trig 置起来。
+//   clr_irqs() 就是第 3 条（写 0x0c = 0xFF 全清），用例开头几乎都会调它。
 //
-// 用法（不依赖微码/汇编，任何目录都能跑）：
-//   iverilog -g2012 -s intr_ctrl_tb -o /tmp/intr_ctrl_tb.vvp \
-//            rtl-design/intr_ctrl.v tbs/intr-ctrl-tb.v
+// ── 握手时序（从 intr_ctrl.v 读出来的，必须照它来）─────────────────────────
+//   * 数据更新逻辑是 `always@(negedge clk)` 且只在 `status==st_ready` 时干活
+//     —— req_* 必须在 posedge clk 之后变化，等紧接的那个 negedge 才被采样。
+//   * status 在 posedge clk 更新：st_ready→st_done 只要 req_valid。
+//   一次事务 3 拍：posedge 拉 valid → negedge 数据落地 → posedge 见 req_done
+//   并撤 valid → posedge status 回 st_ready。bus_wr / bus_rd 就是这个节奏；
+//   按"组合握手"的直觉去驱动的话，数据逻辑会在 st_done 档空转，一个寄存器
+//   都写不进去。
+//
+// ── 用法 ──────────────────────────────────────────────────────────────────
+//   make intr_ctrl_tb        # 编译 + 跑 + 判 PASS/FAIL，退出码 0/1
+// 或手动（不依赖微码/汇编，任何目录都能跑）：
+//   iverilog -I rtl-design -g 2012 -s intr_ctrl_tb -o /tmp/intr_ctrl_tb.vvp \
+//            rtl-design/intr_ctrl.v test-instr/autotest/intr_ctrl_tb.v
 //   vvp /tmp/intr_ctrl_tb.vvp +vcd=/tmp/intr_ctrl.vcd
-// 或直接 `make intr_ctrl_tb`（退出码 0 = 全过）。
 //
 // 输出：
 //   每条: "  PASS/FAIL  <name>  <说明>"
-//   汇总: "INTRCTRL SUMMARY: <pass>/17 PASS, <fail> FAIL"
+//   汇总: "INTRCTRL SUMMARY: <pass>/20 PASS, <fail> FAIL"
 //   结论: "INTRCTRL RESULT: PASS" / "INTRCTRL RESULT: FAIL (...)"
 //=============================================================================
 `timescale 1ns/1ps
 
 module intr_ctrl_tb;
 
-   localparam integer NCHK = 17;
+   localparam integer NCHK = 20;
 
    reg clk = 0;
    reg rst = 1;
@@ -68,13 +79,10 @@ module intr_ctrl_tb;
    integer         npass = 0, nfail = 0;
    reg [31:0]      rd;
    integer         edge_ticks, sw_ticks;
-   reg [31:0]      sw_irqs;
-   reg             sw_irq_peak, edge_irq_peak;
 
-   // 监视：真正到达 DUT 的"写 0x10"事务条数（证明写没写进去，与 irqs 是否被
-   //   另一个 always 块压掉无关）
+   // 监视：真正到达 DUT 的"写 0x10"事务条数（证明写到了，与 irqs 结果无关）
    integer         mon_wr10 = 0;
-   always @(posedge ~clk)
+   always @(negedge clk)
      if ((rst === 1'b0) && (status === 2'd0) && (req_valid === 1'b1) &&
          (req_write === 1'b1) && (req_addr === 32'h10))
        mon_wr10 = mon_wr10 + 1;
@@ -108,6 +116,14 @@ module intr_ctrl_tb;
       end
    endtask
 
+   // ---- 清场：写 0x0c = 0xFF 把所有挂起位清掉 ----
+   // 前提：调用前线已经拉低 / 使能已经关掉，否则下一拍 irq_trig 又置回来。
+   task clr_irqs;
+      begin
+         bus_wr(32'h0c, 32'h000000FF);
+      end
+   endtask
+
    task chk;
       input string nm;
       input        ok;
@@ -115,10 +131,10 @@ module intr_ctrl_tb;
       begin
          if (ok) begin
             npass = npass + 1;
-            $display("  PASS  %-14s %0s", nm, note);
+            $display("  PASS  %-15s %0s", nm, note);
          end else begin
             nfail = nfail + 1;
-            $display("  FAIL  %-14s %0s", nm, note);
+            $display("  FAIL  %-15s %0s", nm, note);
          end
       end
    endtask
@@ -139,12 +155,12 @@ module intr_ctrl_tb;
    end
 
    initial begin : main
-      reg [31:0] r00, r04, r08, r20, r3c, r2c;
-      reg [31:0] ri, re, lvl_irqs;
-      reg        lvl_before;
+      reg [31:0] r00, r04, r08, r20, r2c, r3c;
+      reg [31:0] ri, re, v0c, rmv;
+      reg        lvl_before, hold_ok;
       integer    i;
 
-      $display("=== intr_ctrl: 中断控制器单元测试 ===");
+      $display("=== intr_ctrl: 中断控制器单元测试（触发脉冲 + 挂起标志）===");
 
       // ── 复位 ──
       rst = 1; irq_lines = 8'h00;
@@ -152,17 +168,17 @@ module intr_ctrl_tb;
       rst = 0;
       repeat (2) @(posedge clk);
 
-      // ── 1) 复位默认值 ──
+      // ── 1) 复位默认值（irqs 必须是 0，不是 x）──
       bus_rd(32'h00, r00);
       bus_rd(32'h04, r04);
       bus_rd(32'h08, r08);
-      bus_rd(32'h0c, rd);
+      bus_rd(32'h0c, v0c);
       chk("reset-defaults",
-          (r00 === 32'h0) && (r04 === 32'h0) && (r08 === 32'h0) && (rd === 32'h0) &&
+          (r00 === 32'h0) && (r04 === 32'h0) && (r08 === 32'h0) && (v0c === 32'h0) &&
           (intr === 1'b0) && (intr_id === 4'hF) && (isr_entry === 32'h0) &&
           (req_ready === 1'b1) && (req_done === 1'b0),
-          $sformatf("0x00=0x%08X 0x04=0x%08X 0x08=0x%08X 0x0c=0x%08X intr=%b id=0x%X entry=0x%08X ready=%b done=%b",
-                    r00, r04, r08, rd, intr, intr_id, isr_entry, req_ready, req_done));
+          $sformatf("0x00=0x%08X 0x04=0x%08X 0x08=0x%08X 0x0c=0x%08X intr=%b id=0x%X entry=0x%08X",
+                    r00, r04, r08, v0c, intr, intr_id, isr_entry));
 
       // ── 2) 寄存器回环（向量表 + isr_en + 触发类型）──
       bus_wr(32'h20, 32'h00000100);      // isr_addr[0]
@@ -175,7 +191,7 @@ module intr_ctrl_tb;
       bus_rd(32'h2c, rd); r2c = rd;
       chk("reg-rw",
           (r04 === 32'hA5) && (r08 === 32'h02) && (r20 === 32'h100) && (r2c === 32'h400),
-          $sformatf("0x04=0x%08X(期望A5) 0x08=0x%08X(期望2) 0x20=0x%08X(期望100) 0x2C=0x%08X(期望400)",
+          $sformatf("0x04=0x%08X(A5) 0x08=0x%08X(2) 0x20=0x%08X(100) 0x2C=0x%08X(400)",
                     r04, r08, r20, r2c));
 
       // ── 3) 向量表地址必须 4 字节对齐 ──
@@ -183,7 +199,7 @@ module intr_ctrl_tb;
       bus_rd(32'h20, rd); r20 = rd;
       chk("vec-align",
           (r20 === 32'h100),
-          $sformatf("写 0x22 后 isr_addr[0]=0x%08X（期望仍是 0x00000100 —— 0x22 未对齐应被忽略）", r20));
+          $sformatf("写 0x22 后 isr_addr[0]=0x%08X（期望仍 0x00000100 —— 0x22 未对齐应被忽略）", r20));
 
       // ── 4) 向量表最后一格 0x3C（index 7）应可写 ──
       bus_wr(32'h3c, 32'h00000077);
@@ -193,16 +209,22 @@ module intr_ctrl_tb;
           $sformatf("isr_addr[7](0x3C)=0x%08X（期望 0x00000077）", r3c));
 
       // ── 5) 全局使能门控：global=0，线高也不该有 intr ──
-      bus_wr(32'h00, 32'h0);
-      bus_wr(32'h04, 32'h01);
+      irq_lines = 8'h00;
+      clr_irqs;
+      bus_wr(32'h00, 32'h0);            // global off
+      bus_wr(32'h04, 32'h01);           // en[0]
       bus_wr(32'h08, 32'h0);            // 电平触发
       irq_lines = 8'h01;
       repeat (5) @(posedge clk);
       chk("gate-global",
           (intr === 1'b0),
-          $sformatf("isr_global_en=0 + irq_lines[0]=1 → intr=%b（期望 0）", intr));
+          $sformatf("isr_global_en=0 + irq_lines[0]=1 → intr=%b（期望 0：不产生触发脉冲）", intr));
 
       // ── 6) 单独使能掩码：global=1、isr_en=0，线高也不该有 intr ──
+      // 注意先撤线再动 global：写 0x00 的那几拍 en[0] 还是旧值 1，
+      // 线要还拉着就会先挂起一位，后面的掩码检查就被污染了。
+      irq_lines = 8'h00;
+      clr_irqs;
       bus_wr(32'h00, 32'h1);
       bus_wr(32'h04, 32'h0);
       irq_lines = 8'hFF;
@@ -211,7 +233,21 @@ module intr_ctrl_tb;
           (intr === 1'b0),
           $sformatf("isr_en=0 + irq_lines=FF → intr=%b（期望 0）", intr));
 
-      // ── 7) 电平触发：线高 → intr/intr_id/isr_entry 全对 ──
+      // ── 7) 关掉 isr_en 不会清掉已经挂起的位（挂起标志语义）──
+      irq_lines = 8'h00;
+      clr_irqs;
+      bus_wr(32'h04, 32'h01);
+      irq_lines = 8'h01;
+      repeat (5) @(posedge clk);        // 先让它挂起
+      bus_wr(32'h04, 32'h00);           // 再关掉 en[0]
+      repeat (5) @(posedge clk);
+      chk("mask-keep",
+          (intr === 1'b1),
+          $sformatf("挂起后关掉 isr_en[0] → intr=%b（期望 1：屏蔽只挡新脉冲，要 0x0c 才清）", intr));
+
+      // ── 8) 电平触发：线高 → intr/intr_id/isr_entry 全对 ──
+      irq_lines = 8'h00;
+      clr_irqs;
       bus_wr(32'h04, 32'h01);
       irq_lines = 8'h01;
       repeat (5) @(posedge clk);
@@ -220,35 +256,39 @@ module intr_ctrl_tb;
           $sformatf("irq_lines[0]=1 → intr=%b id=0x%X entry=0x%08X（期望 1 / 0x0 / 0x00000100）",
                     intr, intr_id, isr_entry));
 
-      // ── 8) 只读寄存器 0x10=中断号、0x14=中断入口 ──
+      // ── 9) 只读寄存器 0x10=中断号、0x14=中断入口 ──
       bus_rd(32'h10, rd); ri = rd;
       bus_rd(32'h14, rd); re = rd;
       chk("id-entry-read",
           (ri === 32'h0) && (re === 32'h100),
           $sformatf("读 0x10=0x%08X(期望0) 0x14=0x%08X(期望0x100)", ri, re));
 
-      // ── 9) 电平触发必须"可重复采样"：线保持高，intr 一直高 ──
+      // ── 10) 电平源：线保持高时挂着；**撤线也不清**（要 0x0c）──
       repeat (20) @(posedge clk);
-      chk("level-hold",
-          (intr === 1'b1),
-          $sformatf("线保持高 20 拍后 intr=%b（期望 1 —— 电平触发靠每拍重新置位保持）", intr));
-
-      // ── 10) 0x0c 读回 irqs（电平源应能读出来）──
-      bus_rd(32'h0c, rd); lvl_irqs = rd;
-      chk("irqs-read",
-          (lvl_irqs[0] === 1'b1),
-          $sformatf("电平触发中读 0x0c = 0x%08X（期望 bit0=1）", lvl_irqs));
-
-      // ── 11) 线拉低 → intr 落 ──
+      hold_ok = (intr === 1'b1);
       irq_lines = 8'h00;
       repeat (5) @(posedge clk);
-      chk("level-drop",
-          (intr === 1'b0),
-          $sformatf("irq_lines=0 → intr=%b（期望 0）", intr));
+      chk("level-hold-drop",
+          hold_ok && (intr === 1'b1),
+          $sformatf("线保持高 20 拍 intr=1？%b；撤线 5 拍后 intr=%b（期望都 1：撤线不清挂起位）",
+                    hold_ok, intr));
 
-      // ── 12/13/14) 优先级编码 ──
-      repeat (3) @(posedge clk);
+      // ── 11) 0x0c 读回挂起位 ──
+      bus_rd(32'h0c, rd); v0c = rd;
+      chk("irqs-read",
+          (v0c[0] === 1'b1),
+          $sformatf("挂起中读 0x0c = 0x%08X（期望 bit0=1）", v0c));
+
+      // ── 12) 写 0x0c = 0xFF 全清 ──
+      clr_irqs;
+      bus_rd(32'h0c, rd); v0c = rd;
+      chk("clr-all",
+          (intr === 1'b0) && (v0c === 32'h0),
+          $sformatf("0x0c=0xFF 后 intr=%b、读回=0x%08X（期望 0 / 0）", intr, v0c));
+
+      // ── 13/14/15) 优先级编码 ──
       bus_wr(32'h04, 32'h24);           // 使能 irq2 与 irq5
+      bus_wr(32'h08, 32'h00);           // 电平触发
       bus_wr(32'h28, 32'h00000C00);     // isr_addr[2] = 0xC00
       bus_wr(32'h34, 32'h00000F00);     // isr_addr[5] = 0xF00
       irq_lines = 8'h24;                // 2 和 5 同时来
@@ -258,6 +298,8 @@ module intr_ctrl_tb;
           $sformatf("irq2+irq5 同高 → id=0x%X entry=0x%08X（期望 0x2 / 0x00000C00，取小号）",
                     intr_id, isr_entry));
 
+      irq_lines = 8'h00;                // 先撤线，再清（否则清不掉）
+      clr_irqs;
       irq_lines = 8'h20;                // 只剩 5
       repeat (5) @(posedge clk);
       chk("prio-hi",
@@ -266,67 +308,79 @@ module intr_ctrl_tb;
                     intr_id, isr_entry));
 
       irq_lines = 8'h00;
-      repeat (5) @(posedge clk);
+      clr_irqs;
+      repeat (3) @(posedge clk);
       chk("prio-none",
           (intr === 1'b0) && (intr_id === 4'hF),
-          $sformatf("无线高 → intr=%b id=0x%X（期望 0 / 0xF）", intr, intr_id));
+          $sformatf("无线高且已清 → intr=%b id=0x%X（期望 0 / 0xF）", intr, intr_id));
 
-      // ── 15) 上跳沿触发：给一个上升沿后把线保持住，数 intr 高了几拍 ──
+      // ── 16/17) 软件 0x10 / 0x0c 必须是"按位读写改写" ──
+      bus_wr(32'h04, 32'h00);           // 全部关掉，避免电平源干扰
+      irq_lines = 8'h00;
+      clr_irqs;
+      bus_wr(32'h10, 32'h00000005);     // 只置 bit0 与 bit2
+      bus_rd(32'h0c, rd); rmv = rd;
+      chk("rmw-set",
+          (rmv === 32'h05),
+          $sformatf("0x10=0x05 后读 0x0c = 0x%08X（期望 0x05：只置写 1 的位，bit1 仍为 0）", rmv));
+
+      bus_wr(32'h0c, 32'h00000001);     // 只清 bit0
+      bus_rd(32'h0c, rd); rmv = rd;
+      chk("rmw-clear",
+          (rmv === 32'h04),
+          $sformatf("再写 0x0c=0x01 后读 0x0c = 0x%08X（期望 0x04：只清写 1 的位，bit2 保留）", rmv));
+
+      // ── 18) 上跳沿触发：一个上升沿后应一直挂着（线保持高也不再触发）──
       bus_wr(32'h04, 32'h02);           // 只使能 irq1
       bus_wr(32'h08, 32'h02);           // irq1 改成上跳沿
       irq_lines = 8'h00;
+      clr_irqs;
       repeat (3) @(posedge clk);
       edge_ticks = 0;
-      edge_irq_peak = 1'b0;
       irq_lines = 8'h02;                // ↑ 上升沿
       for (i = 0; i < 12; i = i + 1) begin
          @(posedge clk);
          if (intr === 1'b1) edge_ticks = edge_ticks + 1;
-         if (dut.irqs[1] === 1'b1) edge_irq_peak = 1'b1;
       end
+      repeat (20) @(posedge clk);       // 线一直保持高
       chk("edge-latch",
           (intr === 1'b1),
-          $sformatf("上升沿后 12 拍里 intr 高 %0d 拍、12 拍后 intr=%b（期望一直挂着直到清除：0x0c 或应答）",
+          $sformatf("上升沿后 12 拍里 intr 高 %0d 拍、再等 20 拍后 intr=%b（期望一直挂着，等 0x0c 清）",
                     edge_ticks, intr));
       irq_lines = 8'h00;
-      repeat (3) @(posedge clk);
-      // 挂起标志语义下，边沿请求必须由软件(或应答)清掉才不会污染后面的用例；
-      // 这一步本身就是"边沿标志需要清除"的必要动作，两种实现下都无害。
-      bus_wr(32'h0c, 32'h02);           // 清 irq1 的挂起位
-      repeat (3) @(posedge clk);
+      clr_irqs;
 
-      // ── 16) 软件触发（写 0x10）：应置起挂起标志并保持 ──
-      bus_wr(32'h08, 32'h00);           // 回到电平触发（软件触发本来与线无关）
+      // ── 19) 软件触发（写 0x10）：置起挂起位并保持 ──
+      bus_wr(32'h08, 32'h00);           // 回到电平触发；软件触发与线无关
       bus_wr(32'h04, 32'h01);           // 使能 irq0
       irq_lines = 8'h00;
+      clr_irqs;
       repeat (3) @(posedge clk);
       @(posedge clk);
       req_valid <= 1'b1; req_write <= 1'b1; req_addr <= 32'h10; req_wdata <= 32'h1;
       @(posedge clk);                   // 前一个 negedge 已置 irqs[0]
       req_valid <= 1'b0;
       sw_ticks = 0;
-      sw_irq_peak = 1'b0;
       for (i = 0; i < 12; i = i + 1) begin
          if (intr === 1'b1) sw_ticks = sw_ticks + 1;
-         if (dut.irqs[0] === 1'b1) sw_irq_peak = 1'b1;
          @(posedge clk);
       end
-      bus_rd(32'h0c, rd); sw_irqs = rd;
+      bus_rd(32'h0c, rd); v0c = rd;
       chk("swtrig-latch",
-          (sw_ticks >= 12) && (sw_irqs[0] === 1'b1),
-          $sformatf("写 0x10 触发后 12 拍里 intr 高 %0d 拍、irqs[0] 出现过高=%b、0x0c 读回 0x%08X（期望一直挂着、bit0=1）",
-                    sw_ticks, sw_irq_peak, sw_irqs));
+          (sw_ticks >= 12) && (v0c[0] === 1'b1),
+          $sformatf("写 0x10 后 12 拍里 intr 高 %0d 拍、0x0c 读回 0x%08X（期望一直挂着、bit0=1）",
+                    sw_ticks, v0c));
 
-      // ── 17) 软件清除（写 0x0c）：把挂起标志清掉 ──
+      // ── 20) 软件清除（写 0x0c）：把挂起位清掉 ──
       lvl_before = intr;
-      bus_wr(32'h0c, 32'h01);
+      bus_wr(32'h0c, 32'h00000001);
       repeat (3) @(posedge clk);
       chk("swtrig-clear",
           (lvl_before === 1'b1) && (intr === 1'b0),
-          $sformatf("写 0x0c 前 intr=%b、写后 intr=%b（期望 1 → 0）", lvl_before, intr));
+          $sformatf("写 0x0c=0x01 前 intr=%b、写后 intr=%b（期望 1 → 0）", lvl_before, intr));
 
-      $display("    (实测: 边沿触发 12 拍窗口内 intr 高 %0d 拍 (irqs[1] 出现过高=%b); 软件触发 intr 高 %0d 拍 (irqs[0] 出现过高=%b); 到达 DUT 的写 0x10 事务 %0d 条)",
-               edge_ticks, edge_irq_peak, sw_ticks, sw_irq_peak, mon_wr10);
+      $display("    (实测: 边沿触发 12 拍窗口内 intr 高 %0d 拍; 软件触发 %0d 拍; 到达 DUT 的写 0x10 事务 %0d 条)",
+               edge_ticks, sw_ticks, mon_wr10);
       $display("INTRCTRL SUMMARY: %0d/%0d PASS, %0d FAIL", npass, NCHK, nfail);
       if (nfail == 0)
         $display("INTRCTRL RESULT: PASS");

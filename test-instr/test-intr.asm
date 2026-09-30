@@ -1,3 +1,4 @@
+// 【手动轨迹】配合 tbs/cputb-exti.v（`make test_intr`）手动看逐拍轨迹用，不是自动回归。
 .org 0x00
 main:
 	// 构造基址指针 64K
