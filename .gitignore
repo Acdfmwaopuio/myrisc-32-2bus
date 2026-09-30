@@ -18,8 +18,22 @@ a.out
 __pycache__/
 *.pyc
 
-# 外部工具链：自带独立 .git 的第三方仓库(cproc / qbe / doc)，不入库
-tools/cproc-qbe-cc/
+# C 工具链（cproc 前端 + QBE 的 myrisc32 后端）：**已收进仓库**。
+#
+# 原来这里整块排除 tools/cproc-qbe-cc/，理由是"自带独立 .git 的第三方仓库"。
+# 但那样一来，myrisc32（**本项目自己写的目标后端**）的修改没有任何地方会记住 ——
+# 换台机器就没了。现在改为入库：
+#   * 只收**源码与测试金标准**（585 个文件 / 3.8MB）；
+#   * 编译产物由随源码一起入库的 qbe-1.2/.gitignore 与 cproc/.gitignore
+#     就地排除（*.o、qbe、cproc、config.h、minic、yacc…）；
+#   * 它自己的 14 个提交已用 subtree 式合并并入本仓库，历史可追溯。
+#
+# 用法与踩过的坑见 tools/cproc-qbe-cc/README-myrisc32.md。
+
+# C 工具链的编译产物（子目录 .gitignore 已覆盖大部分，这里兜底）
+tools/cproc-qbe-cc/qbe-1.2/qbe
+tools/cproc-qbe-cc/cproc/cproc
+tools/cproc-qbe-cc/cproc/cproc-qbe
 
 # tops/ 板级构建产物（综合/布局布线/比特流，很大）
 tops/*.json
