@@ -202,6 +202,22 @@ module north_bridge_v2 #
    //========================================================================
    // 设备号（只用于可读性；位号就是它）
    //========================================================================
+   // 设备端口个数。
+   // **只能是 localparam，不能是 parameter**：下面的端口列表（d0_* .. d9_*）
+   // 是逐个写死的，Verilog-2001 没有"数组端口"，所以个数是**结构性**的、
+   // 不可配置。做成 parameter 会给人"能改"的错觉 —— 改了以后循环会漏掉后面
+   // 的设备，属于最坏的那种假参数。
+   // 它的价值是：内部所有宽度与循环边界只有一个来源，不用满文件找那个 10。
+   //
+   // ⚠ 真要改这个数，必须同时改四处：端口列表、N_DEV、own_eff、两处拼接列表。
+   //    漏了会怎样（都实测过）：
+   //      * iverilog 报 "out of bounds array access dev_addr[9]" —— 10 套
+   //        autotest 和板级 `make check` 都会拦下来；
+   //      * yosys **不报**：宽度不匹配它静默截断、越界数组访问静默当 x
+   //        （`$error` 也不支持，做不了 elaboration 断言）。
+   //    所以改完 N_DEV 之后一定要跑一次测试或 `make check`，别直接 make bit。
+   localparam N_DEV = 10;
+
    localparam [3:0] D_BLOCK0 = 4'd0, D_DATA1 = 4'd1, D_DATA2 = 4'd2,
                     D_DATA3  = 4'd3, D_DATA4 = 4'd4, D_INTR  = 4'd5,
                     D_USART  = 4'd6, D_GPIO  = 4'd7, D_DMA   = 4'd8,
@@ -214,12 +230,12 @@ module north_bridge_v2 #
    // 比"一个函数调用两次"更贴近实际结构（两份地址、两份结果），也避免工具链
    // 对 function 的支持差异。
    //========================================================================
-   reg [9:0] h0_sel;
-   reg [9:0] h1_sel;
+   reg [N_DEV-1:0] h0_sel;
+   reg [N_DEV-1:0] h1_sel;
 
    // 主机口 0
    always @(*) begin
-      h0_sel = 10'h0;
+      h0_sel = {N_DEV{1'b0}};
       if (h0_req_addr[31:14] == 18'h0)
         h0_sel[0] = 1'b1;				// 0 block0  16K
       else if ((h0_req_addr[31:15] == 17'h0) && h0_req_addr[14])
@@ -235,14 +251,14 @@ module north_bridge_v2 #
           5'd29:   h0_sel[6] = 1'b1;			// 6 usart1     0xFFFF_F400
           5'd30:   h0_sel[7] = 1'b1;			// 7 gpio       0xFFFF_F800
           5'd31:   h0_sel[h0_req_addr[5] ? 9 : 8] = 1'b1; // 9 bus_ctrl / 8 dma_ctrl
-          default: h0_sel = 10'h0;
+          default: h0_sel = {N_DEV{1'b0}};
         endcase
       // 其余（含 0x0000_8000-0xFFFF_7FFF 空洞）不译码 → 走"错误事务"分支
    end
 
    // 主机口 1
    always @(*) begin
-      h1_sel = 10'h0;
+      h1_sel = {N_DEV{1'b0}};
       if (h1_req_addr[31:14] == 18'h0)
         h1_sel[0] = 1'b1;
       else if ((h1_req_addr[31:15] == 17'h0) && h1_req_addr[14])
@@ -258,7 +274,7 @@ module north_bridge_v2 #
           5'd29:   h1_sel[6] = 1'b1;
           5'd30:   h1_sel[7] = 1'b1;
           5'd31:   h1_sel[h1_req_addr[5] ? 9 : 8] = 1'b1;
-          default: h1_sel = 10'h0;
+          default: h1_sel = {N_DEV{1'b0}};
         endcase
    end
 
@@ -267,7 +283,7 @@ module north_bridge_v2 #
    //========================================================================
    //   位号：9 bus_ctrl / 8 dma_ctrl / 7 gpio / 6 usart1 / 5 intr_ctrl /
    //         4..1 data4..data1 / 0 block0
-   wire [9:0] own_eff = {1'b0, 1'b0, own[7], own[6], 1'b0,
+   wire [N_DEV-1:0] own_eff = {1'b0, 1'b0, own[7], own[6], 1'b0,
                          own[4], own[3], own[2], own[1], 1'b0};
 
    //------------------------------------------------------------------------
@@ -277,12 +293,12 @@ module north_bridge_v2 #
    // 代价每设备 1 个 FF，共 10 个 —— 比"写 OWN 时忙就丢弃"好，因为静默丢弃
    // 是最坏的行为。
    //------------------------------------------------------------------------
-   wire [9:0] dev_valid;
+   wire [N_DEV-1:0] dev_valid;
 
-   reg [9:0] own_lat;
+   reg [N_DEV-1:0] own_lat;
 
    always @(posedge clk) begin
-      if (rst) own_lat <= 10'h0;			// 复位 = 全归 CPU
+      if (rst) own_lat <= {N_DEV{1'b0}};	// 复位 = 全归 CPU
       else     own_lat <= dev_valid ? own_lat : own_eff;
    end
 
@@ -297,17 +313,17 @@ module north_bridge_v2 #
    // 声明成 [data_digits-1:0] 就自动跟着参数走。
    // （unpacked 数组是 Verilog-2001 标准，iverilog -g2012 与 yosys
    //   `read_verilog`（不带 -sv）+ synth_gowin 都实测通过。）
-   wire [data_digits - 1:0] dev_addr    [0:9];
-   wire [data_digits - 1:0] dev_wdata   [0:9];
-   wire [data_bytes - 1:0]  dev_byte_en [0:9];
-   wire [9:0]		    dev_we;
+   wire [data_digits - 1:0] dev_addr    [0:N_DEV-1];
+   wire [data_digits - 1:0] dev_wdata   [0:N_DEV-1];
+   wire [data_bytes - 1:0]  dev_byte_en [0:N_DEV-1];
+   wire [N_DEV-1:0]		    dev_we;
 
-   wire [9:0]		    viol_h0;		// h0 选中了归 DMA 的设备
-   wire [9:0]		    viol_h1;		// h1 选中了归 CPU 的设备
+   wire [N_DEV-1:0]		    viol_h0;		// h0 选中了归 DMA 的设备
+   wire [N_DEV-1:0]		    viol_h1;		// h1 选中了归 CPU 的设备
 
    genvar gi;
    generate
-      for (gi = 0; gi < 10; gi = gi + 1) begin : g_dev
+      for (gi = 0; gi < N_DEV; gi = gi + 1) begin : g_dev
          // 该设备归 DMA 吗？（恒 CPU 的设备在上面已被 own_eff 钉成 0）
          wire dev_h1 = own_lat[gi];
 
@@ -359,18 +375,18 @@ module north_bridge_v2 #
    // 回读侧：同一条拼接，顺序仍是 9→0（必须与端口声明一致）。
    // rdata 是唯一还要被回读循环按下标索引的，所以留扁平向量；
    // 宽度按参数算，不写死 320。
-   wire [10*data_digits-1:0] dev_rdata = {d9_rdata, d8_rdata, d7_rdata, d6_rdata, d5_rdata,
+   wire [N_DEV*data_digits-1:0] dev_rdata = {d9_rdata, d8_rdata, d7_rdata, d6_rdata, d5_rdata,
                              d4_rdata, d3_rdata, d2_rdata, d1_rdata, d0_rdata};
-   wire [9:0]	dev_ready = {d9_ready, d8_ready, d7_ready, d6_ready, d5_ready,
+   wire [N_DEV-1:0]	dev_ready = {d9_ready, d8_ready, d7_ready, d6_ready, d5_ready,
                             d4_ready, d3_ready, d2_ready, d1_ready, d0_ready};
-   wire [9:0]	dev_done  = {d9_done,  d8_done,  d7_done,  d6_done,  d5_done,
+   wire [N_DEV-1:0]	dev_done  = {d9_done,  d8_done,  d7_done,  d6_done,  d5_done,
                             d4_done,  d3_done,  d2_done,  d1_done,  d0_done};
 
    //========================================================================
    // 回读 / 应答：按各主机自己的选择 mux
    //========================================================================
-   wire h0_undec = (h0_sel == 10'h0);
-   wire h1_undec = (h1_sel == 10'h0);
+   wire h0_undec = ~|h0_sel;
+   wire h1_undec = ~|h1_sel;
    wire h0_viol  = |viol_h0;
    wire h1_viol  = |viol_h1;
 
@@ -389,7 +405,7 @@ module north_bridge_v2 #
          h0_req_ready = 1'b0;
          h0_req_done  = 1'b0;
          h0_req_rdata = 32'h0;
-         for (mi = 0; mi < 10; mi = mi + 1)
+         for (mi = 0; mi < N_DEV; mi = mi + 1)
            if (h0_sel[mi]) begin
               h0_req_ready = dev_ready[mi];
               h0_req_done  = dev_done[mi];
@@ -408,7 +424,7 @@ module north_bridge_v2 #
          h1_req_ready = 1'b0;
          h1_req_done  = 1'b0;
          h1_req_rdata = 32'h0;
-         for (mi = 0; mi < 10; mi = mi + 1)
+         for (mi = 0; mi < N_DEV; mi = mi + 1)
            if (h1_sel[mi]) begin
               h1_req_ready = dev_ready[mi];
               h1_req_done  = dev_done[mi];
@@ -431,14 +447,14 @@ module north_bridge_v2 #
       perr_is_dma = 1'b0;
       perr_is_cpu = 1'b0;
       // DMA 违规优先
-      for (si = 0; si < 10; si = si + 1)
+      for (si = 0; si < N_DEV; si = si + 1)
         if (viol_h1[si]) begin
            perr_set    = 1'b1;
            perr_is_dma = 1'b1;
            perr_dev    = si[3:0];
         end
       if (!perr_set)
-        for (si = 0; si < 10; si = si + 1)
+        for (si = 0; si < N_DEV; si = si + 1)
           if (viol_h0[si]) begin
              perr_set    = 1'b1;
              perr_is_cpu = 1'b1;
