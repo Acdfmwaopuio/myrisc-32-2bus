@@ -18,6 +18,7 @@ bash test-instr/autotest/run_ramwin.sh   # 宽 RAM + 窗口适配器对拍旧 hs
 bash test-instr/autotest/run_dma.sh      # DMA 控制器（组件级，自带内存+虚拟 GPIO）
 bash test-instr/autotest/run_dma_vs_cpu.sh # CPU 搬 RAM->GPIO 的拍数基线（DMA 对照组）
 bash test-instr/autotest/run_owner.sh    # 北桥所有权 mux + 违规通道（组件级，绕开 CPU）
+bash test-instr/autotest/run_dma_e2e.sh  # **整机级**：CPU 程序真的去使用 DMA
 ```
 
 退出码：`0` = 全过；`1` = 有失败 / 超时 / 汇编编译错误。
@@ -35,7 +36,7 @@ AUTOTEST RESULT: PASS          # 或 FAIL (...)
 
 判据就一行：`grep '^AUTOTEST RESULT: PASS' build/autotest.log`。
 
-十套测试的结论行互不重名，脚本各自 `grep` 自己那一行：
+十一套测试的结论行互不重名，脚本各自 `grep` 自己那一行：
 
 | 套件 | 结论行 | 日志 | 波形 |
 |------|--------|------|------|
@@ -49,21 +50,45 @@ AUTOTEST RESULT: PASS          # 或 FAIL (...)
 | `run_dma.sh` | `DMA RESULT: PASS` | `build/dma.log` | — |
 | `run_dma_vs_cpu.sh` | `DMA_VS_CPU RESULT: PASS` | `build/dma_vs_cpu.log` | — |
 | `run_owner.sh` | `OWNER RESULT: PASS` | `build/owner.log` | `build/owner.vcd`（`+vcd`）|
+| `run_dma_e2e.sh` | `DMA_E2E RESULT: PASS` | `build/dma_e2e.log` | — |
 
-### DMA 相关的测试分四类，别混
+### DMA 相关的测试分五类，别混
 
 | 类别 | 文件 | 跑什么 | 结论行 |
 |------|------|--------|--------|
 | **组件测试**（引擎本身） | `dma_tb.v` + `run_dma.sh` | 只例化 `dma_ctrl` + 一块真 `wide_ram`/`ram_win_adapter` + 虚拟 GPIO（真 `gpio_reg` + 32 位记录器），tb 自带小译码器当北桥。**不跑 CPU / 微码 / 汇编** —— 54 项，秒级 | `DMA RESULT` |
 | **性能对照**（CPU 侧基线） | `dma_vs_cpu.asm` + `dma_vs_cpu_tb.v` + `run_dma_vs_cpu.sh` | 整个 SoC + 微码；跑 5 条指令的 `RAM -> GPIO` 拷贝循环，量**拍/样本**并和 DMA 的 6.00 对比 | `DMA_VS_CPU RESULT` |
 | **所有权 / 违规** | `owner_tb.v` + `run_owner.sh` | 只例化 `north_bridge_v2` + `bus_ctrl_reg` + 两块真 RAM；tb **绕开 CPU**，直接以两个总线主机的身份驱动 h0/h1 —— 35 项 | `OWNER RESULT` |
+| **整机级**（程序真的用 DMA） | `dma_e2e.asm` + `dma_e2e_tb.v` + `run_dma_e2e.sh` | **整个 SoC + 微码 + 汇编**：CPU 程序自己填数据、故意违规、正常搬运、收回所有权、逐字比对 —— 20 项 | `DMA_E2E RESULT` |
 | 宽 RAM 对拍 | `ram_win_tb.v` + `run_ramwin.sh` | 新旧 RAM 实现打同一组总线激励、读回窗口逐位对拍 | `RAMWIN RESULT` |
 
-分界：**组件测试（`run_dma`）里没有总线、没有北桥、没有所有权** —— 它自带一个
-mini 译码器把内存和 GPIO 挂上去，测的是"引擎搬得对不对"；**所有权测试
-（`run_owner`）里没有 DMA 引擎** —— 它直接扮演两个主机，测的是"北桥让谁碰谁、
-撞车了怎么办"；**性能对照里没有 DMA 在搬**，它量的是 CPU 侧基线，DMA 侧引用的是
-`dma_tb` 实测的常数。
+四层分界很清楚：
+
+- **组件测试（`run_dma`）里没有总线、没有北桥、没有所有权** —— 它自带 mini 译码器
+  把内存和 GPIO 挂上去，测的是"引擎搬得对不对"；
+- **所有权测试（`run_owner`）里没有 DMA 引擎** —— 它直接扮演两个主机，测的是
+  "北桥让谁碰谁、撞车了怎么办"；
+- **整机级（`run_dma_e2e`）才是"程序能不能把 DMA 用起来"** —— 它同时经过 CPU、
+  微码、北桥、`bus_ctrl_reg`、`dma_ctrl` 和设备，是唯一能发现"寄存器地址写错、
+  所有权忘收回"这类**程序侧**错误的套件（这两种错在组件级测试里根本不可能出现，
+  因为它们都假设主机是 tb 扮演的、地址是 tb 直接驱动的）；
+- **性能对照里没有 DMA 在搬**，它量的是 CPU 侧基线。
+
+#### `run_dma_e2e` 为什么值得单独存在
+
+写它的时候一次就抓到两个只有整机级才会犯的错：
+
+| 症状 | 真因 |
+|---|---|
+| `PERR.dev = 0`（撞 block0），DMA 拿 `0x12` 当源地址 | 程序把 OWN 写在 `0x20(r9)`，而 `r9` **已经是** `bus_ctrl_reg` 的基址 → 算出来是 `0xFFFF_FC40`，`addr[5]=0` 让它落进 **`dma_ctrl`**，`addr[4:2]=0` 正好是 **SRC 寄存器** |
+| 64 个字全不匹配 | 搬完只收回了 data4 的所有权，而比对要**读 data1** → CPU 一读源就违规、拿回 0 |
+
+两者现象都像"桥坏了"，其实都是程序写错 —— 所以这条线必须有用例。
+
+> 它同时是**判据 B** 的现场证据：程序在等 DMA 的循环里数圈数（实测 10 圈），
+> 说明等待期间 CPU 确实在跑；而且它**独立于程序自报**，另外从 DMA 主机口
+> 数了一遍写事务（违规那一刻 0 笔、正常那次恰好 64 笔），并直接从 RAM 逐字
+> 比对了 data1 与 data4。
 
 `run_owner` 为什么必须绕开 CPU：所有权/违规的用例要精确指定"**同一拍**哪个主机
 访问哪个设备"，用 CPU 跑程序根本构造不出来。它覆盖 9 组用例：
@@ -354,6 +379,7 @@ flag1 + ISR1 证据字。它是唯一能抓住"重跑 `sw`"的判据。
 | `run_dma.sh`（DMA 控制器组件级） | **54/54 PASS** |
 | `run_dma_vs_cpu.sh`（CPU 搬 RAM->GPIO 拍数基线） | **4/4 PASS**（54.00 拍/样本，DMA 6.00 → **9.00x**） |
 | `run_owner.sh`（北桥所有权 + 违规通道） | **35/35 PASS** |
+| `run_dma_e2e.sh`（CPU 程序真的用 DMA，整机级） | **20/20 PASS** |
 
 ### 修过的问题：多拍指令必须「等待字 + 占位字」
 
