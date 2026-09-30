@@ -289,13 +289,21 @@ module north_bridge_v2 #
    //========================================================================
    // 每个设备端口：按所有者选主机 + 判定违规
    //========================================================================
-   wire [9:0]	    dev_we;
-   wire [39:0]	    dev_byte_en;	// 每设备 4 位
-   wire [319:0]	    dev_addr;		// 每设备 32 位
-   wire [319:0]	    dev_wdata;
+   // 每设备的通路按**设备号索引的数组**存，generate 循环里直接 dev_addr[gi]。
+   // 不用 `dev_addr[gi*32 +: 32]` 那种手工位切片，两个理由：
+   //   1. 位偏移要手算，10 行里错一行就是"某个设备的地址接错了"，而且报错
+   //      不会指向那一行；
+   //   2. 写死的 32 与 parameter data_digits 不一致 —— 改参数会静默错位。
+   // 声明成 [data_digits-1:0] 就自动跟着参数走。
+   // （unpacked 数组是 Verilog-2001 标准，iverilog -g2012 与 yosys
+   //   `read_verilog`（不带 -sv）+ synth_gowin 都实测通过。）
+   wire [data_digits - 1:0] dev_addr    [0:9];
+   wire [data_digits - 1:0] dev_wdata   [0:9];
+   wire [data_bytes - 1:0]  dev_byte_en [0:9];
+   wire [9:0]		    dev_we;
 
-   wire [9:0]	    viol_h0;		// h0 选中了归 DMA 的设备
-   wire [9:0]	    viol_h1;		// h1 选中了归 CPU 的设备
+   wire [9:0]		    viol_h0;		// h0 选中了归 DMA 的设备
+   wire [9:0]		    viol_h1;		// h1 选中了归 CPU 的设备
 
    genvar gi;
    generate
@@ -306,10 +314,10 @@ module north_bridge_v2 #
          // 端口接谁：谁拥有就接谁。被违规拒绝的主机**不发 valid**。
          assign dev_valid[gi] = dev_h1 ? (h1_req_valid && h1_sel[gi])
                                        : (h0_req_valid && h0_sel[gi]);
-         assign dev_we[gi] = dev_h1 ? h1_req_we : h0_req_we;
-         assign dev_byte_en[gi*4 +: 4]  = dev_h1 ? h1_req_byte_en : h0_req_byte_en;
-         assign dev_addr[gi*32 +: 32]   = dev_h1 ? h1_req_addr    : h0_req_addr;
-         assign dev_wdata[gi*32 +: 32]  = dev_h1 ? h1_req_wdata   : h0_req_wdata;
+         assign dev_we[gi]      = dev_h1 ? h1_req_we      : h0_req_we;
+         assign dev_byte_en[gi] = dev_h1 ? h1_req_byte_en : h0_req_byte_en;
+         assign dev_addr[gi]    = dev_h1 ? h1_req_addr    : h0_req_addr;
+         assign dev_wdata[gi]   = dev_h1 ? h1_req_wdata   : h0_req_wdata;
 
          // 违规判据：设备归 DMA（dev_h1=1）却被 h0 选中 → CPU 违规；
          //           设备归 CPU（dev_h1=0）却被 h1 选中 → DMA 违规。
@@ -319,41 +327,39 @@ module north_bridge_v2 #
    endgenerate
 
    //========================================================================
-   // 端口 <-> 内部扁平向量（端口是散的，逻辑用向量跑 generate）
+   // 端口 <-> 内部数组
+   //
+   // 每个方向**一条拼接赋值**，代替原来 10 条逐设备赋值：顺序在一行里一眼
+   // 看得全，也不再有手工位偏移（`dev_addr[63:32]` 这类）。两侧都是 9→0，
+   // 必须与上面的端口声明顺序一致 —— 这是全文件唯一需要小心的地方，
+   // 所以集中写在这里、只写一次；改端口顺序也要改这里，只改一处。
    //========================================================================
-   assign d0_valid = dev_valid[0];  assign d0_we = dev_we[0];
-   assign d0_byte_en = dev_byte_en[3:0];    assign d0_addr = dev_addr[31:0];
-   assign d0_wdata = dev_wdata[31:0];
-   assign d1_valid = dev_valid[1];  assign d1_we = dev_we[1];
-   assign d1_byte_en = dev_byte_en[7:4];    assign d1_addr = dev_addr[63:32];
-   assign d1_wdata = dev_wdata[63:32];
-   assign d2_valid = dev_valid[2];  assign d2_we = dev_we[2];
-   assign d2_byte_en = dev_byte_en[11:8];   assign d2_addr = dev_addr[95:64];
-   assign d2_wdata = dev_wdata[95:64];
-   assign d3_valid = dev_valid[3];  assign d3_we = dev_we[3];
-   assign d3_byte_en = dev_byte_en[15:12];  assign d3_addr = dev_addr[127:96];
-   assign d3_wdata = dev_wdata[127:96];
-   assign d4_valid = dev_valid[4];  assign d4_we = dev_we[4];
-   assign d4_byte_en = dev_byte_en[19:16];  assign d4_addr = dev_addr[159:128];
-   assign d4_wdata = dev_wdata[159:128];
-   assign d5_valid = dev_valid[5];  assign d5_we = dev_we[5];
-   assign d5_byte_en = dev_byte_en[23:20];  assign d5_addr = dev_addr[191:160];
-   assign d5_wdata = dev_wdata[191:160];
-   assign d6_valid = dev_valid[6];  assign d6_we = dev_we[6];
-   assign d6_byte_en = dev_byte_en[27:24];  assign d6_addr = dev_addr[223:192];
-   assign d6_wdata = dev_wdata[223:192];
-   assign d7_valid = dev_valid[7];  assign d7_we = dev_we[7];
-   assign d7_byte_en = dev_byte_en[31:28];  assign d7_addr = dev_addr[255:224];
-   assign d7_wdata = dev_wdata[255:224];
-   assign d8_valid = dev_valid[8];  assign d8_we = dev_we[8];
-   assign d8_byte_en = dev_byte_en[35:32];  assign d8_addr = dev_addr[287:256];
-   assign d8_wdata = dev_wdata[287:256];
-   assign d9_valid = dev_valid[9];  assign d9_we = dev_we[9];
-   assign d9_byte_en = dev_byte_en[39:36];  assign d9_addr = dev_addr[319:288];
-   assign d9_wdata = dev_wdata[319:288];
+   assign {d9_valid, d8_valid, d7_valid, d6_valid, d5_valid,
+           d4_valid, d3_valid, d2_valid, d1_valid, d0_valid} = dev_valid;
 
-   // 回读侧：把散端口收进向量（顺序必须与上面严格一致）
-   wire [319:0] dev_rdata = {d9_rdata, d8_rdata, d7_rdata, d6_rdata, d5_rdata,
+   assign {d9_we, d8_we, d7_we, d6_we, d5_we,
+           d4_we, d3_we, d2_we, d1_we, d0_we} = dev_we;
+
+   assign {d9_byte_en, d8_byte_en, d7_byte_en, d6_byte_en, d5_byte_en,
+           d4_byte_en, d3_byte_en, d2_byte_en, d1_byte_en, d0_byte_en}
+        = {dev_byte_en[9], dev_byte_en[8], dev_byte_en[7], dev_byte_en[6],
+           dev_byte_en[5], dev_byte_en[4], dev_byte_en[3], dev_byte_en[2],
+           dev_byte_en[1], dev_byte_en[0]};
+
+   assign {d9_addr, d8_addr, d7_addr, d6_addr, d5_addr,
+           d4_addr, d3_addr, d2_addr, d1_addr, d0_addr}
+        = {dev_addr[9], dev_addr[8], dev_addr[7], dev_addr[6], dev_addr[5],
+           dev_addr[4], dev_addr[3], dev_addr[2], dev_addr[1], dev_addr[0]};
+
+   assign {d9_wdata, d8_wdata, d7_wdata, d6_wdata, d5_wdata,
+           d4_wdata, d3_wdata, d2_wdata, d1_wdata, d0_wdata}
+        = {dev_wdata[9], dev_wdata[8], dev_wdata[7], dev_wdata[6], dev_wdata[5],
+           dev_wdata[4], dev_wdata[3], dev_wdata[2], dev_wdata[1], dev_wdata[0]};
+
+   // 回读侧：同一条拼接，顺序仍是 9→0（必须与端口声明一致）。
+   // rdata 是唯一还要被回读循环按下标索引的，所以留扁平向量；
+   // 宽度按参数算，不写死 320。
+   wire [10*data_digits-1:0] dev_rdata = {d9_rdata, d8_rdata, d7_rdata, d6_rdata, d5_rdata,
                              d4_rdata, d3_rdata, d2_rdata, d1_rdata, d0_rdata};
    wire [9:0]	dev_ready = {d9_ready, d8_ready, d7_ready, d6_ready, d5_ready,
                             d4_ready, d3_ready, d2_ready, d1_ready, d0_ready};
@@ -387,7 +393,7 @@ module north_bridge_v2 #
            if (h0_sel[mi]) begin
               h0_req_ready = dev_ready[mi];
               h0_req_done  = dev_done[mi];
-              h0_req_rdata = dev_rdata[mi*32 +: 32];
+              h0_req_rdata = dev_rdata[mi*data_digits +: data_digits];
            end
       end
    end
@@ -406,7 +412,7 @@ module north_bridge_v2 #
            if (h1_sel[mi]) begin
               h1_req_ready = dev_ready[mi];
               h1_req_done  = dev_done[mi];
-              h1_req_rdata = dev_rdata[mi*32 +: 32];
+              h1_req_rdata = dev_rdata[mi*data_digits +: data_digits];
            end
       end
    end
