@@ -65,19 +65,16 @@
 void main(void)
 {
 	volatile unsigned int *res = RES_ADDR;
-	volatile unsigned int *s, *d;
 	unsigned int i, spins, nbad;
 
 	*DONE_ADDR = 0;
 
-	/* (1) CPU 填源 data1、清目标 data4（此刻两块都还归 CPU） */
-	s = SRC_ADDR;
-	d = DST_ADDR;
+	/* (1) CPU 填源 data1、清目标 data4（此刻两块都还归 CPU）
+	 *     这里刻意用**数组下标**：`src[i]`（int *）在 ISA 层面是"乘以 4"，
+	 *     而乘除单元默认被裁掉。能跑起来就说明后端把 *4 削成了左移两位。 */
 	for (i = 0; i < NCPY; i = i + 1) {
-		*s = 0xA5A50000u + i;		/* 每个字都不同，搬错一眼能看出来 */
-		s = s + 1;
-		*d = 0;
-		d = d + 1;
+		SRC_ADDR[i] = 0xA5A50000u + i;	/* 每个字都不同，搬错一眼能看出来 */
+		DST_ADDR[i] = 0;
 	}
 
 	/* (2) 配置：data1 -> data4，64 次，宽 4 字节，步长 +4 */
@@ -119,13 +116,9 @@ void main(void)
 	BCTL_BASE[R_OWN] = 0;
 
 	nbad = 0;
-	s = SRC_ADDR;
-	d = DST_ADDR;
 	for (i = 0; i < NCPY; i = i + 1) {
-		if (*s != *d)
+		if (SRC_ADDR[i] != DST_ADDR[i])
 			nbad = nbad + 1;
-		s = s + 1;
-		d = d + 1;
 	}
 
 	*res = nbad;              res = res + 1;
