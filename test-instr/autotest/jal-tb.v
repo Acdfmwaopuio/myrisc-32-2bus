@@ -47,14 +47,18 @@ module jal_tb;
 
    integer errors = 0;
 
-   // 从片上 RAM 里取出一个小端 32 位字（regf.v:33 的 regs / virt_sram 的 data
-   // 都是现成的层次可读对象，其它 tb 也这么读）
+   // 宽 RAM 是字数组（soc.mem.ram.mem[字地址]），这里按字节读（小端）
+   function [7:0] ramb;
+      input [31:0] a;
+      ramb = soc.mem.ram.mem[a[15:2]] >> (8*a[1:0]);
+   endfunction
+
+   // 从片上 RAM 里取出一个小端 32 位字
    task rd32;
       input  [15:0] a;
       output [31:0] v;
       begin
-         v = {soc.mem.sram.data[a+3], soc.mem.sram.data[a+2],
-              soc.mem.sram.data[a+1], soc.mem.sram.data[a]};
+         v = {ramb(a+3), ramb(a+2), ramb(a+1), ramb(a)};
       end
    endtask
 

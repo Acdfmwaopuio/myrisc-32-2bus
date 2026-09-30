@@ -2,7 +2,8 @@
         just_run flash board_clean clean clean-vvp \
         cputb-remote test_intr commit test_hscb_ram build_asm test_c_language \
         usart_ctrl_tb full_c_compile fifo vpi cputb-dbgr-v2-vpi \
-        cputb-dbgr-v2-vpi-run usart1_tty_use dbg-sim jal-tb intr_ctrl_tb
+        cputb-dbgr-v2-vpi-run usart1_tty_use dbg-sim jal-tb intr_ctrl_tb \
+        hex2words
 
 # 仓库根相对当前 Makefile 的位置。
 # 板卡目录（如 tops/blinky/）在 include 本文件之前把它覆盖为 ../..，
@@ -22,7 +23,7 @@ RTL_DIR = $(ROOT)/rtl-design
 rtl_srcs ?= \
   $(addprefix $(RTL_DIR)/,instruction_decoder.v pcptr.v cpu_2bus_ver.v instr_reg.v \
     regf.v mcode_ctrl_v2.v soc_v2.v intr_ctrl.v north_bridge_v2.v gpio_reg.v \
-    alu.v div32.v mul32.v handshake_bus_ram_64K.v virt_sram.v) \
+    alu.v div32.v mul32.v wide_ram.v ram_win_adapter.v) \
   $(addprefix $(ROOT)/devices/usart/,fifo_32B.v usart-controller.v usart-rx.v usart-tx.v)
 
 # 调试子系统（DM 本体 + 它自己的 UART）自成一套，源文件放在 tops/dbg/ 下 ——
@@ -64,11 +65,26 @@ asm_src ?= data/test-instr/example.asm
 
 cputb = $(SIM_DIR)/a.out
 append_flags=""
-flags = -s cputb -D test $(append_flags) -o $(cputb)
+# 仿真构建要带 -D sim -D RAM_INIT：
+#   -D sim      宽 RAM 在 initial 里清零（等价旧 virt_sram 的 `ifdef test` 清零），
+#               否则程序没写过的字读到 x，判据全废。
+#   -D RAM_INIT 宽 RAM 从 /tmp/main_words.hex 载入程序（等价旧 virt_sram 无条件
+#               读 /tmp/main.hex）。注意那是**字**级 hex，所以下面先 hex2words 转一遍。
+flags = -s cputb -D test -D sim -D RAM_INIT $(append_flags) -o $(cputb)
 
 base_tb ?= $(ROOT)/tbs/cputb.v
 
-build:
+# 汇编器输出字节级 hex；宽 RAM 的 $readmemh 要字级 hex。
+# /tmp/main.hex 由 build_asm / test_c_language / full_c_compile 产出，单独 make build
+# 时可能还不存在，所以用 -f 挡一下（vvp 里缺文件只是 warning，RAM 保持清零）。
+hex2words:
+	@if [ -f /tmp/main.hex ]; then \
+	  python3 $(ROOT)/tools/hex2words.py /tmp/main.hex /tmp/main_words.hex; \
+	else \
+	  echo "（/tmp/main.hex 不存在，跳过 hex2words，RAM 保持清零）"; \
+	fi
+
+build: hex2words
 	iverilog $(rtl_inc) $(srcs) $(base_tb) $(flags)
 run:
 	$(cputb)
@@ -76,16 +92,17 @@ run:
 # 远程调试测试平台（文件 IPC，配合 debug_cli.py 使用）
 # 注意必须带 -D test：tb 用 soc.cu.mc.step 判指令边界，而 step 只在 ifdef test 里存在（mcode_ctrl_v2.v:64）
 cputb-remote:
-	iverilog $(rtl_inc) -D test -g 2012 -s cputb_remote -o $(SIM_DIR)/a_remote.vvp \
+	iverilog $(rtl_inc) -D test -D sim -g 2012 -s cputb_remote -o $(SIM_DIR)/a_remote.vvp \
 	$(srcs) tbs/cputb-remote.v
 	@echo "编译成功：$(SIM_DIR)/a_remote.vvp"
 	@echo "运行：vvp $(SIM_DIR)/a_remote.vvp"
 
 # 手动轨迹平台（不是自动回归）：exti 常高、只打逐拍 PC/指令，无断言。
 # 自动回归用 `make intr_ctrl_tb`（组件）和 test-instr/autotest/run_intr_cpu.sh（CPU 级）。
-test_intr:
+# 镜像来源与 build 一致：/tmp/main.hex -> /tmp/main_words.hex。
+test_intr: hex2words
 	iverilog $(rtl_inc) $(srcs) tbs/cputb-exti.v \
-	-s cputb_exti -D test -D usart1_tty_rx -o "$(SIM_DIR)/a.out"
+	-s cputb_exti -D test -D sim -D RAM_INIT -D usart1_tty_rx -o "$(SIM_DIR)/a.out"
 
 # 中断控制器 intr_ctrl 单元测试：不跑 CPU，直接驱动它的 req_* 握手口。
 # 只编译 intr_ctrl.v 一个文件，所以不依赖微码/汇编/总线。
@@ -119,6 +136,7 @@ test_c_language:
 	./tools/assembler/bin/myrisc32-none-abi-as -i /tmp/main.asm \
 	 -o /tmp/main.hex -f hex 
 	cp /tmp/main.hex ./data/ram_init.hex
+	python3 ./tools/hex2words.py /tmp/main.hex /tmp/main_words.hex
 	$(cputb)
 
 usart_ctrl_tb:
@@ -157,7 +175,7 @@ full_c_compile:
 # 镜像由汇编器现场生成到 $(SIM_DIR)（tmpfs），所以 gpio_blink.s 一改自动跟上。
 # vvp 必须从仓库根跑：镜像用绝对路径，而 mcode_ctrl_v2 用的是 ./data/*.hex。
 # 镜像路径在 tbs/dbg-tb.v 里是硬编码的 /tmp/dbg_program.hex
-# （与 virt_sram.v 硬编码 /tmp/main.hex 同一套约定），所以这里不跟 $(SIM_DIR) 走。
+# （沿用旧 virt_sram 硬编码 /tmp/main.hex 的那套约定），所以这里不跟 $(SIM_DIR) 走。
 dbg_hex ?= /tmp/dbg_program.hex
 
 $(dbg_hex): $(ROOT)/tops/blinky/gpio_blink.s
@@ -166,19 +184,22 @@ $(dbg_hex): $(ROOT)/tops/blinky/gpio_blink.s
 # 路径全部用 $(ROOT)/... 拼：这样从仓库根和从 tops/dbg/ 里 make 都能跑。
 # vvp 必须 cd 到仓库根 —— mcode_ctrl_v2.v 用的是 ./data/*.hex 相对路径。
 dbg-sim: $(dbg_hex)
-	iverilog -D DBG -D test $(rtl_inc) -s dbg_tb \
+	iverilog -D DBG -D test -D sim $(rtl_inc) -s dbg_tb \
 	  -o $(SIM_DIR)/dbg_tb.vvp $(srcs) $(dbg_srcs) $(ROOT)/tbs/dbg-tb.v
 	cd $(ROOT) && vvp $(SIM_DIR)/dbg_tb.vvp
 
 # ==== jal 返回地址回写的回归测试 ====
 # 仓库里所有程序都只用 `jal zero` 当跳转，所以这个 bug 一直测不出来；
 # 这支程序（tops/dbg/prog/jal_call.s）真的做了函数调用与返回。
-# 程序走 virt_sram 的 /tmp/main.hex 约定，所以这里会覆盖那个文件（它是 tmpfs 里的
-# 中间产物，综合规则每次都会重新 cp 过去）。
-# -D test 必须带：virt_sram 先把 RAM 清零，否则程序没写过的字是 x，判据失效。
+# 程序走 /tmp/main.hex 约定（旧 virt_sram 的路径约定保留），所以这里会覆盖那个文件
+# （它是 tmpfs 里的中间产物，综合规则每次都会重新 cp 过去）。
+# RAM_INIT 让 wide_ram 从 /tmp/main_words.hex（hex2words.py 转出来的字级 hex）
+# 载入程序；-D sim 让它顺手把 RAM 清零，这样程序没写过的字不再是 x。
 jal-tb:
 	$(assembler) -i $(ROOT)/tops/dbg/prog/jal_call.s -o /tmp/main.hex -f hex
-	iverilog -D test $(rtl_inc) -s jal_tb -o $(SIM_DIR)/jal_tb.vvp $(srcs) $(ROOT)/tbs/jal-tb.v
+	python3 $(ROOT)/tools/hex2words.py /tmp/main.hex /tmp/main_words.hex
+	iverilog -D test -D sim -D RAM_INIT $(rtl_inc) -s jal_tb \
+	  -o $(SIM_DIR)/jal_tb.vvp $(srcs) $(ROOT)/test-instr/autotest/jal-tb.v
 	cd $(ROOT) && vvp $(SIM_DIR)/jal_tb.vvp
 
 fifo:
@@ -195,7 +216,7 @@ vpi:
 fifos=$(SIM_DIR)/debugger.fifo $(SIM_DIR)/virt_term_in $(SIM_DIR)/virt_term_out
 # VPI 非阻塞模式（推荐）—— 编译 + 运行一步到位
 cputb-dbgr-v2-vpi:
-	iverilog $(rtl_inc) -D test -g 2012 -s cputb_dbgr \
+	iverilog $(rtl_inc) -D test -D sim -g 2012 -s cputb_dbgr \
 	-o $(SIM_DIR)/dbgr_v2.vvp $(srcs) tbs/debugger-v2/tb.v
 	@echo "编译成功：$(SIM_DIR)/dbgr_v2.vvp"
 	rm -f $(fifos)
@@ -302,7 +323,8 @@ $(board_hex): $(board_asm)
 $(synth_file): $(board_srcs) $(prog)
 	@mkdir -p $(BUILD_DIR)
 	cp $(prog) /tmp/main.hex
-	$(synthesizer) $(extra_flags) -p "read_verilog -I $(RTL_DIR) $(board_srcs); \
+	python3 $(ROOT)/tools/hex2words.py /tmp/main.hex /tmp/main_words.hex
+	$(synthesizer) $(extra_flags) -D RAM_INIT -p "read_verilog -I $(RTL_DIR) $(board_srcs); \
 	synth_gowin -family gw2a -top $(top) -json $(synth_file)"
 
 $(pnr_file): $(synth_file) $(cst)

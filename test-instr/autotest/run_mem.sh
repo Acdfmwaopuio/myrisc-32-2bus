@@ -27,7 +27,7 @@ RTL_DIR="$ROOT/rtl-design"
 # 与根 Makefile 的 rtl_srcs 保持一致（不含板级顶层/测试台）
 RTL_FILES="instruction_decoder.v pcptr.v cpu_2bus_ver.v instr_reg.v regf.v \
            mcode_ctrl_v2.v soc_v2.v intr_ctrl.v north_bridge_v2.v gpio_reg.v \
-           alu.v div32.v mul32.v handshake_bus_ram_64K.v virt_sram.v"
+           alu.v div32.v mul32.v wide_ram.v ram_win_adapter.v"
 
 echo "== [1/3] 汇编 mem.asm =="
 if ! "$AS" -i "$DIR/mem.asm" -o "$BUILD/mem.hex" -f hex; then
@@ -46,8 +46,10 @@ fi
 
 echo "== [3/3] 运行（波形 -> $BUILD/mem.vcd）=="
 cd "$ROOT" || exit 1
+# 宽 RAM 是字数组，$readmemh 要字级 hex：先把汇编器的字节级 hex 转一遍
+python3 "$ROOT/tools/hex2words.py" "$BUILD/mem.hex" "$BUILD/mem_words.hex"
 TMPDIR="$BUILD" vvp "$BUILD/mem.vvp" \
-    "+hex=$BUILD/mem.hex" "+vcd=$BUILD/mem.vcd" 2>&1 \
+    "+hex=$BUILD/mem_words.hex" "+vcd=$BUILD/mem.vcd" 2>&1 \
     | tee "$BUILD/mem.log"
 
 if grep -q "^MEM RESULT: PASS" "$BUILD/mem.log"; then

@@ -37,7 +37,7 @@
 //            uart_mem_core.v decd.v \
 //            ../../devices/std-uart/uart_rx_std_impl.v \
 //            ../../devices/std-uart/uart_tx_std_impl.v \
-//            ../../rtl-design/handshake_bus_ram_64K.v ../../rtl-design/virt_sram.v
+//            ../../legacy/handshake_bus_ram_64K.v ../../legacy/virt_sram.v
 //   vvp /tmp/uart_mem_tb.vvp
 //
 // -D test 是给 virt_sram 用的: 它把 64KB 数组先清零, 再 $readmemh("/tmp/main.hex")。

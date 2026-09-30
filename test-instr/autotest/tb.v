@@ -20,6 +20,8 @@
 //   每条:  "  PASS  <name>  r<N> got=0x... [exp=0x...]"
 //   汇总:  "AUTOTEST SUMMARY: <pass>/19 PASS, <fail> FAIL"
 //   结论:  "AUTOTEST RESULT: PASS" 或 "AUTOTEST RESULT: FAIL (...)"
+//   IPC :  "=== IPC 统计 ..." 表（每指令类型的 CPI / IPC）
+//          加 +ipc_trace 逐条打印；run.sh 可透传：bash run.sh +ipc_trace
 //   run.sh 以退出码 0/1 反映结论。
 //=============================================================================
 `timescale 1ns/1ps
@@ -45,6 +47,125 @@ module autotest_tb;
    reg [31:0]      expected [0:N-1];
    reg [8*24-1:0]  names    [0:N-1];
    reg [31:0]      got      [0:N-1];
+
+   //========================================================================
+   // IPC 统计（每指令类型）
+   //   边界判据**不能**用 tbs/cputb.v:10 的 req_ready && step==0 && opcode!=0：
+   //   等 ALU 的指令（mul/div）第一字就是 mc_wait_alu_done，mpc 原地保持，
+   //   于是 step 恒为 0，那个判据会在整个等待期每拍触发一次。
+   //   这里改用 get_instr_opcode —— 取指公操作最后一行(mpc==4)打出的寄存器
+   //   脉冲，每取一条指令恰好一次。
+   //   注意边界那拍 pc.pointing 已经指向下一条（取指时就 +4 了），
+   //   所以本条的地址 = pc.pointing - 4。
+   //   相邻两次边界的拍数差 = 前一条指令的实际吞吐代价（含它自己的取指），
+   //   指令名直接从边界的 id.instruct 解出，不依赖 asm 的行序；
+   //   想加/换被测指令只管改 test_ir.asm，这里不用跟着改。
+   //
+   //   注意：lw/sw 现在也是固定拍数（宽 RAM 一次访问 2~3 拍），但它会随对齐/
+   //   访存宽度变化，本表仍不含；test_ir.asm 也刻意不使用访存/分支指令。
+   //   nop 是伪指令（编码为 addi r0,r0,0），单列一档，不混进 addi。
+   //========================================================================
+   localparam [7:0] KEY_NOP = 8'hFF;      // nop 的单独档位
+
+   integer    ipc_cyc [0:255];            // 每档累计拍数
+   integer    ipc_cnt [0:255];            // 每档执行次数
+   integer    cyc_cnt = 0;                // 全局拍计数
+   integer    prev_cyc = -1;              // 上次边界的拍号（-1 = 还没见到）
+   integer    ipc_tot_cyc = 0, ipc_tot_cnt = 0;
+   integer    if_cyc = 0, body_cyc = 0;   // 取指公操作拍数 / 指令体拍数
+   reg [31:0] prev_instr = 0;             // 上次边界取到的指令字
+   reg [31:0] prev_pc    = 0;
+   reg        ipc_en    = 0;              // marker B 之后停表
+   reg        ipc_trace = 0;              // +ipc_trace 时逐条打印
+   integer    ipc_i, ipc_d;
+   reg [7:0]  ipc_k;
+   real       ipc_cpi, ipc_val;
+
+   // 一次"取指结束、新指令开始"的边界：每取一条指令恰好一个脉冲
+   wire ifetch_bnd = soc.cu.mc.get_instr_opcode;
+
+   // 指令字 → 统计档位（= opcode 字节；nop 走 KEY_NOP）
+   function [7:0] ipc_key(input [31:0] w);
+      if (w == 32'h00000001) ipc_key = KEY_NOP;   // addi r0,r0,0 == nop
+      else                   ipc_key = w[7:0];
+   endfunction
+
+   // 档位 → 助记符（6 字符以内）
+   function [8*6-1:0] ipc_name(input [7:0] key);
+      case (key)
+        KEY_NOP: ipc_name = "nop";
+        8'h01:   ipc_name = "addi";
+        8'h02:   ipc_name = "shli";
+        8'h03:   ipc_name = "roli";
+        8'h04:   ipc_name = "subi";
+        8'h05:   ipc_name = "lui";
+        8'h06:   ipc_name = "muliu";
+        8'h07:   ipc_name = "diviu";
+        8'h08:   ipc_name = "remiu";
+        8'h11:   ipc_name = "add";
+        8'h12:   ipc_name = "cmp";
+        8'h13:   ipc_name = "and";
+        8'h14:   ipc_name = "or";
+        8'h15:   ipc_name = "shl";
+        8'h16:   ipc_name = "rol";
+        8'h17:   ipc_name = "sub";
+        8'h18:   ipc_name = "xor";
+        8'h1A:   ipc_name = "cmpu";
+        8'h1B:   ipc_name = "mulu";
+        8'h1C:   ipc_name = "divu";
+        8'h1D:   ipc_name = "remu";
+        8'h1F:   ipc_name = "nor";     // asm 里的 not 展开成这条
+        8'h20:   ipc_name = "jalr";
+        8'h21:   ipc_name = "beq";
+        8'h22:   ipc_name = "bneq";
+        8'h23:   ipc_name = "bgt";
+        8'h24:   ipc_name = "blt";
+        8'h25:   ipc_name = "bge";
+        8'h26:   ipc_name = "ble";
+        8'h2F:   ipc_name = "jal";
+        8'h31:   ipc_name = "lw";      // 访存：拍数不固定，仅供参考
+        8'h32:   ipc_name = "lb";
+        8'h41:   ipc_name = "sw";
+        8'h42:   ipc_name = "sb";
+        8'h50:   ipc_name = "iret";
+        default: ipc_name = "?";
+      endcase
+   endfunction
+
+   initial begin
+      for (ipc_i = 0; ipc_i < 256; ipc_i = ipc_i + 1) begin
+         ipc_cyc[ipc_i] = 0;
+         ipc_cnt[ipc_i] = 0;
+      end
+   end
+
+   always @(posedge clk) begin
+      if (!rst) begin
+         cyc_cnt = cyc_cnt + 1;
+         if (ipc_en) begin
+            // 取指公操作占 mpc 0..4（微码里 IF 就是 5 个字），其余都算指令体
+            if (soc.cu.mc.mpc <= 12'd4) if_cyc = if_cyc + 1;
+            else                        body_cyc = body_cyc + 1;
+         end
+         if (ipc_en && ifetch_bnd) begin
+            if (prev_cyc >= 0) begin
+               ipc_k = ipc_key(prev_instr);
+               ipc_d = cyc_cnt - prev_cyc;
+               ipc_cyc[ipc_k] = ipc_cyc[ipc_k] + ipc_d;
+               ipc_cnt[ipc_k] = ipc_cnt[ipc_k] + 1;
+               ipc_tot_cyc = ipc_tot_cyc + ipc_d;
+               ipc_tot_cnt = ipc_tot_cnt + 1;
+               if (ipc_trace)
+                  $display("    [ipc] #%0d @0x%08X %-6s word=0x%08X %0d 拍",
+                           ipc_tot_cnt - 1, prev_pc - 4,
+                           ipc_name(ipc_k), prev_instr, ipc_d);
+            end
+            prev_instr = soc.cu.id.instruct;
+            prev_pc    = soc.cu.pc.pointing;
+            prev_cyc   = cyc_cnt;
+         end
+      end
+   end
 
    // ---- 期望值（必须与 test_ir.asm 一致）----
    initial begin
@@ -106,9 +227,9 @@ module autotest_tb;
       if (!$value$plusargs("hex=%s", hexpath))
         hexpath = "test_ir.hex";
       #1;
-      for (k = 0; k < 65536; k = k + 1)
-        soc.mem.sram.data[k] = 8'h00;
-      $readmemh(hexpath, soc.mem.sram.data, 0, 65535);
+      for (k = 0; k < 16384; k = k + 1)
+        soc.mem.ram.mem[k] = 32'h0;
+      $readmemh(hexpath, soc.mem.ram.mem);
       #100;
       rst = 0;
    end
@@ -118,11 +239,14 @@ module autotest_tb;
       npass = 0;
       nfail = 0;
       cyc   = 0;
+      ipc_en    = 0;
+      ipc_trace = $test$plusargs("ipc_trace");
 
       $display("=== autotest: I/R 指令微码回归 (19 条, 只读寄存器堆) ===");
       $display("    镜像 %0s", hexpath);
 
       wait (rst == 0);
+      ipc_en = 1;                    // 复位释放后开始记拍
 
       // ---- Phase A：等 r15 == 0xAA，抓 r3..r14 ----
       while ((soc.cu.rf.regs[15] !== MARK_A) && (cyc < MAXC)) begin
@@ -172,6 +296,42 @@ module autotest_tb;
         $display("AUTOTEST RESULT: PASS");
       else
         $display("AUTOTEST RESULT: FAIL (%0d/%0d 条不符)", nfail, N);
+
+      // ---- IPC 统计输出 ----
+      //   拍到 marker B 为止；之后程序跑进全 0 区（等价 nop）不参与统计。
+      //   平均 IPC = 指令条数 / 这些指令总共占用的拍数。
+      ipc_en = 0;
+      $display("");
+      $display("=== IPC 统计（每指令类型；lw/sw 等访存指令拍数不固定，未纳入）===");
+      $display("  指令     次数    总拍数   平均CPI      IPC");
+      for (ipc_i = 0; ipc_i < 256; ipc_i = ipc_i + 1) begin
+         if (ipc_cnt[ipc_i] > 0) begin
+            ipc_cpi = ipc_cyc[ipc_i] * 1.0 / ipc_cnt[ipc_i];
+            ipc_val = ipc_cnt[ipc_i] * 1.0 / ipc_cyc[ipc_i];
+            $display("  %-6s  %5d  %8d   %8.2f  %7.3f",
+                     ipc_name(ipc_i[7:0]), ipc_cnt[ipc_i], ipc_cyc[ipc_i],
+                     ipc_cpi, ipc_val);
+         end
+      end
+      $display("  ---------------------------------------------------------");
+      if (ipc_tot_cnt > 0) begin
+         ipc_cpi = ipc_tot_cyc * 1.0 / ipc_tot_cnt;
+         ipc_val = ipc_tot_cnt * 1.0 / ipc_tot_cyc;
+         $display("  合计：%0d 条指令 / %0d 拍 → 平均 CPI %.2f，平均 IPC %.3f",
+                  ipc_tot_cnt, ipc_tot_cyc, ipc_cpi, ipc_val);
+      end
+      // 注意：这里不写死任何"XX 拍"的数字 —— 换内存实现后它们就过期了。
+      // 想看在位数字，直接看上面的表；这段只解释"为什么长这样"。
+      $display("  注1：每条的拍数都含它自己的取指。");
+      if (if_cyc + body_cyc > 0) begin
+         ipc_cpi = if_cyc * 100.0 / (if_cyc + body_cyc);
+         $display("       实测分解：取指公操作 %0d 拍 / 指令体 %0d 拍（取指占 %.1f%%）",
+                  if_cyc, body_cyc, ipc_cpi);
+      end
+      $display("  注2：muliu/diviu 是移位加/减法的满程代价；mulu/divu/remu/remiu 在");
+      $display("       test_ir.asm 里复用了同一组操作数(10,3)，命中 mul32/div32 的操作数");
+      $display("       缓存，所以只花快路径的拍数 —— 不是满程。要测满程需换操作数。");
+
       $finish;
    end
 

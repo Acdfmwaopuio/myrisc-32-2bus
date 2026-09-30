@@ -8,7 +8,7 @@
 #   make extra_flags="-D USE_USART -D USE_MULDIV"   带上 usart 与乘除法
 #
 # 程序镜像：prog 指定的 hex 会在综合前拷到 /tmp/main.hex
-# （virt_sram.v 用 $readmemh("/tmp/main.hex") 初始化片上存储器）
+# （wide_ram.v 用 $readmemh("/tmp/main_words.hex") 初始化片上存储器，需 -D RAM_INIT）
 # 默认用 gpio_blink.s 汇编出来的 gpio_blink.hex；
 # 想换程序：make prog=../../data/ram_init.hex
 #

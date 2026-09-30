@@ -139,6 +139,12 @@ module cputb_dbgr;
       end
    endtask
 
+   // 宽 RAM 是字数组（soc.mem.ram.mem[字地址]），这里按字节读（小端）
+   function [7:0] ramb;
+      input [31:0] a;
+      ramb = soc.mem.ram.mem[a[15:2]] >> (8*a[1:0]);
+   endfunction
+
    task dump_mem;
       input integer start_addr;
       input integer word_count;
@@ -148,10 +154,7 @@ module cputb_dbgr;
          $display("===== Memory (addr:word) =====");
          for (mi = 0; mi < word_count; mi = mi + 1) begin
             addr = start_addr + (mi << 2);
-            dword[7:0]   = soc.mem.sram.data[addr];
-            dword[15:8]  = soc.mem.sram.data[addr+1];
-            dword[23:16] = soc.mem.sram.data[addr+2];
-            dword[31:24] = soc.mem.sram.data[addr+3];
+            dword = {ramb(addr+3), ramb(addr+2), ramb(addr+1), ramb(addr)};
             $display("  0x%08h: 0x%08h", addr, dword);
          end
       end
@@ -215,7 +218,7 @@ module cputb_dbgr;
       begin
 	 if((addr & 32'hFFFF_0000) == 32'h0)	//片选不外露，这里直接判地址: 只写 RAM 窗口(<64K)
 	   begin
-`define wrmem_debug(idx) soc.mem.sram.data[addr + idx] = val[(idx+1) * 8 - 1 : idx * 8]
+`define wrmem_debug(idx) soc.mem.ram.mem[(addr + idx) >> 2][(((addr + idx) & 3) * 8) +: 8] = val[(idx+1) * 8 - 1 : idx * 8]
 	      `wrmem_debug(0);
 	      `wrmem_debug(1);
 	      `wrmem_debug(2);

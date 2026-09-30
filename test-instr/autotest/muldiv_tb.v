@@ -62,9 +62,9 @@ module muldiv_tb;
       if (!$value$plusargs("hex=%s", hexpath))
         hexpath = "muldiv.hex";
       #1;
-      for (k = 0; k < 65536; k = k + 1)
-        soc.mem.sram.data[k] = 8'h00;
-      $readmemh(hexpath, soc.mem.sram.data, 0, 65535);
+      for (k = 0; k < 16384; k = k + 1)
+        soc.mem.ram.mem[k] = 32'h0;
+      $readmemh(hexpath, soc.mem.ram.mem);
       #100;
       rst = 0;
    end

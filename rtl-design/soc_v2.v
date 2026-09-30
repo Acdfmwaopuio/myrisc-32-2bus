@@ -90,7 +90,7 @@ module myrisc32_soc#
    assign nb_req_byte_en = dbg_stop ? dbg_req_byte_en : cpu_req_byte_en;
 
    // ---- CPU 用被 dbg_stop 门控的时钟，其余所有模块留在自由时钟上 ----
-   //   * 门控只加在 cpu 上：DM / 北桥 / hsb_ram / virt_sram 必须一直跑，
+   //   * 门控只加在 cpu 上：DM / 北桥 / 内存（宽 RAM + 适配器）必须一直跑，
    //     否则时钟一停 DM 自己也动不了、RAM 也写不进去。
    //   * dbg_stop 是 clk 上升沿打出来的寄存器，它变化时 clk 已经是 1，
    //     所以这个或门不产生毛刺，也不会让 CPU 多挨一个"早沿"；
@@ -145,8 +145,13 @@ module myrisc32_soc#
 		   .gpio_done(gpio_done), .gpio_rdata(gpio_rdata)
 		   );
 
-   // ---- 从机 0：内存（实例名保持 mem，tb 的 soc.nb.mem.* 只需去掉 nb）----
-   hsb_ram mem(.clk(clk),
+   // ---- 从机 0：内存（实例名保持 mem，tb 的 soc.mem.* 引用不变）----
+   //   宽 RAM + 窗口适配器（原 hsb_ram 字节串行实现已移入 legacy/）。
+   //   AW=14 -> 16384 字 = 64KB，与原来同容量，所以 BSRAM 占用不变
+   //   （32 块 18Kb），只是每次访问从 ~7 拍降到 2 拍。
+   //   改 AW=11 即 8KB，BSRAM 从 32 块降到 4 块。
+   //   tb 分层访问 RAM 内容的新路径：soc.mem.ram.mem[字地址]
+   ram_win_adapter #(.AW(14)) mem(.clk(clk),
 		.rst(rst),
 		.req_wdata(s_wdata),
 		.req_addr(s_addr),

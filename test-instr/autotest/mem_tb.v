@@ -8,7 +8,7 @@
 //   2. 释放复位，等 r15 == 0xAA（mem.asm 末尾写的 marker）。
 //   3. 采样：
 //        lui/lw/lb  -> 读寄存器堆 soc.cu.rf.regs[]
-//        sw/sb      -> 读内存 soc.mem.sram.data[]（不经过 lw，避免互相掩盖）
+//        sw/sb      -> 读内存 soc.mem.ram.mem[]（不经过 lw，避免互相掩盖）
 //   4. 与期望值比对。
 //
 // 波形：+vcd= 指定路径（run_mem.sh 传 build/mem.vcd），只导关键信号。
@@ -38,12 +38,17 @@ module mem_tb;
    integer         k, cyc;
    integer         npass, nfail;
 
+   // 宽 RAM 是字数组（soc.mem.ram.mem[字地址]），这里按字节读（小端）
+   function [7:0] ramb;
+      input [31:0] a;
+      ramb = soc.mem.ram.mem[a[15:2]] >> (8*a[1:0]);
+   endfunction
+
    // 读 32 位小端字（用于验证 sw 到底写了几字节）
    function [31:0] memw;
       input [15:0] a;
       begin
-         memw = {soc.mem.sram.data[a+3], soc.mem.sram.data[a+2],
-                 soc.mem.sram.data[a+1], soc.mem.sram.data[a]};
+         memw = {ramb(a+3), ramb(a+2), ramb(a+1), ramb(a)};
       end
    endfunction
 
@@ -96,9 +101,9 @@ module mem_tb;
       if (!$value$plusargs("hex=%s", hexpath))
         hexpath = "mem.hex";
       #1;
-      for (k = 0; k < 65536; k = k + 1)
-        soc.mem.sram.data[k] = 8'h00;
-      $readmemh(hexpath, soc.mem.sram.data, 0, 65535);
+      for (k = 0; k < 16384; k = k + 1)
+        soc.mem.ram.mem[k] = 32'h0;
+      $readmemh(hexpath, soc.mem.ram.mem);
       #100;
       rst = 0;
    end

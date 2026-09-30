@@ -5,8 +5,9 @@
 //   gpio : pin 15（唯一引出的 GPIO，由 CPU 用 sw 写 0x0001_0800 的 bit0 驱动）
 //   mclk : pin 16（送给 CPU 的时钟测试点）
 //
-// 程序镜像由 virt_sram 的 $readmemh("/tmp/main.hex") 在综合时载入，
-// tops/Makefile 会在综合前把 prog 指定的 hex 拷到 /tmp/main.hex。
+// 程序镜像由 wide_ram 的 $readmemh("/tmp/main_words.hex") 在综合时载入
+// （定义 RAM_INIT 时生效），顶层 Makefile 会在综合前把 prog 指定的 hex
+// 拷到 /tmp/main.hex，再用 tools/hex2words.py 转成字级 hex。
 `timescale 1ns/1ps
 module pico_top
   (

@@ -74,6 +74,12 @@ module cputb_remote();
       end
    endtask
 
+   // 宽 RAM 是字数组（soc.mem.ram.mem[字地址]），这里按字节读（小端）
+   function [7:0] ramb;
+      input [31:0] a;
+      ramb = soc.mem.ram.mem[a[15:2]] >> (8*a[1:0]);
+   endfunction
+
    // ─── Memory dump ───
 
    task dump_mem;
@@ -87,10 +93,7 @@ module cputb_remote();
             $fwrite(rsp_fd, "mem:\n");
             for (mi = 0; mi < cnt; mi = mi + 1) begin
                addr = start + (mi << 2);
-               dword[7:0]   = soc.mem.sram.data[addr];
-               dword[15:8]  = soc.mem.sram.data[addr+1];
-               dword[23:16] = soc.mem.sram.data[addr+2];
-               dword[31:24] = soc.mem.sram.data[addr+3];
+               dword = {ramb(addr+3), ramb(addr+2), ramb(addr+1), ramb(addr)};
                $fwrite(rsp_fd, "%h:%h\n", addr, dword);
             end
             $fwrite(rsp_fd, ".\n");
