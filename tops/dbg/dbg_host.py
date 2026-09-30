@@ -14,6 +14,20 @@
     若用 `make user_flags="-D CLK_27M"` 重新综合过，波特率不变（那边换成了 233），
     不用改本脚本。
 
+⚠ 板载 BL616 有**两个角色**，别搞混
+------------------------------------
+    1. USB-UART 桥：默认状态，主机 <-> FPGA 的 dbg_rx/dbg_tx 透传，
+       本脚本要的就是这个。
+    2. BL616 **自己的 shell**：在串口上按 Ctrl+X Ctrl+C 回车就进去了，提示符
+       `TangNano20K />`（里面有 pll_clk / chip_id / choose / reboot ...）。
+       ⚠ 进了控制台，FPGA 的 UART 就**不通**了 —— 主机发的二进制帧会被 shell
+       当命令吃掉，症状是 PING 一直失败、或者回一堆 ANSI 转义（`ESC[0m`）。
+
+    这个坑很好踩：进去配一次 MS5351 的 `pll_clk`，忘了退出来就一直是这样，
+    而且报错看起来像"端口/波特率不对"，方向完全错。
+    本脚本打开串口后会**先自检**；是控制台就自动敲一次 `choose uart` 切回透传，
+    切不回来再明确报错、告诉你怎么手动处理。
+
 协议（与 tops/uart-mem 同一套，小端）
 ------------------------------------
     请求 10 字节: op(1) | addr(4) | data(4) | sum(1)
@@ -126,6 +140,46 @@ def frame(op, addr=0, data=0):
     return bytes(b + [sum8(b)])
 
 
+# ------------------------------------------------------------------ BL616 自检
+# 判断"对面是 BL616 控制台"的标志串。
+CONSOLE_MARKS = (b"TangNano20K />", b"command not found", b"shell commands list")
+
+# 从 BL616 控制台切回 UART 透传：敲 `choose uart`。
+#
+# ⚠ **不是** "Ctrl+X Ctrl+C 回车"。板上实测（2026-09-30，Tang Nano 20K）：
+#     * 进控制台：0x18 / 0x03 / 0x0d 要**分三次写、中间留 ~0.15s**；
+#       一次 write 把三个字节连在一起发，进不去。
+#     * 出控制台：真正起作用的是 `choose uart` —— 它把 BL616<->FPGA 的链路模式
+#       设回 uart，提示符随之消失。只发 Ctrl+X Ctrl+C 回车是**出不来**的
+#       （shell 把 ^C 当普通字符回显，然后继续待在控制台）。
+#   这个问题第一次排查时被误导过：当时先发了 `choose uart`、紧接着发
+#   Ctrl+X Ctrl+C，于是误以为后者是钥匙。以本文件的实测结论为准。
+CONSOLE_BACK = b"choose uart\r"
+
+
+def probe_bl616_console(ser, wait=0.6):
+    """发一个回车，看对面是不是 BL616 自己的 shell。
+
+    是 -> 返回收到的那段文本；不是（串口透传 / 没反应）-> 返回 b""。
+
+    ⚠ 这个探测**不会**把 DM 卡住：孤立的 0x0D 会被 DM 当成"半截帧"，
+      但它帧内超时只有 TMO_FRAME_BITS=16 个位周期（115200 下约 0.14 ms），
+      自己就丢掉了，随后回到 P_IDLE —— 比我们这里 0.6 s 的等待短得多。
+    """
+    ser.reset_input_buffer()
+    ser.write(b"\r")
+    ser.flush()
+    t0 = time.time()
+    d = b""
+    while time.time() - t0 < wait:
+        n = ser.in_waiting
+        if n:
+            d += ser.read(n)
+        else:
+            time.sleep(0.02)
+    return d if any(m in d for m in CONSOLE_MARKS) else b""
+
+
 # ---------------------------------------------------------------- 主机侧
 class Dbg:
     def __init__(self, port, baud, tries, verbose):
@@ -139,9 +193,40 @@ class Dbg:
             others = "\n    ".join(
                 "%s  %s" % (p.device, p.description) for p in list_ports.comports())
             sys.exit("打不开 %s：%s\n  当前可见串口：\n    %s\n"
-                     "  （调试器通常是第二个通道：FT2232 的 .1 -> /dev/ttyUSB1）"
+                     "  （Tang Nano 20K 板载 BL616 出两个口，UART 那个通常是\n"
+                     "    /dev/ttyUSB1；`ls -l /dev/serial/by-id/` 里\n"
+                     "    if01-port0 是 UART 通道，if00-port0 是 JTAG）"
                      % (port, e, others))
         self.n_retry = 0
+        self._check_bl616_console()
+
+    def _check_bl616_console(self):
+        """开机自检：对面是 FPGA 的串口透传，还是 BL616 自己的 shell？
+
+        不做这一步的话，控制台会以"PING 失败"的样子暴露出来，很容易被误判成
+        端口号 / 波特率不对 —— 而真正收到的是 ANSI 转义 + `TangNano20K />`。
+        """
+        seen = probe_bl616_console(self.ser)
+        if not seen:
+            return
+        print("!! 串口对面是 BL616 调试器**自己的控制台**，不是 FPGA 的串口透传：")
+        print("     %r" % seen[:100])
+        print("   控制台里 FPGA 的 UART 是不通的（二进制帧会被 shell 当命令吃掉），")
+        print("   多半是之前进去配过 pll_clk / chip_id 没退出来。")
+        print("   自动发送 `choose uart`，尝试切回 UART 透传 …")
+        self.ser.reset_input_buffer()
+        self.ser.write(CONSOLE_BACK)
+        self.ser.flush()
+        time.sleep(0.8)
+        self.ser.reset_input_buffer()
+        if probe_bl616_console(self.ser):
+            sys.exit(
+                "   仍在 BL616 控制台里，自动切换没成功。请手动处理：\n"
+                "     * 用串口终端打开 %s，敲 `choose uart` 回车；\n"
+                "       （提示符 `TangNano20K />` 消失 = 回到 FPGA 透传）\n"
+                "     * 然后重跑本脚本。"
+                % self.ser.port)
+        print("   已切回 UART 透传。")
 
     def drain(self, t=0.05):
         """丢掉半截/错位的残留字节。
@@ -355,8 +440,11 @@ def main():
     st, dat, n = d.ping()
     if not t.chk(st == ST_OK and dat == PING_MAGIC,
                  "PING -> data=%08x" % (dat or 0),
-                 "PING 失败（status=%s data=%s）—— 先查串口是不是第二个通道、"
-                 "波特率是不是 115200" % (st_name(st), dat)):
+                 "PING 失败（status=%s data=%s）—— 依次查："
+                 "① 板子跑的是不是 tops/dbg 的比特流（make just_run 下到 SRAM，"
+                 "掉电或复位就没了）；② 调试器有没有停在 BL616 控制台"
+                 "（本脚本开串口时会自检并自动切回）；③ 端口/波特率"
+                 % (st_name(st), dat)):
         print("\n=== FAIL: 链路就不通，后面的不用测了 ===")
         return 1
 
@@ -377,8 +465,16 @@ def main():
           "HALT 之后 LB 还是 %s —— debug_stop 没生效" % st_name(st))
 
     # ---- [4] RAM 字节读写自检 -------------------------------------------------
-    # 挑一个镜像之外的地址，先把原值存下来，测完还回去
-    scratch = 0x8000
+    # 挑一个镜像之外的地址，先把原值存下来，测完还回去。
+    #
+    # ⚠ scratch 必须落在 [0, RAM_LIMIT) 内，而且 scratch+8（本函数用到的最大的
+    #   偏移）也不能越界 —— 也就是 scratch <= 0x7FF7。
+    #   原来写的是 0x8000，正好**等于** RAM_LIMIT：新内存图（64K -> 低 32K RAM +
+    #   高 32K MMIO）之后内存窗口只剩 [0x0000, 0x7FFF]，0x8000 起是"未分配空洞"，
+    #   DM 按 cmd_addr >= RAM_LIMIT 回 BAD_ADDR —— 那是**正确**行为（也正是下面
+    #   "越界 SB -> BAD_ADDR" 那条自检要求的），两条本来互相矛盾。
+    #   0x7FF0 在 data4（0x7000-0x7FFF）末尾，镜像只用到 0x0000 起步的几十字节，不冲突。
+    scratch = 0x7FF0
     orig = []
     for a in range(scratch + 3, scratch + 8):
         st, dat, _ = d.lb(a)

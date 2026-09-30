@@ -5,7 +5,7 @@
 > 状态：**P2 已上板验通**。`tops/dbg/dbg.v`（调试模块 DM）与 `rtl-design/soc_v2.v`
 > 里的 `` `ifdef DBG `` 块已经落地，并在 iverilog 里端到端自查通过（`make dbg-sim`，39 项）；
 > 板级顶层 / 约束 / 主机脚本都在 `tops/dbg/` 下 —— **停机 → 流式下载程序到 RAM →
-> 复位从头跑起来**这条最小闭环已在 Tang Nano 20K 上跑通（`tops/dbg/dbg_host.py`，20 项，
+> 复位从头跑起来**这条最小闭环已在 Tang Nano 20K 上跑通（`tops/dbg/dbg_host.py`，18 项，
 > 硬件上一次重传都没用到）。
 > 断点、单步、寄存器读写、微码热更新仍是设计。文中未标"已实现"的部分以现有 RTL 为准。
 >
@@ -366,7 +366,7 @@ assign dbg_trap = (wait_sig_num == wtype_dbg);
 | `north_bridge_v2.v` | 也不用改：DM 是挂在**它的主机侧**，从机侧（含片选）不受影响 | ✅ 果然没改 |
 | `Makefile` | 新增 `dbg-sim` 与 `dbg_srcs`（= `tops/dbg/dbg.v` + `devices/std-uart/*`，**不进公共 `rtl_srcs`**）；新增 `board_extra_srcs` 给板卡挂额外源文件 | ✅ 已实现 |
 | **新增** `tops/dbg/pico_dbg_top.v` + `dbg.cst` + `Makefile` | 板级顶层与约束：`clk 4 / rst 88 / dbg_rx 70 / dbg_tx 69 / gpio 15 / mclk 16`；Makefile 用 `board_extra_srcs = $(dbg_srcs)` 把 DM 并进源文件清单，`extra_flags := -D DBG $(user_flags)` 固定开调试 | ✅ 已实现 |
-| **新增** `tops/dbg/dbg_host.py` + `prog/blink_2x.s`、`prog/blink_half.s` | 主机侧**一个**脚本，两个角色：① 验收自检（链路 / 停机互斥 / RAM 的 byte_en 隔离与越界 / 整笔重传）；② 分时换程序 —— 每支都是 `HALT → BURST_W → 逐字节回读 → RESET → 跑 N 秒`。默认两支 blink 变体与 `gpio_blink.s` **只差两处延时立即数**（偏移 18/38），所以 LED 节奏的变化只可能来自那一笔下载。另有 `--dark` 判定测试（全 0 → LED 停闪 → 自动恢复）与 `--restore` | ✅ 已实现并在板上跑通（20 项，0 次重传） |
+| **新增** `tops/dbg/dbg_host.py` + `prog/blink_2x.s`、`prog/blink_half.s` | 主机侧**一个**脚本，两个角色：① 验收自检（链路 / 停机互斥 / RAM 的 byte_en 隔离与越界 / 整笔重传）；② 分时换程序 —— 每支都是 `HALT → BURST_W → 逐字节回读 → RESET → 跑 N 秒`。默认两支 blink 变体与 `gpio_blink.s` **只差两处延时立即数**（偏移 18/38），所以 LED 节奏的变化只可能来自那一笔下载。另有 `--dark` 判定测试（全 0 → LED 停闪 → 自动恢复）与 `--restore` | ✅ 已实现并在板上跑通（18 项，0 次重传） |
 
 **待做**：
 
@@ -424,6 +424,25 @@ assign dbg_trap = (wait_sig_num == wtype_dbg);
 | **P0** | 帧协议 + `dbg_uart` + `dbg_module` 骨架；`PING` | iverilog 里 ping 通 | ✅ 帧/链路/`PING` 通（用 `tops/uart-mem` 那套 10 字节帧，不是 CRC16）；主机 CLI 还没写 |
 | **P1** | 停机 + 状态导出（PC/mpc/opcode/寄存器读，全部只读）；`STEP_CYCLE` | 能 halt；能读回 PC 与 r1–r15 | 🟡 停机（掐时钟）已实现并在 sim 里验过（停机期间 `cpu_clk` 沿计数不涨）；**状态导出未做** —— 这是上板前最该补的一步 |
 | **P2** | DM 总线主机 + 流式 `MEM_WRITE` | **主机下载程序 hex 到 RAM 并运行 → 不再重综合**（第一个大收益） | ✅ **已上板验通**（`cd tops/dbg && make just_run` 后 `python3 dbg_host.py`）：两支 blink（2× / 1/2 频率）轮流下载、逐字节回读全等、各跑 5 秒，LED 节奏跟着变；`--dark` 再证明"下载全 0 → LED 停闪 → 装回真镜像 → 又闪"。全程同一个比特流 |
+>
+> **上板踩过的两个坑（2026-09-30 实测，`dbg_host.py` 现在都会自己处理）**
+>
+> 1. **BL616 控制台**：板载 BL616 除了做 USB-UART 桥，自己还有个 shell（提示符
+>    `TangNano20K />`，命令有 `pll_clk` / `chip_id` / `choose` / `reboot` …）。
+>    串口上发 `0x18 0x03 0x0d` 就进去了 —— ⚠ 必须**分三次写、中间留 ~0.15s**，
+>    一次 `write` 把三个字节连发是进不去的。**进去之后 FPGA 的 UART 就不通了**：
+>    主机发的二进制帧被 shell 当命令吃掉，症状是 PING 一直失败、或回一堆 `ESC[0m`
+>    转义（看着很像"端口/波特率不对"，方向完全错）。
+>    出来要敲 **`choose uart`** —— 实测真正起作用的就是它；
+>    文档/网上那句"按 Ctrl+X Ctrl+C 进/出终端"作为**退出**手段是不可靠的。
+>    `dbg_host.py` 打开串口后会先自检，是控制台就自动敲一次 `choose uart` 切回。
+>
+> 2. **`RAM_LIMIT` 与 scratch 地址**：新内存图下内存窗口是 `[0x0000, 0x7FFF]`，
+>    `0x8000` 起是未分配空洞。`dbg_host.py` 的 scratch 原先是 `0x8000`，**正好等于**
+>    `dbg.v` 的 `RAM_LIMIT` → 被（正确地）回 `BAD_ADDR`，而同一个脚本另一处又断言
+>    `sb(RAM_LIMIT)` 必须报 `BAD_ADDR` —— 前后自相矛盾。P0 改内存图时改了 `dbg.v`
+>    却漏了这个常量，从 `bcb8292` 起这条永远失败。已挪到 `0x7FF0`（`data4` 末尾，
+>    最大用到 `0x7FF8 < 0x8000`）。
 | **P3** | `STEP_MICRO` / `STEP_INST` / `inst_done` / `SET_PC` / `RUN_UNTIL`；PC 断点 | 能逐微码步、逐指令步；step over 可用 | ⬜ |
 | **P4** | `mcode_ram` 双口可写 + `MC_WRITE/READ` + `oem` 可写 | **改一段微码 → 下载 → 上板生效，不重综合**（第二个大收益）；并用 §3.6 的 `wtype_dbg` 做微码断点 | ⬜ |
 | **P5** | 数据 watchpoint；环形 trace 缓冲（pc/mpc/opcode/总线地址）；`TRACE_DUMP` | 能抓"跑飞前 N 步"的现场 | ⬜ |
