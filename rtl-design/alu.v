@@ -22,7 +22,7 @@ module alu
 		      OP_AND  = 3,  // 与:   param_in_1 & param_in_2
 		      OP_OR   = 4,  // 或:   param_in_1 | param_in_2
 		      OP_XOR  = 5,  // 异或: param_in_1 ^ param_in_2
-		      OP_NOT  = 6,  // 非:   ~param_in_1 (忽略 param_in_2)
+		      OP_NOR  = 6,  // 或非: ~(param_in_1 | param_in_2)
 		      //统一左移：根据移动量的符号位(第5位)决定左右移，为1右移
 		      OP_GSHL = 7,
 		      //统一循环左移：根据移动量的符号位(第5位)决定循环左右移，为1循环右移
@@ -107,7 +107,7 @@ module alu
         OP_AND:             get_result = p1 & p2;
         OP_OR:              get_result = p1 | p2;
         OP_XOR:             get_result = p1 ^ p2;
-        OP_NOT:             get_result = ~p1;  // 忽略 p2
+        OP_NOR:             get_result = ~(p1 | p2);
 	
 	//统一左移
 	OP_GSHL: get_result = shift_sign ? p1 >> shift_bits :

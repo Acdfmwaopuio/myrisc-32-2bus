@@ -130,9 +130,9 @@ addi ra, r2, -16
 | `rol`  | `rol rd, rs1, rs2` | rd = rotl(rs1, rs2[4:0]) | R-type |
 | `and`  | `and rd, rs1, rs2` | rd = rs1 & rs2 | R-type |
 | `or`   | `or rd, rs1, rs2` | rd = rs1 \| rs2 | R-type |
-| `nor`  | `nor rd, rs1, rs2` | rd = ~(rs1 \| rs2) — 预留，未实现 | R-type |
+| `nor`  | `nor rd, rs1, rs2` | rd = ~(rs1 \| rs2) | R-type |
 | `xor`  | `xor rd, rs1, rs2` | rd = rs1 ^ rs2 | R-type |
-| `not`  | `not rd, rs1` | rd = ~rs1 | R-type |
+| `not`  | `not rd, rs1` | rd = ~rs1（伪指令，展开为 `nor rd, rs1, r0`） | 伪指令 |
 | `cmp`  | `cmp rd, rs1, rs2` | rd = (rs1 < rs2) ? 1 : 0 (有符号) | R-type |
 | `cmpu` | `cmpu rd, rs1, rs2` | rd = (rs1 < rs2) ? 1 : 0 (无符号) | R-type |
 
@@ -203,11 +203,13 @@ bneq t0, zero, @loop    ; if (t0 != 0) goto loop
 |--------|------|----------|
 | `mv`   | `mv rd, rs` | `addi rd, rs, 0` |
 | `li`   | `li rd, imm` | `addi rd, zero, imm` |
+| `not`  | `not rd, rs` | `nor rd, rs, r0` |
 
 **示例**：
 ```asm
 mv  a0, t0           →  addi a0, t0, 0
 li  s0, 0x8000       →  addi s0, zero, 0x8000
+not a0, t0           →  nor a0, t0, r0
 ```
 
 ### 控制流伪指令
@@ -487,8 +489,7 @@ main:
 | `rol`  | 0x16         | R-type |
 | `sub`  | 0x17         | R-type |
 | `xor`  | 0x18         | R-type |
-| `nor`  | 0x19         | R-type |
-| `not`  | 0x1F         | R-type |
+| `nor`  | 0x1F         | R-type |
 | `jalr` | 0x20         | I-type |
 | `beq`  | 0x21         | SW-type |
 | `bneq` | 0x22         | SW-type |

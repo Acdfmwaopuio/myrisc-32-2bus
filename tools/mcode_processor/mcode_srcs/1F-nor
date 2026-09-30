@@ -1,0 +1,3 @@
+//nor rd rs1 rs2
+//承接00-ifetch-b3
+`r_exec` & `alu_op_nor`

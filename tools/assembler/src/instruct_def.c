@@ -63,11 +63,8 @@ const InsnRecord g_insn_records[256] = {
     [OPCODE_DIVU]= { "divu", INSN_SEM_ALU_R },
     [OPCODE_REMU]= { "remu", INSN_SEM_ALU_R },
     
-    // 0x1F: 特殊指令（R-type 变体）
-    [OPCODE_NOT]  = { "not",  INSN_SEM_SPECIAL },
-    
-    // 新增指令测试
-    [OPCODE_NOR]  = { "nor",  INSN_SEM_ALU_R },   // nor (预留，未实现)
+    // 0x1F: nor（ALU R-type）。`not` 是预处理器伪指令，展开为 nor rd, rs1, r0
+    [OPCODE_NOR]  = { "nor",  INSN_SEM_ALU_R },
     
     [OPCODE_JAL]  = { "jal",  INSN_SEM_JUMP },
 

@@ -65,21 +65,24 @@ rd = rs2[5] ? rs1 >> rs2[4:0] : rs1 << rs2[4:0]
 |------|------|
 | `tools/assembler/src/instruct_def.h` | opcode 枚举值定义 |
 | `tools/assembler/src/instruct_def.c` | opcode → 助记符映射表 |
-| `tools/assembler/src/parser.c` | 指令语义解析（含伪指令转换） |
+| `tools/assembler/src/parser.c` | 指令语义解析 |
+| `tools/assembler/src/preprocessor.c` | `pseudo_table`：伪指令文本展开（如 `not` → `nor rd, rs, r0`） |
 
 当前操作码空间：
 
 ```
 0x00-0x0F: 特殊 + I-type ALU
-0x11-0x19: R-type ALU
-0x1F:      特殊 (not)
+0x11-0x18: R-type ALU
+0x1A-0x1D: R-type ALU（乘除）
+0x1F:      R-type ALU (nor)
 0x20-0x24: 跳转/分支
 0x31-0x32: 加载
 0x41-0x42: 存储
 0x50:      特殊 (iret)
 ```
 
-伪指令的处理在 `parser.c` 的语义处理器里做转换，不需要新增 opcode。
+伪指令在 `preprocessor.c` 的 `pseudo_table` 里做文本展开（如 `not` → `nor rd, rs, r0`），
+方向类别名 `shri` / `shr` 在 `lexer.c` / `parser.c` 里处理；两者都不占 opcode。
 
 ### ⑥ ALU — `alu.v`
 

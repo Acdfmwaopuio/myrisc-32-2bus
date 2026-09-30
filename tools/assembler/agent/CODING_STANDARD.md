@@ -388,7 +388,7 @@ nop, iret
 addi, shli, shri, lw, jalr
 
 // R-type (FMT_R)
-add, cmp, and, or, shl, shr, not
+add, cmp, and, or, shl, shr, nor
 
 // SW-type (FMT_SW)
 sw, beq, bneq, bgt, blt

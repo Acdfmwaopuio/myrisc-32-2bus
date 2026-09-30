@@ -100,7 +100,7 @@ bool asm_encode(const char *mnemonic, const char *operands, uint32_t *out)
         for (int i = 0; i < 3 && i < num; i++)
             if ((r[i] = lookup_reg(f[i])) < 0) goto bad_reg;
         *out = (num == 3) ? ENC_R(op, r[0], r[1], r[2])
-                          : ENC_R(op, r[0], r[1], 0);  /* not = rd, rs1 */
+                          : ENC_R(op, r[0], r[1], 0);  /* 2 操作数 R 型，rs2=0（not 已改为预处理器伪指令） */
         return true;
     }
 

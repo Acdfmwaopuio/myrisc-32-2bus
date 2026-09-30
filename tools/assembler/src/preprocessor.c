@@ -157,6 +157,7 @@ static const PseudoEntry pseudo_table[] = {
     {"bnez",  "bneq $r, r0, @$l"},
     {"push",  "addi r2, r2, -4\nsw $r, r2, 0"},
     {"pop",   "lw $r, r2, 0\naddi r2, r2, 4"},
+    {"not",   "nor $r, $r, r0"},
 };
 
 #define PSEUDO_COUNT (sizeof(pseudo_table) / sizeof(pseudo_table[0]))

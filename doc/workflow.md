@@ -49,7 +49,7 @@ OP_GROL = 8,  // 统一循环移位
 | AND | OP_AND | 3 |
 | OR | OP_OR | 4 |
 | XOR | OP_XOR | 5 |
-| NOT | OP_NOT | 6 |
+| NOR | OP_NOR | 6 |
 | SHL(统一) | OP_GSHL | 7 |
 | ROL(统一) | OP_GROL | 8 |
 | CMP(有符号) | OP_CMP | 9 |
@@ -78,7 +78,7 @@ OP_GROL = 8,  // 统一循环移位
 | `alu_op_and` | `alu_op[1] & alu_op[0]` | AND(3) |
 | `alu_op_or` | `alu_op[2]` | OR(4) |
 | `alu_op_xor` | `alu_op[2] & alu_op[0]` | XOR(5) |
-| `alu_op_not` | `alu_op[2] & alu_op[1]` | NOT(6) |
+| `alu_op_nor` | `alu_op[2] & alu_op[1]` | NOR(6) |
 | `alu_op_gshl` | `alu_op[2] & alu_op[1] & alu_op[0]` | GSHL(7) |
 | `alu_op_grol` | `alu_op[3]` | GROL(8) |
 | `alu_op_cmp` | `alu_op[3] & alu_op[0]` | CMP(9) |

@@ -76,7 +76,7 @@
 @01D
 1C800F98
 00000100
-// not (0x1f), 1 word
+// nor (0x1f), 1 word
 @01F
 00800698
 // jalr (0x20), 2 words

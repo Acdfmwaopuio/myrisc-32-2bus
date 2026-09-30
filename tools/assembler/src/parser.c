@@ -602,7 +602,8 @@ static bool handle_sem_jump(Parser *p, uint8_t opcode, uint32_t *instr, size_t l
     return handle_sem_alu_i(p, opcode, instr, line);
 }
 
-// 特殊指令：not (rd, rs1)
+// 2 操作数特殊指令路径：rd, rs1（rs2 固定为 0）。
+// 原 not 走这里，现在 not 改成了预处理器伪指令，此路径留作它用（如将来的 syscall）。
 static bool handle_sem_special(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
     uint8_t rd, rs1;
     if (!parse_reg(p, &rd)) {

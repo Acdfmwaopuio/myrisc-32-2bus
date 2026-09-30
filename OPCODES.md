@@ -30,12 +30,11 @@
 | 0x16 | rol | ALU_R | R-type | 3 | |
 | 0x17 | sub | ALU_R | R-type | 3 | |
 | 0x18 | xor | ALU_R | R-type | 3 | |
-| 0x19 | nor | ALU_R | R-type | 3 | 汇编器已分配，**微码未实现**，执行行为未定义 |
 | 0x1A | cmpu | ALU_R | R-type | 3 | |
 | 0x1B | mulu | ALU_R | R-type | 3 | |
 | 0x1C | divu | ALU_R | R-type | 3 | |
 | 0x1D | remu | ALU_R | R-type | 3 | |
-| 0x1F | not | SPECIAL | R-type | 2 | |
+| 0x1F | nor | ALU_R | R-type | 3 | |
 | 0x20 | jalr | JUMP | I-type | 3 | |
 | 0x21 | beq | BRANCH | SW-type | 3 | |
 | 0x22 | bneq | BRANCH | SW-type | 3 | |
@@ -53,8 +52,10 @@
 
 ## 说明
 
-- `0x19 nor` 在汇编器中已分配（`instruct_def.h` 中标注为"预留，未实现"），但
-  `tools/mcode_processor/mcode_srcs/` 中没有对应微码，因此**当前无法执行**。
+- `nor` 占用 `0x1F`（原 `not` 的槽位），微码见
+  `tools/mcode_processor/mcode_srcs/1F-nor`；`0x19` 现在已空闲。
+- `not` 是**伪指令**，不占 opcode：预处理器把它展开为 `nor rd, rs1, r0`，
+  见 `tools/assembler/src/preprocessor.c` 的 `pseudo_table`。
 - `shri` / `shr` 分别是 `shli` / `shl` 的别名，见 `tools/assembler/src/lexer.c` 的
   `lookup_insn()`，不占用额外 opcode。
 - 表中未列出的 opcode 均为未定义（`g_insn_records` 中为 `{NULL, INSN_SEM_NONE}`）。

@@ -108,7 +108,7 @@ ALU_OP = {
     3:  ("and",   "AND p1 & p2"),
     4:  ("or",    "OR  p1 | p2"),
     5:  ("xor",   "XOR p1 ^ p2"),
-    6:  ("not",   "NOT ~p1"),
+    6:  ("nor",   "NOR ~(p1|p2)"),
     7:  ("gshl",  "GSHL 统一移位(bit5 决定左右)"),
     8:  ("grol",  "GROL 统一循环移位(bit5 决定方向)"),
     9:  ("cmp",   "CMP 有符号比较"),

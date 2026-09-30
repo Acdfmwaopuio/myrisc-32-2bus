@@ -42,7 +42,7 @@
 #define alu_op_and   "au.operate[1] & au.operate[0]"
 #define alu_op_or    "au.operate[2]"
 #define alu_op_xor   "au.operate[2] & au.operate[0]"
-#define alu_op_not   "au.operate[2] & au.operate[1]"
+#define alu_op_nor   "au.operate[2] & au.operate[1]"
 #define alu_op_rol   "au.operate[2] & au.operate[1] & au.operate[0]"
 #define alu_op_ror   "au.operate[3]"
 #define alu_op_shl   "au.operate[3] & au.operate[0]"

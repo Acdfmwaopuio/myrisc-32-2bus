@@ -124,7 +124,7 @@ TEST(test_num_operands) {
     ASSERT(INSN_NUM_OPS(OPCODE_NOP) == 0, "nop operands");
     ASSERT(INSN_NUM_OPS(OPCODE_ADDI) == 3, "addi operands");
     ASSERT(INSN_NUM_OPS(OPCODE_ADD) == 3, "add operands");
-    ASSERT(INSN_NUM_OPS(OPCODE_NOT) == 2, "not operands");
+    ASSERT(INSN_NUM_OPS(OPCODE_NOR) == 3, "nor operands");
 }
 
 TEST(test_opcode_valid) {
@@ -180,7 +180,7 @@ TEST(test_all_instructions) {
     for (int i = 0; i < 256; i++) {
         if (INSN_VALID(i)) count++;
     }
-    ASSERT(count == 37, "all 37 instructions registered");
+    ASSERT(count == 36, "all 36 instructions registered (not 是伪指令，不算 opcode)");
 }
 
 // ========== 主函数 ==========

@@ -63,8 +63,6 @@ typedef enum {
     
     OPCODE_XOR  = 0x18,
     
-    // 新增指令测试
-    OPCODE_NOR  = 0x19,    // nor (预留，未实现)
     OPCODE_CMPU = 0x1A,
     
     // 乘除寄存器 (R-type)
@@ -72,7 +70,9 @@ typedef enum {
     OPCODE_DIVU = 0x1C,
     OPCODE_REMU = 0x1D,
     
-    OPCODE_NOT  = 0x1F,
+    // 0x1F：原 not 的"特殊槽"，现由 nor 占用。
+    // `not rd, rs1` 是预处理器伪指令，展开为 `nor rd, rs1, r0`（见 preprocessor.c）。
+    OPCODE_NOR  = 0x1F,
     
     OPCODE_JALR = 0x20,
     OPCODE_JAL  = 0x2F,
