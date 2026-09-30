@@ -2,7 +2,7 @@
         just_run flash board_clean clean clean-vvp \
         cputb-remote test_intr commit test_hscb_ram build_asm test_c_language \
         usart_ctrl_tb full_c_compile fifo vpi cputb-dbgr-v2-vpi \
-        cputb-dbgr-v2-vpi-run usart1_tty_use dbg-sim jal-tb
+        cputb-dbgr-v2-vpi-run usart1_tty_use dbg-sim jal-tb intr_ctrl_tb
 
 # 仓库根相对当前 Makefile 的位置。
 # 板卡目录（如 tops/blinky/）在 include 本文件之前把它覆盖为 ../..，
@@ -84,6 +84,19 @@ cputb-remote:
 test_intr:
 	iverilog $(rtl_inc) $(srcs) tbs/cputb-exti.v \
 	-s cputb_exti -D test -D usart1_tty_rx -o "$(SIM_DIR)/a.out"
+
+# 中断控制器 intr_ctrl 单元测试：不跑 CPU，直接驱动它的 req_* 握手口。
+# 只编译 intr_ctrl.v 一个文件，所以不依赖微码/汇编/总线。
+# 结论行 "INTRCTRL RESULT: PASS/FAIL" 在 $(SIM_DIR)/intr_ctrl.log，退出码 0/1。
+intr_ctrl_tb:
+	iverilog $(rtl_inc) -g 2012 -s intr_ctrl_tb \
+	    -o "$(SIM_DIR)/intr_ctrl_tb.vvp" \
+	    "$(RTL_DIR)/intr_ctrl.v" "$(ROOT)/test-instr/autotest/intr-ctrl-tb.v"
+	vvp "$(SIM_DIR)/intr_ctrl_tb.vvp" "+vcd=$(SIM_DIR)/intr_ctrl.vcd" 2>&1 \
+	    | tee "$(SIM_DIR)/intr_ctrl.log"
+	@grep -q "^INTRCTRL RESULT: PASS" "$(SIM_DIR)/intr_ctrl.log" \
+	    && echo "==> intr_ctrl_tb: PASS" \
+	    || { echo "==> intr_ctrl_tb: FAIL"; exit 1; }
 
 commit:
 	git add .

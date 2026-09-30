@@ -13,6 +13,7 @@ bash test-instr/autotest/run_muldiv.sh   # 6 条乘除，单独跑
 bash test-instr/autotest/run_mem.sh      # lui / lw / lb / sw / sb，单独跑
 bash test-instr/autotest/run_jmp.sh      # jal / jalr，单独跑
 bash test-instr/autotest/run_br.sh       # 6 条条件分支 × 2 方向，单独跑
+bash test-instr/autotest/run_intr.sh     # 中断进入 + iret 返回，单独跑
 ```
 
 退出码：`0` = 全过；`1` = 有失败 / 超时 / 汇编编译错误。
@@ -30,7 +31,7 @@ AUTOTEST RESULT: PASS          # 或 FAIL (...)
 
 判据就一行：`grep '^AUTOTEST RESULT: PASS' build/autotest.log`。
 
-五套测试的结论行互不重名，脚本各自 `grep` 自己那一行：
+六套测试的结论行互不重名，脚本各自 `grep` 自己那一行：
 
 | 套件 | 结论行 | 日志 | 波形 |
 |------|--------|------|------|
@@ -39,6 +40,7 @@ AUTOTEST RESULT: PASS          # 或 FAIL (...)
 | `run_mem.sh` | `MEM RESULT: PASS` | `build/mem.log` | `build/mem.vcd` |
 | `run_jmp.sh` | `JMP RESULT: PASS` | `build/jmp.log` | `build/jmp.vcd` |
 | `run_br.sh` | `BR RESULT: PASS` | `build/br.log` | `build/br.vcd` |
+| `run_intr.sh` | `INTR RESULT: PASS` | `build/intr.log` | `build/intr.vcd` |
 
 ## 测试内容（19 条 I/R）
 
@@ -190,6 +192,96 @@ bash test-instr/autotest/run_br.sh
 （额外导出了 `pc_branch_en` / `pc_branch_type` / `pc_branch` /
 `branch_happen` / `dtmp0`，调分支时最有用）。
 
+## 中断进入 / 中断返回单独测试（`run_intr.sh`）
+
+`intr.asm` + `intr_tb.v`。被测的是这条链路：
+
+* **进入**：`mcode_ctrl_v2.v` 里那句硬布线的 `interrupt_pending -> ctrl_signal = 32'h00002003`
+  （写微码源 `00-0-interrupted-ifetch` 是同一件事，但它被 `mcode_packer.py` 的
+  `EXCLUDE` 排除了，**不参与打包**；改微码源对行为没有任何影响，要改得改 RTL）；
+* **返回**：`50-iret` 微码 + `cpu_2bus_ver.v` 的 `iret_addr` / `isr_running` /
+  `iret_pending`。
+
+和其它套不同，这里由 **tb 主动制造中断**：`intr_ctrl` 的 `irq_lines[4:0]` 就是
+SoC 的 `exti[4:0]`，tb 直接驱动 `exti` 即可，不走"软件触发中断"那条路
+（`intr_ctrl.v` 里 `irqs` 被两个 `always@(posedge ~clk)` 块写，软件触发有竞争风险）。
+
+### tb 与程序的握手（不猜 PC 数值，改布局不用改 tb）
+
+| 内存字 | 含义 |
+|--------|------|
+| `mem[0x3F0] = 1` | 主程序已配好 intr_ctrl → tb 拉高 `exti[0]`，制造第一次中断（irq0 → ISR0 @0x280） |
+| `mem[0x3F4] = 1` | 主程序已跑完编号序列 → tb 拉高 `exti[1]`，制造第二次中断（irq1 → ISR1 @0x2A0） |
+| `mem[0x3F8]` | ISR1 写的独立证据字 0xBB |
+
+### 判据：日志里编号序列必须完整且每个一次
+
+主程序先把 9 个编号预置到 `r1..r7/r12/r13`，再做 9 组
+
+```
+sw   rN, 0(r10)        # 第 N 个编号追加进日志
+addi r10, r10, 4       # 日志指针 +4
+```
+
+中断会插在这 18 条里的任意一条**之前**（那条还没执行），`iret` 必须回到它重跑。
+所以每个"组内指令"被跳过/重跑，都会破坏序列：
+
+| 故障 | 日志表现 | 命中的检查 |
+|------|----------|-----------|
+| `iret` 返回 **+4**（跳过一条） | 跳过 `sw` → 该编号缺失；跳过 `addi` → 下一组覆盖本格，也缺一个编号 | `ret-seqn`、`ret-wr-cnt` |
+| `iret` 返回 **-4**（重跑一条） | 重跑 `sw` 是幂等的（同值同址看不出来），但总线上**多一次写事务** | `ret-wr-cnt` |
+| 入口地址没送进 pc | pc 到不了 0x280，日志没有 0xAA | `intr-taken`、`intr-entry` |
+
+`ret-wr-cnt` 数的是"数据区 `0x300..0x3FF` 的写事务条数"（`req_valid && req_we`
+的上升沿），期望 `NID + 5 = 14`：9 个编号 + ISR0 的 0xAA + 结束符 + flag0 +
+flag1 + ISR1 证据字。它是唯一能抓住"重跑 `sw`"的判据。
+
+7 项检查：
+
+| 检查 | 期望 |
+|------|------|
+| `intr-taken` | 日志里有 0xAA（中断被进入、ISR0 执行了） |
+| `intr-entry` | `pc_pointing` 到达过 0x280（配置的 `isr_entry`） |
+| `ret-seqn` | 日志有结束符 0x7FF，去掉 0xAA 后恰好是 1..9 |
+| `ret-once` | 1..9 没有编号重复 |
+| `ret-wr-cnt` | 数据区写事务 = 14 次 |
+| `ret-marker` | `r15 == 0xAA`（第二次中断返回后主流程走到末尾） |
+| `intr2-taken` | `mem[0x3F8] == 0xBB`（`iret` 之后还能再次进入中断 → `isr_running` 清零了） |
+
+> `ret-seqn` / `ret-once` / `ret-wr-cnt` 在**中断根本没进去**时会"空过"
+> （日志本来就完整）。所以 `intr-taken` 是它们的前提；套件结论看 `INTR RESULT` 那一行。
+
+判据：`grep '^INTR RESULT: PASS' build/intr.log`；波形 `build/intr.vcd`
+（额外导出了 `intr` / `isr_entry` / `interrupt_pending` / `isr_running` /
+`iret_addr` / `nb_irq_lines` / `ic.irqs` / `ic.isr_en` / `ic.isr_global_en`，
+以及程序里的 `exti`）。
+
+> 另有一套**手动轨迹**用的老平台，和这套并存、互不冲突：
+> `tbs/cputb-exti.v` + `test-instr/test-intr.asm`，用 `make test_intr` 编译
+> （程序要先汇编到 `/tmp/main.hex`，`-D test` 下 `virt_sram` 从那里 `$readmemh`）。
+> 它把 `exti` 硬接成常高、只打每拍的 `pc_pointing` / `instr`，没有断言和退出码，
+> 适合盯波形；好处是 ISR 向量放在 **0x1918** 的远地址，正好压一下向量表的远址路径。
+> 要自动判据就用上面的 `run_intr.sh`。
+
+> 中断控制器**本身**（不经过 CPU）另有一套单元测试：
+> `make intr_ctrl_tb`（`tbs/intr-ctrl-tb.v`，只编译 `rtl-design/intr_ctrl.v`，
+> 结论行 `INTRCTRL RESULT: PASS/FAIL`，退出码 0/1）。
+> 它直接驱动 `intr_ctrl` 的 `req_*` 握手口，覆盖寄存器回环、使能门控、
+> 优先级编码、向量表对齐、电平触发、上跳沿触发、软件触发(0x10) 与清除(0x0c)，
+> 共 17 项。当前结果：**14/17**，`edge-latch` / `swtrig-latch` / `swtrig-clear` 三项失败
+> （详见 `tbs/intr-ctrl-tb.v` 顶部说明）。
+
+### 用变更测试验证过这套判据
+
+改 RTL 里一行再跑 `intr_tb`，确认判据真的抓得住（不是空过）：
+
+| 注入的故障 | 结果 |
+|------------|------|
+| `iret_addr <= pc_pointing + 4` | `ret-seqn` + `ret-wr-cnt` FAIL（5/7） |
+| `iret_addr <= pc_pointing - 4` | `ret-wr-cnt` FAIL（6/7） |
+| 中断入口去掉 `pc_branch_en`（`32'h00002003 -> 32'h00000003`） | 5/7 FAIL（含 `intr-taken` / `intr-entry`） |
+| `iret_pending` 恒为假（`isr_running` 永不清零） | 3/7 FAIL（含 `intr2-taken`） |
+
 ## 当前结果
 
 | 测试 | 结果 |
@@ -199,6 +291,7 @@ bash test-instr/autotest/run_br.sh
 | `run_mem.sh`（lui/lw/lb/sw/sb） | **5/5 PASS** |
 | `run_jmp.sh`（jal/jalr） | **9/9 PASS** |
 | `run_br.sh`（6 条条件分支 × 2 方向） | **12/12 PASS** |
+| `run_intr.sh`（中断进入 + iret 返回） | **7/7 PASS** |
 
 ### 修过的问题：多拍指令必须「等待字 + 占位字」
 
