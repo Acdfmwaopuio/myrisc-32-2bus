@@ -165,15 +165,28 @@ usart_ctrl_tb:
 
 # === C 编译全流程（cproc → qbe → as → disasm）===
 # 用法：make full_c_compile main_src=path/to/file.c
-CPROC = /home/user/srcs/cproc-qbe-cc/cproc/cproc
-QBE   = /home/user/srcs/cproc-qbe-cc/qbe-1.2/qbe
+#
+# ⚠ 这里原来写的是绝对路径 /home/user/srcs/cproc-qbe-cc/...，那个目录**不存在**
+#   （工具链在仓库的 tools/ 下），所以这个目标一直是坏的。改成相对 $(ROOT)。
+CPROC ?= $(ROOT)/tools/cproc-qbe-cc/cproc/cproc
+QBE   ?= $(ROOT)/tools/cproc-qbe-cc/qbe-1.2/qbe
+#
+# ⚠ 还有一个更容易踩的：qbe 的 myrisc32 后端源码在
+#   tools/cproc-qbe-cc/qbe-1.2/myrisc32/emit.c，它的 crt0 里写死了栈顶。
+#   新内存图（低 32K RAM）之后那里必须改成 `lui sp, 0x4`，而**源码改了必须重编
+#   qbe**（`make -C tools/cproc-qbe-cc/qbe-1.2`），否则程序用的还是旧二进制 →
+#   栈落在 0x10000 那个未分配空洞里，现象是"能跑但一用栈就错"，极难查。
+QBE_DIR = $(ROOT)/tools/cproc-qbe-cc/qbe-1.2
+
+$(QBE): $(wildcard $(QBE_DIR)/myrisc32/*.c) $(QBE_DIR)/Makefile
+	$(MAKE) -C $(QBE_DIR)
 
 ssa="/tmp/main.ssa"
 asm="/tmp/main.asm"
 dias="/tmp/main.dias.asm"
 hex="/tmp/main.hex"
 
-full_c_compile: $(assembler)
+full_c_compile: $(assembler) $(QBE)
 	@echo "=== 1/4 cproc : $(main_src) → $(ssa) ==="
 	$(CPROC) -emit-qbe $(main_src) -o $(ssa)
 	@echo ""

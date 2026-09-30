@@ -18,7 +18,8 @@ bash test-instr/autotest/run_ramwin.sh   # 宽 RAM + 窗口适配器对拍旧 hs
 bash test-instr/autotest/run_dma.sh      # DMA 控制器（组件级，自带内存+虚拟 GPIO）
 bash test-instr/autotest/run_dma_vs_cpu.sh # CPU 搬 RAM->GPIO 的拍数基线（DMA 对照组）
 bash test-instr/autotest/run_owner.sh    # 北桥所有权 mux + 违规通道（组件级，绕开 CPU）
-bash test-instr/autotest/run_dma_e2e.sh  # **整机级**：CPU 程序真的去使用 DMA
+bash test-instr/autotest/run_dma_e2e.sh  # **整机级**：CPU 程序（汇编）真的去使用 DMA
+bash test-instr/autotest/run_dma_c.sh    # 同一件事的 **C 版** —— 顺带跑通 C 工具链
 ```
 
 退出码：`0` = 全过；`1` = 有失败 / 超时 / 汇编编译错误。
@@ -36,7 +37,7 @@ AUTOTEST RESULT: PASS          # 或 FAIL (...)
 
 判据就一行：`grep '^AUTOTEST RESULT: PASS' build/autotest.log`。
 
-十一套测试的结论行互不重名，脚本各自 `grep` 自己那一行：
+十二套测试的结论行互不重名（**唯一例外**见下表脚注），脚本各自 `grep` 自己那一行：
 
 | 套件 | 结论行 | 日志 | 波形 |
 |------|--------|------|------|
@@ -51,6 +52,12 @@ AUTOTEST RESULT: PASS          # 或 FAIL (...)
 | `run_dma_vs_cpu.sh` | `DMA_VS_CPU RESULT: PASS` | `build/dma_vs_cpu.log` | — |
 | `run_owner.sh` | `OWNER RESULT: PASS` | `build/owner.log` | `build/owner.vcd`（`+vcd`）|
 | `run_dma_e2e.sh` | `DMA_E2E RESULT: PASS` | `build/dma_e2e.log` | — |
+| `run_dma_c.sh` | `DMA_E2E RESULT: PASS` ※ | `build/dma_e2e_c.log` | — |
+
+> ※ `run_dma_e2e.sh`（汇编版）与 `run_dma_c.sh`（C 版）**故意共用同一个 tb**
+> （`dma_e2e_tb.v`），所以结论行相同、判据也完全相同 —— 这样跑一遍就同时证明
+> "DMA 能用"和"C 工具链能用"，而且两者的结果字逐项可比。日志文件不同，
+> 按日志 grep 不冲突。
 
 ### DMA 相关的测试分五类，别混
 
@@ -89,6 +96,30 @@ AUTOTEST RESULT: PASS          # 或 FAIL (...)
 > 说明等待期间 CPU 确实在跑；而且它**独立于程序自报**，另外从 DMA 主机口
 > 数了一遍写事务（违规那一刻 0 笔、正常那次恰好 64 笔），并直接从 RAM 逐字
 > 比对了 data1 与 data4。
+
+#### C 工具链（`run_dma_c.sh`）—— 顺带修好了三处
+
+`dma_e2e.c` 是同一件事的 C 实现。写之前 **C 工具链在新内存图下是坏的**，
+三个问题一次暴露出来：
+
+| # | 症状 | 真因 | 修法 |
+|---|---|---|---|
+| 1 | `make full_c_compile` 开箱即坏 | `Makefile` 的 `CPROC` / `QBE` 写的是绝对路径 `/home/user/srcs/cproc-qbe-cc/...`，那个目录**不存在**（工具链在仓库的 `tools/` 下） | 改成 `$(ROOT)/tools/...` |
+| 2 | C 程序的**栈是悬空的** | qbe 的 myrisc32 后端把 crt0 的栈顶硬编码在 `qbe-1.2/myrisc32/emit.c`。新内存图下 RAM 只有低 32K，那里的 `lui sp, 0x10` 指向 `0x10000` 的空洞。**源码早就改了，但 qbe 二进制没重编** | 重编 qbe，并像汇编器那样加"源码 → 二进制"的规则 |
+| 3 | **任何局部变量溢出到栈槽的 C 函数都编不过**：`die("no match for load(w)")` | `emit.c` 的 `Ocopy` 从栈槽取值写的是 `i->op = Oload; goto Table;`，而 **`omap` 表里没有任何 load 条目**（load 是在 `case Oload` 里单独发的） | 直接发 `lw rd, sp, off` |
+
+第 3 条最隐蔽：现有的 C 例子（`devices/usart/*.c`）都太小、局部变量不溢出，
+所以一直没暴露；`dma_e2e.c` 有 6 个局部变量，一写就死。
+
+> **还有一条不是 bug、但会咬人**：乘除单元在 `alu.v:62` 被 `ifdef USE_MULDIV`
+> 整块裁掉，而**默认构建不带这个开关**（板级也一样）。C 里 `a[i]`（`int *`）
+> 下标要乘 4 —— 本测试全部用指针自增绕开，生成的汇编里 **0 条乘除法**
+> （`run_dma_c.sh` 会静态检查这一点）。真要写乘法，就得给构建加
+> `-D USE_MULDIV`。
+
+C 版实测 **19398 拍**（汇编版 12560 拍）—— 慢在运行时代码更啰嗦，但**20 项
+结果字与汇编版逐项一致**。同一套判据同时覆盖两个版本，这本身就说明两者的
+语义是等价的。
 
 `run_owner` 为什么必须绕开 CPU：所有权/违规的用例要精确指定"**同一拍**哪个主机
 访问哪个设备"，用 CPU 跑程序根本构造不出来。它覆盖 9 组用例：
@@ -379,7 +410,8 @@ flag1 + ISR1 证据字。它是唯一能抓住"重跑 `sw`"的判据。
 | `run_dma.sh`（DMA 控制器组件级） | **54/54 PASS** |
 | `run_dma_vs_cpu.sh`（CPU 搬 RAM->GPIO 拍数基线） | **4/4 PASS**（54.00 拍/样本，DMA 6.00 → **9.00x**） |
 | `run_owner.sh`（北桥所有权 + 违规通道） | **35/35 PASS** |
-| `run_dma_e2e.sh`（CPU 程序真的用 DMA，整机级） | **20/20 PASS** |
+| `run_dma_e2e.sh`（CPU 程序真的用 DMA，整机级，汇编版） | **20/20 PASS** |
+| `run_dma_c.sh`（同上，**C 版**；结果字与汇编版逐项一致） | **20/20 PASS** |
 
 ### 修过的问题：多拍指令必须「等待字 + 占位字」
 

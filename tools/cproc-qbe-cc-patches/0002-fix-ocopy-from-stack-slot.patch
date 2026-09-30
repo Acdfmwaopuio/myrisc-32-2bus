@@ -1,0 +1,37 @@
+# 修复：myrisc32 后端 Ocopy 从"栈槽"取值时会 die("no match for load(w)")
+#
+# 适用：同上。接在 0001 之后打。
+#
+# 现象：**只要 C 函数有局部变量溢出到栈槽就编不过**，qbe 直接
+#       myrisc32/emit.c: dying: no match for load(w)
+#       小的例子（devices/usart/*.c）局部变量不溢出，所以一直没暴露。
+# 原因：emit.c 的 Ocopy 分支写的是 `i->op = Oload; goto Table;`，而 omap
+#       表里没有任何 load 条目（load 是在 case Oload 里单独发的）。
+# 修法：直接发 `lw rd, sp, off`。
+#
+--- a/tools/cproc-qbe-cc/qbe-1.2/myrisc32/emit.c
++++ b/tools/cproc-qbe-cc/qbe-1.2/myrisc32/emit.c
+@@ -370,9 +370,20 @@
+ 				i->to.val, i->cls, f);
+ 			break;
+ 		case RSlot:
+-			i->op = Oload;
+-			fixmem(&i->arg[0], fn, f);
+-			goto Table;
++			/* 从栈槽把值取到寄存器 = 一条 lw。
++			 *
++			 * ⚠ 这里**不能**走"改成 Oload 再 goto Table"那条路：
++			 *   omap 表里只有 add/sub/mul/and/copy… **没有任何 load 条目**
++			 *   （load 是在 case Oload 里单独发的），所以那条路必然
++			 *   die("no match for load(w)")。
++			 *   症状是"只要 C 函数的局部变量溢出到栈槽就编不过"——
++			 *   小的例子（usart 那几个）不会溢出，所以一直没暴露。
++			 *
++			 * 宽度：myrisc32 是 32 位，字/长都发 lw；原代码转成 Oload 之后
++			 * 也是按 lw 发的，所以行为一致。 */
++			fprintf(f, "\tlw %s, sp, %d\n",
++				rname[i->to.val], slot(i->arg[0], fn));
++			break;
+ 		default:
+ 			assert(isreg(i->arg[0]));
+ 			goto Table;

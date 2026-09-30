@@ -40,7 +40,11 @@ module dma_e2e_tb;
    localparam [31:0]  SRC0   = 32'hA5A50000;   // data1[0]
    localparam [31:0]  SRC63  = 32'hA5A5003F;   // data1[63] = SRC0 + 63
    localparam [31:0]  R_BASE = 32'h1000;       // 结果字基址（block0）
-   localparam [31:0]  MARK   = 32'h0000_00AA;  // r15 结束标记
+   localparam [31:0]  MARK   = 32'h0000_00AA;  // r15 结束标记（.asm 版）
+   // C 版设不了 r15，所以它往 0x0FFC 写一个 done magic。两种任一都算跑完，
+   // 于是 asm 版和 C 版共用这一套判据 —— 顺带证明两者语义一致。
+   localparam [31:0]  DONE_MAGIC = 32'h0000_C0DE;
+   localparam integer DONE_IDX   = (32'h0FFC >> 2);
 
    // 结果字下标（+0x00 起，每 4 字节一个）
    localparam integer R_ST_A  = 0,   // 违规后的 STAT
@@ -126,13 +130,16 @@ module dma_e2e_tb;
       $display("=== dma_e2e: CPU 程序使用 DMA 的端到端测试 ===");
 
       cyc = 0;
-      while ((soc.cu.rf.regs[15] !== MARK) && (cyc < 200000)) begin
+      while ((soc.cu.rf.regs[15] !== MARK)
+          && (soc.mem.ram.mem[DONE_IDX] !== DONE_MAGIC)
+          && (cyc < 200000)) begin
          @(negedge clk);
          cyc = cyc + 1;
       end
-      tmo = (soc.cu.rf.regs[15] !== MARK);
+      tmo = (soc.cu.rf.regs[15] !== MARK)
+         && (soc.mem.ram.mem[DONE_IDX] !== DONE_MAGIC);
 
-      chk("marker", !tmo, "程序跑到末尾（r15=0xAA）");
+      chk("marker", !tmo, "程序跑到末尾（r15=0xAA 或 done magic）");
       if (tmo) begin
          $display("  !! 超时：程序没跑完。很可能是 DMA 把 CPU 卡住了");
          $display("\nDMA_E2E SUMMARY: %0d PASS, %0d FAIL\nDMA_E2E RESULT: FAIL (timeout)",
