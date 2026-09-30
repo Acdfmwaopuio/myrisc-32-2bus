@@ -198,7 +198,8 @@ virt_term #(.OUT_FN("output_pipe"), .IN_FN("input_pipe")) vt(
 );
 ```
 
-`usart1_clkout` 通过 `assign` 连接回 `usart1_clkin`。
+虚拟终端直接用 `usart1_clkout` 当位时钟（`uart_dev` 的 `baud_clk`，周期 = 位周期）。
+（旧 usart 那个 `usart1_clkin` 输入已经随实现一起删掉了。）
 
 ## 自动重连
 

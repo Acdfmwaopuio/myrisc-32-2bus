@@ -13,10 +13,12 @@ module myrisc32_soc#
     //片上串口（-D USE_USART 才接出来，否则 tx/clkout 是安全电平）。
     //clkout 现在是 uart_dev 的 baud_clk（周期 = 位周期 = DIV+1 拍），
     //给"一个时钟一位"的串口模型当位时钟用（如 virt_term）。
-    //⚠ clkin 已经**没有用了**：旧 usart 用它当串口时钟源，新实现直接从
-    //  clk 分频（DIV 寄存器）。端口保留只是为了不动板级管脚约束与既有 tb。
+    //⚠ 旧 usart 还有第四个端口 usart1_clkin（拿外部时钟当串口时钟源，同步模式
+    //  用）。新实现直接从 clk 分频（DIV 寄存器），那个端口**已经删掉**；
+    //  原来把 clkout 接回 clkin 的 tb 也一并删了那根线。板级 cst 里本来就没有
+    //  它的管脚约束，所以删除不影响约束文件。
     output	usart1_tx, usart1_clkout,
-    input	usart1_rx, usart1_clkin,
+    input	usart1_rx,
     input [4:0]	exti,
     inout	gpio, //简单 GPIO: CPU 写 0xFFFF_F800（偏移 -0x800）的 bit0
     //调试链路（板载 USB-UART：pin 70 -> dbg_rx, pin 69 <- dbg_tx）。

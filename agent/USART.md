@@ -97,8 +97,10 @@ nextpnr 报的 fmax……），写死在 parameter 里换个时钟就得重出�
 `usart1_clkout` 接的是 `uart_dev.baud_clk`，周期 = 位周期。它是给"一个时钟一位"
 那种串口模型当**位时钟**用的（`devices/virt-usart-term/virt_term_*.v`），
 `tbs/cputb-virt-term*.v`、`tbs/debugger-v2/tb.v` 都靠它。
-`usart1_clkin` **已经没有用了**（旧 usart 用它当串口时钟源），端口保留只是为了
-不动板级约束和既有 tb。
+
+> 旧 usart 还有第四个端口 `usart1_clkin`（同步模式下拿外部时钟当串口时钟源），
+> 那些 tb 原来都写着 `assign soc.usart1_clkin = soc.usart1_clkout;`。
+> 新实现直接从 `clk` 分频，这个端口**已经删掉**，相关连线也一起删了。
 
 ---
 

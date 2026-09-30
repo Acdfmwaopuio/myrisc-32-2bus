@@ -56,7 +56,6 @@ module cputb_dbgr;
 		.rx(soc.usart1_rx)
 		);
    
-   assign soc.usart1_clkin = soc.usart1_clkout;
    
    // ========================================================
    //  时钟原语

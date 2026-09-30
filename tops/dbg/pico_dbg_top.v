@@ -64,9 +64,8 @@ module pico_dbg_top
       .dbg_rx(dbg_rx),
       .dbg_tx(dbg_tx),
       //片上 usart 默认不打开（-D USE_USART 才开），引脚也没引出来：
-      //rx 给空闲高、clkin 给 0，两个输出不管（soc 内部会被裁掉或置安全电平）
+      //rx 给空闲高，两个输出不管（soc 内部会被裁掉或置安全电平）
       .usart1_rx(1'b1),
-      .usart1_clkin(1'b0),
       .usart1_tx(),
       .usart1_clkout()
       );

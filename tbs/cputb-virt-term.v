@@ -19,7 +19,6 @@ module cputb();
 		.rx(soc.usart1_rx)
 		);
    
-   assign soc.usart1_clkin = soc.usart1_clkout;
   
    initial begin
       //for debug
