@@ -48,6 +48,8 @@
     dump mem ADDR [CNT] / d m   十六进制 + ASCII 转储（默认 64 字节，带缓存）
     dis ADDR [CNT]              读指令内存并**本地反汇编**（默认 64 字节）
     load FILE / l               汇编/编译并流式下载（.s / .c / .hex）
+    write mem ADDR VAL / w m    写**一个字节**（SB）。RAM 直接写，
+                                **落进 MMIO 会先拦下来问一次**（--yes 可跳过）
 
 协议里没有、但保留名字并明确报错的命令（保住肌肉记忆，也把能力缺口写在脸上）：
     d r（读寄存器） n / s（单步） b（断点） j（改 PC） wv（VCD）
@@ -57,9 +59,15 @@
 --------------------------------
 1. **碰总线的命令都必须先停机**，否则 DM 回 NOT_HALT。本终端会自动停机并
    打印 `[已自动停机]`，然后记住原状态，`c` 能放回去。
-2. **地址必须 < RAM_LIMIT = 0x8000**。MMIO 完全够不到 —— 想从主机直接读
-   0xFFFFF800 看 GPIO 是做不到的（被回 BAD_ADDR）。要看外设只能走
-   `gpio_check.py` 那套"程序自己读、结果写回 RAM"。
+2. **内存和 MMIO 完全平等**：DM 挂在主机口 0（就是 CPU 那个口），所以能用什么
+   由北桥的译码表当场决定，DM 自己不再拿一个地址上界去猜。
+   - 能访问：`0x0000-0x7FFF`（block0 + data1-4）和 `0xFFFF_8000+` 里**已译码**的
+     MMIO 槽（intr_ctrl / usart1 / gpio / dma_ctrl / bus_ctrl）
+   - 拒绝（BAD_ADDR）：`0x0000_8000-0xFFFF_7FFF` 这个空洞、以及 MMIO 里没译码的槽
+   - 归 DMA 独占的设备回 `OWN`（和"地址不存在"分开报，排查方向不同）
+   ⚠ 所以现在**读写外设是有副作用的**：读 usart1 的 DATA 会把 RX FIFO 弹掉、
+     写 intr_ctrl 的 `+0x10` 会触发中断、写 bus_ctrl 会改所有权。`d m` 不再是
+     只读无害的操作 —— 打到 MMIO 上要自己当心。本终端会对 MMIO 范围给出提醒。
 3. **RESET 只复位 CPU、不复位从机**（doc/debug-system-design.md §7.12）：
    换程序时 gpio_reg.odr / intr_ctrl 的挂起位都还是上一支程序的残留值。
 """
@@ -80,7 +88,7 @@ sys.path.insert(0, _HERE)
 
 # 复用 dbg_host.py 的传输层与编解码 —— 不重复实现，也不改它一行
 from dbg_host import (Dbg, ST_OK, ST_NOT_HALT, ST_NAME, PING_MAGIC,   # noqa: E402
-                      RAM_LIMIT, load_hex, image_bytes, build_program)
+                      RAM_LIMIT, MMIO_BASE, load_hex, image_bytes, build_program)
 
 ROOT = os.path.dirname(os.path.dirname(_HERE))
 AS = os.path.join(ROOT, "tools/assembler/bin/myrisc32-none-abi-as")
@@ -121,6 +129,33 @@ def fmt_eta(n):
     return "%.1f 秒" % s if s < 60 else "%.1f 分钟" % (s / 60.0)
 
 
+# ------------------------------------------------------------------ MMIO 提示
+# ⚠ 这张表**只用于打印提醒**，**不参与任何"能不能访问"的判断** —— 判权自始至终
+#   在北桥的译码表（DM 回 BAD_ADDR / OWN）。所以它跟 RTL 漂移的最坏后果是"提示
+#   写得不准"，不会造成功能错误。正因为如此才敢在这里放一份：没有它，"确认要写
+#   吗"只是一句空话，用户根本不知道自己在写什么。
+#   刻意写得粗（只到"设备 + 需要注意的那个寄存器"），不逐位解释 —— 越细越容易漂。
+MMIO_SLOTS = [
+    (0xFFFF_F000, 0xFFFF_F3FF, "intr_ctrl 中断控制器",
+     "写 +0x10 会**软件触发中断**；+0x0C 写 1 清挂起位"),
+    (0xFFFF_F400, 0xFFFF_F7FF, "usart1 片上串口",
+     "读 +0x00 DATA 会**弹掉 RX FIFO**；写 +0x00 是发一个字节"),
+    (0xFFFF_F800, 0xFFFF_FBFF, "gpio（+0x00 ODR 写 / +0x04 IDR 读）",
+     "写 ODR 会**直接改板载 4 颗 LED**（低电平点亮）和 gpio[7:0] 引脚"),
+    (0xFFFF_FC00, 0xFFFF_FC1F, "dma_ctrl DMA 引擎",
+     "写 +0x0C CTL 会启动/中止搬运"),
+    (0xFFFF_FC20, 0xFFFF_FC3F, "bus_ctrl_reg 所有权 / 违规记录",
+     "写 +0x00 OWN 会**改设备归谁**；+0x04 写 bit15 清违规记录"),
+]
+
+
+def mmio_desc(addr):
+    for lo, hi, name, note in MMIO_SLOTS:
+        if lo <= addr <= hi:
+            return "%s —— 注意：%s" % (name, note)
+    return "**没有译码**的 MMIO 地址（会回 BAD_ADDR；具体由北桥判）"
+
+
 # ---------------------------------------------------------------- 目标
 class OfflineDbg:
     """没有板子时的替身（--no-connect）：让 REPL / Tab 补全 / help 能跑起来。
@@ -149,13 +184,15 @@ class Target:
       你按了板上复位键，本进程是不知道的。`stat` 会用 LB(0) 重新探一次。
     """
 
-    def __init__(self, d, port, out=print):
+    def __init__(self, d, port, out=print, assume_yes=False):
         self.d = d
         self.port = port
         self.out = out
+        self.assume_yes = assume_yes  # --yes：写 MMIO 不再追问
         self.cache = {}          # addr -> byte，纯读缓存
         self.halted = None       # None=未知 / True / False
         self.auto_halted = False  # 本次停机是不是我们自动做的
+        self._mmio_warned = False  # MMIO 副作用的提醒只打一次
 
     # ------------------------------------------------------------ 状态
     def probe_halt(self):
@@ -172,6 +209,19 @@ class Target:
         else:
             self.halted = None
         return self.halted
+
+    def _mmio_warn(self, addr, n):
+        """这段地址碰不碰 MMIO？碰过就只提醒一次，免得刷屏。
+
+        提醒而不是拦截：拦截等于在主机侧再写一份内存图，会跟 RTL 漂移。
+        真正"能不能"由北桥说了算（BAD_ADDR / OWN）。
+        """
+        if addr + n <= MMIO_BASE:
+            return False
+        if self._mmio_warned:
+            return False
+        self._mmio_warned = True
+        return True
 
     def ensure_halt(self):
         """协议规定碰总线前必须先停机；没停就自动停，并明说。"""
@@ -197,10 +247,15 @@ class Target:
     # ------------------------------------------------------------ 读写
     def read(self, addr, n, progress=True):
         """逐字节 LB 读（带缓存）。这里是全部慢的来源。"""
-        if addr < 0 or addr + n > RAM_LIMIT:
-            raise DbgError("读越界：0x%04X..0x%04X，RAM 窗口是 0x0000..0x%04X"
-                           "（DM 会把 >= 0x%04X 的地址回 BAD_ADDR）"
-                           % (addr, addr + n - 1, RAM_LIMIT - 1, RAM_LIMIT))
+        if addr < 0 or addr + n > 0x1_0000_0000:
+            raise DbgError("地址超出 32 位空间：0x%X..0x%X" % (addr, addr + n - 1))
+        # ⚠ 不再自己判"越界"：能不能访问由北桥的译码表当场决定，DM 会回
+        #   BAD_ADDR / OWN。主机侧再拦一道就等于复制了那份内存图（会漂移）。
+        #   但 MMIO 有副作用，所以要提醒 —— 这是"信息"不是"许可"。
+        if self._mmio_warn(addr, n):
+            self.out("⚠ 这段落在 MMIO（>= 0x%08X）：读写外设**可能有副作用**，"
+                     "比如读 usart1 DATA 会弹掉 RX FIFO、写 intr_ctrl +0x10 会触发中断。"
+                     % MMIO_BASE)
         self.ensure_halt()
 
         todo = [a for a in range(addr, addr + n) if a not in self.cache]
@@ -224,6 +279,37 @@ class Target:
                     self.out("    … %d/%d" % (done, len(todo)))
             buf[i] = v
         return bytes(buf)
+
+    def write_byte(self, addr, val):
+        """写一个字节（SB）。
+
+        ⚠ 和读不一样，**写外设是会真的改东西的** —— 可能触发中断、改所有权、
+          把 LED 点亮。所以落进 MMIO 时要单独确认一次，而不是无脑写下去。
+          RAM 不确认（那是下载程序的地盘，写错大不了重下）。
+
+        要不要确认只看 `self.assume_yes`（--yes）—— **不要再加一个同名参数**：
+        曾经加过 `assume_yes=False`，而调用方没传，于是 --yes 静默失效。
+        """
+        if addr < 0 or addr > 0xFFFF_FFFF:
+            raise DbgError("地址超出 32 位空间：0x%X" % addr)
+        # 能不能访问不自己判（交给北桥，理由同 read()）；但副作用必须确认
+        if addr >= MMIO_BASE:
+            self.out("⚠ 0x%08X 是 MMIO：%s" % (addr, mmio_desc(addr)))
+            if not self.assume_yes:
+                if not sys.stdin.isatty():
+                    raise DbgError(
+                        "拒绝在非交互模式下写 MMIO。确认无误就加 --yes 重跑，"
+                        "或者把这一句写进脚本时自己承担后果")
+                ans = input("    真的写吗？（写 yes 继续）").strip().lower()
+                if ans not in ("yes", "y"):
+                    self.out("已取消，没有写。")
+                    return
+        self.ensure_halt()
+        st, _, _ = self.d.sb(addr, val & 0xFF)
+        if st != ST_OK:
+            raise DbgError("写 0x%04X 失败：%s" % (addr, ST_NAME.get(st, st)))
+        self.cache.pop(addr, None)     # 缓存里的旧值立刻失效
+        self.out("0x%08X <- 0x%02X" % (addr, val & 0xFF))
 
     # `w m`（写内存，SB）有意留到下一版：协议支持，但不在这次的最小清单里。
     # 加的时候照 `read()` 的路子写 —— 越界拦截、`ensure_halt()`、`cache.pop(a, None)`
@@ -297,6 +383,21 @@ class Target:
                 hexs = hexs[:23] + "  " + hexs[23:]
             asc = "".join(chr(b) if 32 <= b < 127 else "." for b in row)
             self.out("%08x  %-49s  |%s|" % (addr + off, hexs, asc))
+
+    def cmd_wmem(self, args):
+        """write mem ADDR VAL —— 写一个字节（SB）。
+
+        只支持一个字节：协议里的 SB 就是一次一字节，不假装能做多字节写。
+        要成片写用 `load`（它走 BURST_W 流式，快得多）。
+        """
+        if len(args) < 2:
+            raise DbgError("用法：write mem ADDR VAL（ADDR/VAL 支持 10 / 0x1F；"
+                           "一次写一个字节）")
+        addr = parse_num(args[0])
+        val = parse_num(args[1])
+        if not 0 <= val <= 0xFF:
+            raise DbgError("VAL 要落在 0x00..0xFF（SB 一次一个字节），给的是 0x%X" % val)
+        self.write_byte(addr, val)
 
     def cmd_dis(self, args):
         if not args:
@@ -411,7 +512,11 @@ class Target:
         if base != 0:
             self.out("⚠ 镜像不从 0 开始，而 RESET 之后 CPU 是从 PC=0 取指的")
         if base + len(img) > RAM_LIMIT:
-            raise DbgError("镜像超出 RAM 窗口 0x%04X" % RAM_LIMIT)
+            # 这一条**不**跟着"内存与 IO 平等"一起放开：程序镜像按定义就得落在
+            # RAM 里，下载到外设寄存器上没有意义而且有害。
+            raise DbgError("程序镜像超出 RAM 窗口（0x%08X..0x%08X > 0x%04X）—— "
+                           "镜像必须落在 RAM 里；MMIO 虽然现在可读写，但不是放程序的地方"
+                           % (base, base + len(img) - 1, RAM_LIMIT))
 
         self.ensure_halt()
         cnt, bsum, n, st = self.d.burst_w(base, img)
@@ -459,12 +564,6 @@ class Target:
                            "要补需要改 RTL（doc/debug-system-design.md 的 P1）" % why)
         return fn
 
-    # 协议支持、但按约定不在这一版里的
-    def _not_yet(self, why):
-        def fn(args):
-            raise DbgError("%s —— 本版有意没做（协议本身支持，属于下一版）" % why)
-        return fn
-
     def dispatch(self):
         """命令表：名字 -> 处理函数。缩写与 tbs/debugger-v2/DESIGN.md 对齐。"""
         return {
@@ -477,11 +576,10 @@ class Target:
             "dump": self.cmd_dump, "d": self.cmd_dump,
             "dis": self.cmd_dis,
             "load": self.cmd_load, "l": self.cmd_load,
+            "wmem": self.cmd_wmem,
+            # `w` / `write` 单独敲（没带子命令）：给出正确用法，别只说"不认识"
+            "w": self.cmd_wmem, "write": self.cmd_wmem,
             "quit": None, "q": None,
-
-            # 本版有意没做
-            "wmem": self._not_yet("write mem（写内存）"),
-            "w": self._not_yet("write（写内存 / 写寄存器）"),
 
             # 协议层就没有的能力
             "reg": self._unsupported("读/写通用寄存器"),
@@ -730,6 +828,10 @@ def main():
     ap.add_argument("--script", metavar="FILE",
                     help="从文件逐行读命令（非交互；失败即停并置退出码 1）")
     ap.add_argument("-v", "--verbose", action="store_true", help="打印每笔原始字节")
+    ap.add_argument("-y", "--yes", action="store_true",
+                    help="写 MMIO 时不再逐个确认。默认会拦下来问一次 —— "
+                         "写外设可能触发中断 / 改所有权 / 直接点亮 LED，"
+                         "一次地址笔误的代价和写 RAM 不是一个量级")
     ap.add_argument("--no-connect", action="store_true",
                     help="离线模式：不连板子，起一个只会报错的替身目标。"
                          "界面 / Tab 补全 / help 可用，碰总线的一律报错。"
@@ -738,10 +840,10 @@ def main():
 
     if args.no_connect:
         print("--no-connect：离线模式，不连板子（界面可用；碰总线的一律报错）")
-        tgt = Target(OfflineDbg(), "(离线)")
+        tgt = Target(OfflineDbg(), "(离线)", assume_yes=args.yes)
     else:
         d, port = connect(args.port, args.baud, args.tries, args.verbose)
-        tgt = Target(d, port)
+        tgt = Target(d, port, assume_yes=args.yes)
 
     if args.script:
         with open(args.script) as f:
