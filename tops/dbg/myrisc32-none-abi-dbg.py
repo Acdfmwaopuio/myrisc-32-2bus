@@ -1,0 +1,760 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""myrisc32-none-abi-dbg.py -- 板上 DM 的交互式主机端调试终端（gdb 式单行 REPL）
+
+    python3 tops/dbg/myrisc32-none-abi-dbg.py                 # 自动找串口
+    python3 tops/dbg/myrisc32-none-abi-dbg.py --port /dev/ttyUSB1
+    python3 tops/dbg/myrisc32-none-abi-dbg.py --script t.mrdb  # 非交互跑脚本
+    echo 'ping' | python3 tops/dbg/myrisc32-none-abi-dbg.py    # stdin 不是 tty 时自动走脚本模式
+
+它是什么、不是什么
+------------------
+它**不是** gdb 的替代品。板上的 DM（tops/dbg/dbg.v）一共只有七个操作：
+
+        PING / LB / SB / HALT / RESUME / RESET / BURST_W
+
+换成人话：一个带 CPU 运行控制的**字节级内存窥视孔 + 流式下载器**。
+没有读寄存器、没有读 PC、没有单步、没有断点 —— 这是**协议层**就没有，
+不是没接出来（要补得动 RTL，见 doc/debug-system-design.md 的 P1）。
+
+所以本终端的定位是「下载 / 检查 / 戳内存 + 本地反汇编」。其中 `dis` 是
+唯一能"看见程序在干什么"的手段：读不到 PC，但能读到指令内存，然后在
+主机侧反汇编出来。
+
+一个决定形态的事实：写快读慢
+----------------------------
+    BURST_W（流式写）  载荷一口气发完     ≈ 0.1 ms/字节
+    LB（一次一字节读） 10+1+6 = 16 字节  ≈ 1.4 ms/字节   <- 差 15 倍
+
+协议里**只有流式写、没有流式读**。所以：下载一个程序很快，把 RAM 读出来
+很慢（64KB 要 100 秒以上）。波特率由比特流里的 dbg_reload 定死，不改 RTL
+动不了。本终端的应对是**读缓存**（同一次会话里重复看同一片区域免费）和
+**`dis`/`d m` 默认只读一小段**，另外 `save` 可以把一段 RAM 落盘，之后在
+本机随便看。
+
+复用而不是重造
+--------------
+帧编解码、整笔重传、BL616 控制台自愈、hex 解析、汇编调用全都在
+`dbg_host.py` 里，本文件直接 import，**一行都不改 dbg_host.py**。
+
+命令（与 tbs/debugger-v2/DESIGN.md 的 s/n/r/d/w/b 命名保持同一套肌肉记忆）
+-------------------------------------------------------------------------
+    help / h                    本帮助
+    ping / p                    链路存活
+    stat / st                   本地状态：串口 / 停机态 / 缓存 / 重传计数
+    halt                        掐停 CPU（状态保留）
+    cont / c                    放开 CPU，原地继续
+    reset / rs                  复位 CPU 并从 PC=0 跑起来（⚠ 不复位从机）
+    dump mem ADDR [CNT] / d m   十六进制 + ASCII 转储（默认 64 字节，带缓存）
+    dis ADDR [CNT]              读指令内存并**本地反汇编**（默认 64 字节）
+    load FILE / l               汇编/编译并流式下载（.s / .c / .hex）
+
+协议里没有、但保留名字并明确报错的命令（保住肌肉记忆，也把能力缺口写在脸上）：
+    d r（读寄存器） n / s（单步） b（断点） j（改 PC） wv（VCD）
+    —— 全部回一句"本协议不支持"，而不是让它静默消失。
+
+几条硬边界（协议决定的，改不了）
+--------------------------------
+1. **碰总线的命令都必须先停机**，否则 DM 回 NOT_HALT。本终端会自动停机并
+   打印 `[已自动停机]`，然后记住原状态，`c` 能放回去。
+2. **地址必须 < RAM_LIMIT = 0x8000**。MMIO 完全够不到 —— 想从主机直接读
+   0xFFFFF800 看 GPIO 是做不到的（被回 BAD_ADDR）。要看外设只能走
+   `gpio_check.py` 那套"程序自己读、结果写回 RAM"。
+3. **RESET 只复位 CPU、不复位从机**（doc/debug-system-design.md §7.12）：
+   换程序时 gpio_reg.odr / intr_ctrl 的挂起位都还是上一支程序的残留值。
+"""
+
+import argparse
+import contextlib
+import glob
+import io
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, _HERE)
+
+# 复用 dbg_host.py 的传输层与编解码 —— 不重复实现，也不改它一行
+from dbg_host import (Dbg, ST_OK, ST_NOT_HALT, ST_NAME, PING_MAGIC,   # noqa: E402
+                      RAM_LIMIT, load_hex, image_bytes, build_program)
+
+ROOT = os.path.dirname(os.path.dirname(_HERE))
+AS = os.path.join(ROOT, "tools/assembler/bin/myrisc32-none-abi-as")
+
+# LB 一个来回 16 字节 @115200 = 1.39ms；加上 USB 往返和 DM 处理，按 1.45ms 估
+LB_SEC_PER_BYTE = 1.45e-3
+
+HEXDUMP_DEFAULT = 64
+DIS_DEFAULT = 64
+# 逐字节回读校验的开销上限：超过这个字节数就只查 sum16（免费）并说明
+VERIFY_FULL_MAX = 512
+
+# 分支类指令（本地反汇编时给它们补上目标地址；汇编器的反汇编器只标了 jal）
+BRANCHES = ("beq", "bneq", "bgt", "blt", "bge", "ble")
+
+HISTORY = os.path.expanduser("~/.myrisc32-dbg-history")
+
+
+class DbgError(Exception):
+    """命令失败。交互模式打印后继续，脚本模式据此置退出码。"""
+
+
+# ---------------------------------------------------------------- 小工具
+def parse_num(s):
+    """接受十进制 / 0x 十六进制 / 负数"""
+    s = s.strip()
+    try:
+        neg = s.startswith("-")
+        v = int(s[1:] if neg else s, 0)
+        return -v if neg else v
+    except ValueError:
+        raise DbgError("不是合法的数：%r（支持 10 / 0x1F / -4）" % s)
+
+
+def fmt_eta(n):
+    """按 LB 速率给个耗时预估，免得用户以为卡死了"""
+    s = n * LB_SEC_PER_BYTE
+    return "%.1f 秒" % s if s < 60 else "%.1f 分钟" % (s / 60.0)
+
+
+# ---------------------------------------------------------------- 目标
+class OfflineDbg:
+    """没有板子时的替身（--no-connect）：让 REPL / Tab 补全 / help 能跑起来。
+
+    只为"界面与命令解析"服务。**所有碰总线的操作一律报错，绝不假装成功** ——
+    假装成功会让无板测试给出假信心（这条和"离线 UI 测试"是同一件事的两面）。
+    """
+
+    baud = 0
+    n_retry = 0
+
+    def _offline(self, *a, **k):
+        raise DbgError("离线模式（--no-connect）：这里没有板子，这条命令不执行")
+
+    ping = halt = resume = reset = lb = sb = burst_w = cmd = _offline
+
+    def drain(self, t=0.05):
+        pass
+
+
+class Target:
+    """一个连着 DM 的板子。
+
+    职责：维持"现在到底停没停"这个状态、给读加缓存、在协议要求时自动停机。
+    ⚠ 这里的 halted 只是**我们最后一次操作的结果**，不是实时的：
+      你按了板上复位键，本进程是不知道的。`stat` 会用 LB(0) 重新探一次。
+    """
+
+    def __init__(self, d, port, out=print):
+        self.d = d
+        self.port = port
+        self.out = out
+        self.cache = {}          # addr -> byte，纯读缓存
+        self.halted = None       # None=未知 / True / False
+        self.auto_halted = False  # 本次停机是不是我们自动做的
+
+    # ------------------------------------------------------------ 状态
+    def probe_halt(self):
+        """用 LB(0) 探活，不改任何状态。
+
+        CPU 跑着时 DM 回 NOT_HALT，停着时回 OK —— 这正好是个真状态探针，
+        比纯记账可靠（不依赖本进程记没记对）。
+        """
+        st, _, _ = self.d.lb(0)
+        if st == ST_OK:
+            self.halted = True
+        elif st == ST_NOT_HALT:
+            self.halted = False
+        else:
+            self.halted = None
+        return self.halted
+
+    def ensure_halt(self):
+        """协议规定碰总线前必须先停机；没停就自动停，并明说。"""
+        if self.halted is None:
+            self.probe_halt()
+        if self.halted:
+            return
+        st, _, _ = self.d.halt()
+        if st != ST_OK:
+            raise DbgError("HALT 失败：%s" % ST_NAME.get(st, st))
+        self.halted = True
+        self.auto_halted = True
+        self.out("[已自动停机]（协议要求碰总线前必须先停；`c` 放回去）")
+
+    def invalidate(self):
+        """清空读缓存。
+
+        `load`/`reset` 之后必须清 —— 否则"逐字节回读校验"会读到自己缓存里的
+        旧值，等于没校验。整体清空足够便宜（就是个 dict.clear），而且语义最不容易错。
+        """
+        self.cache.clear()
+
+    # ------------------------------------------------------------ 读写
+    def read(self, addr, n, progress=True):
+        """逐字节 LB 读（带缓存）。这里是全部慢的来源。"""
+        if addr < 0 or addr + n > RAM_LIMIT:
+            raise DbgError("读越界：0x%04X..0x%04X，RAM 窗口是 0x0000..0x%04X"
+                           "（DM 会把 >= 0x%04X 的地址回 BAD_ADDR）"
+                           % (addr, addr + n - 1, RAM_LIMIT - 1, RAM_LIMIT))
+        self.ensure_halt()
+
+        todo = [a for a in range(addr, addr + n) if a not in self.cache]
+        if todo and progress and n > 256:
+            self.out("  读取 %d 字节（其中 %d 字节要走串口，约 %s）…"
+                     % (n, len(todo), fmt_eta(len(todo))))
+
+        buf = bytearray(n)
+        done = 0
+        for i in range(n):
+            a = addr + i
+            v = self.cache.get(a)
+            if v is None:
+                st, dat, _ = self.d.lb(a)
+                if st != ST_OK:
+                    raise DbgError("读 0x%04X 失败：%s" % (a, ST_NAME.get(st, st)))
+                v = dat & 0xFF
+                self.cache[a] = v
+                done += 1
+                if progress and n > 256 and done % 256 == 0 and sys.stdout.isatty():
+                    self.out("    … %d/%d" % (done, len(todo)))
+            buf[i] = v
+        return bytes(buf)
+
+    # `w m`（写内存，SB）有意留到下一版：协议支持，但不在这次的最小清单里。
+    # 加的时候照 `read()` 的路子写 —— 越界拦截、`ensure_halt()`、`cache.pop(a, None)`
+    # 三件事，语义都已经被验证过了。
+
+    # ------------------------------------------------------------ 命令
+    def cmd_ping(self, args):
+        st, dat, n = self.d.ping()
+        if st != ST_OK or dat != PING_MAGIC:
+            raise DbgError("PING 失败：status=%s data=%08x"
+                           % (ST_NAME.get(st, st), dat or 0))
+        self.out("链路 OK：PING -> %08x（%s，重传 %d 次）"
+                 % (dat, self.port, n - 1))
+
+    def cmd_stat(self, args):
+        h = self.probe_halt()
+        run = {True: "HALTED（已停机）", False: "RUNNING（跑着）",
+               None: "未知（探活失败）"}[h]
+        self.out("串口      : %s @ %d baud" % (self.port, self.d.baud))
+        self.out("CPU       : %s" % run)
+        self.out("读缓存    : %d 字节" % len(self.cache))
+        self.out("重传计数  : %d 次（板载串口无 CRC，整笔重发是正常兜底）"
+                 % self.d.n_retry)
+        if self.auto_halted:
+            self.out("          （当前停机是本终端自动做的，`c` 可放回去）")
+
+    def cmd_halt(self, args):
+        st, _, _ = self.d.halt()
+        if st != ST_OK:
+            raise DbgError("HALT 失败：%s" % ST_NAME.get(st, st))
+        self.halted = True
+        self.auto_halted = False
+        self.out("已停机（状态保留，`c` 原地继续）")
+
+    def cmd_cont(self, args):
+        st, _, _ = self.d.resume()
+        if st != ST_OK:
+            raise DbgError("RESUME 失败：%s" % ST_NAME.get(st, st))
+        self.halted = False
+        self.auto_halted = False
+        self.out("已放开时钟，CPU 从当前位置继续")
+
+    def cmd_reset(self, args):
+        st, _, _ = self.d.reset()
+        if st != ST_OK:
+            raise DbgError("RESET 失败：%s" % ST_NAME.get(st, st))
+        self.halted = False          # RESET 会放开时钟、从 PC=0 开跑
+        self.auto_halted = False
+        self.invalidate()            # 从机不复位但 CPU 会重写 RAM，缓存不再可信
+        self.out("已复位并从 PC=0 开始跑")
+        self.out("⚠ RESET 只复位 CPU、不复位从机：gpio_reg.odr / 中断挂起位都还是"
+                 "上一支程序留下的值（doc/debug-system-design.md §7.12）")
+
+    def cmd_dump(self, args):
+        if not args:
+            raise DbgError("用法：dump mem ADDR [CNT]")
+        addr = parse_num(args[0])
+        cnt = parse_num(args[1]) if len(args) > 1 else HEXDUMP_DEFAULT
+        if cnt <= 0:
+            raise DbgError("CNT 要 > 0")
+        if cnt > 256:
+            self.out("（%d 字节要 %s；只有没缓存过的字节才会真的走串口）"
+                     % (cnt, fmt_eta(cnt)))
+        data = self.read(addr, cnt)
+
+        for off in range(0, cnt, 16):
+            row = data[off:off + 16]
+            hexs = " ".join("%02x" % b for b in row)
+            # 中间空一格，8 字节一切，方便肉眼对位
+            if len(row) > 8:
+                hexs = hexs[:23] + "  " + hexs[23:]
+            asc = "".join(chr(b) if 32 <= b < 127 else "." for b in row)
+            self.out("%08x  %-49s  |%s|" % (addr + off, hexs, asc))
+
+    def cmd_dis(self, args):
+        if not args:
+            raise DbgError("用法：dis ADDR [CNT]")
+        addr = parse_num(args[0])
+        cnt = parse_num(args[1]) if len(args) > 1 else DIS_DEFAULT
+        if cnt <= 0:
+            raise DbgError("CNT 要 > 0")
+        if cnt % 4:
+            cnt = (cnt + 3) & ~3
+            self.out("（指令固定 4 字节，CNT 已对齐到 %d）" % cnt)
+        data = self.read(addr, cnt)
+
+        # 清掉上一条 dis 留下的基址，免得万一有指令没带 `// @addr` 时
+        # 拿旧地址去换算分支目标（反汇编器目前每条都带，但别指望这个）
+        Target._cur_addr = None
+
+        # 喂给汇编器的反汇编器：写成它自己的 byte-level hex 格式（@addr + 每行一字节）
+        fd, hexpath = tempfile.mkstemp(suffix=".hex", prefix="mrdb_dis_")
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write("@%08X\n" % addr)
+                for b in data:
+                    f.write("%02X\n" % b)
+            if not os.path.exists(AS):
+                raise DbgError("找不到反汇编器 %s（先 make -C tools/assembler）" % AS)
+            r = subprocess.run([AS, "-d", hexpath, "--no-abi"],
+                               capture_output=True, text=True)
+            if r.returncode != 0:
+                raise DbgError("反汇编失败：\n%s%s" % (r.stdout, r.stderr))
+            text = r.stdout
+        finally:
+            try:
+                os.unlink(hexpath)
+            except OSError:
+                pass
+
+        self.out("反汇编 0x%04X..0x%04X（从板上 RAM 读回，不是本地镜像）："
+                 % (addr, addr + cnt - 1))
+        for line in text.splitlines():
+            # 去掉反汇编器自己的标题和末尾统计，本终端自己给头
+            if line.startswith("// Disassembly of") or re.match(r"^//\s*\d+\s*条指令", line):
+                continue
+            self.out(self._annotate_branch(line))
+
+    @staticmethod
+    def _annotate_branch(line):
+        """把控制流目标统一标注成 `\\t// -> @XXXXXXXX`。
+
+        汇编器的反汇编器**只标了 jal**（`jal r0, r0, -40  // -> @000C`），
+        分支只给原始偏移（`bneq r2, r0, -16`）—— 不换算就基本没法读。
+        偏移是相对**本条指令自身地址**的（实测 led_flow：0x28 处 bneq -16 -> 0x18，
+        0x30 处 beq +8 -> 0x38），所以从上一行的 `// @addr` 取基址。
+        顺便把 jal 那行也规整成同样宽度，免得一条清单里两种格式。
+        """
+        # 地址标记行：记下来当基址，本身原样输出
+        m = re.match(r"^\s*//\s*@([0-9A-Fa-f]{8})\s*$", line)
+        if m:
+            Target._cur_addr = int(m.group(1), 16)
+            return line
+
+        # 反汇编器自己标好的 jal 目标：只规整格式
+        m = re.match(r"^(.*?)\s*//\s*->\s*@([0-9A-Fa-f]+)\s*$", line)
+        if m:
+            return "%s\t// -> @%08X" % (m.group(1), int(m.group(2), 16))
+
+        # 分支：本地换算绝对地址
+        m = re.match(r"^(\s*(?:%s)\s+\S+,\s*\S+,\s*)(-?\d+)\s*$"
+                     % "|".join(BRANCHES), line)
+        if m:
+            base = Target._cur_addr
+            if base is not None:
+                return "%s\t// -> @%08X" % (line.rstrip(), base + int(m.group(2)))
+        return line
+
+    _cur_addr = None
+
+    def cmd_load(self, args):
+        if not args:
+            raise DbgError("用法：load FILE（.s 汇编 / .c 走 C 工具链 / .hex 现成镜像）")
+        src = args[0]
+        if not os.path.exists(src):
+            raise DbgError("找不到 %s" % src)
+
+        # ⚠ 用**唯一**临时路径，并且**必须取 build_program 的返回值**。
+        #
+        #   build_program() 对 .hex/.mem 输入是"原样当镜像用"——直接 return src，
+        #   **不会往 out_hex 里写任何东西**。（dbg_host.py 自己是
+        #   `hex_path = build_program(src, out)` 再用返回值的，它没这个问题。）
+        #
+        #   忽略返回值就会去读一个固定路径的旧文件，现象极其难查：
+        #   下载"成功"、count 和 sum16 全对上、逐字节回读也全等 —— 因为板上下载的
+        #   和拿来比对的基准都是那份陈旧镜像。校验链路完好，错的是"要下载什么"。
+        #   实测踩过：`l build/gpio_blink.hex`（44 字节 / sum16 0x0C21）实际下载了
+        #   上一次 load 留下的 led_flow（64 字节 / sum16 0x0F42）。
+        fd, hexpath = tempfile.mkstemp(suffix=".hex", prefix="mrdb_load_")
+        os.close(fd)
+        try:
+            built = build_program(src, hexpath)
+            if built != hexpath:
+                # .hex/.mem 这条路：把**真正读的**文件打出来，免得再被同一类问题骗过去
+                self.out("（.hex/.mem 直接当镜像：读的是 %s）" % built)
+            mem = load_hex(built)
+        finally:
+            try:
+                os.unlink(hexpath)
+            except OSError:
+                pass
+        base, img = image_bytes(mem)
+        self.out("镜像 %d 字节，地址 0x%08X..0x%08X"
+                 % (len(img), base, base + len(img) - 1))
+        if base != 0:
+            self.out("⚠ 镜像不从 0 开始，而 RESET 之后 CPU 是从 PC=0 取指的")
+        if base + len(img) > RAM_LIMIT:
+            raise DbgError("镜像超出 RAM 窗口 0x%04X" % RAM_LIMIT)
+
+        self.ensure_halt()
+        cnt, bsum, n, st = self.d.burst_w(base, img)
+        want_sum = sum(img) & 0xFFFF
+        if st != ST_OK or cnt != len(img) or bsum != want_sum:
+            raise DbgError("BURST_W 失败：status=%s count=%s sum16=%s，期望 count=%d sum16=0x%04X"
+                           % (ST_NAME.get(st, st), cnt, bsum, len(img), want_sum))
+        self.invalidate()
+        self.out("流式下载 OK：%d 字节，count=%d sum16=0x%04X（重传 %d 次）"
+                 % (len(img), cnt, bsum, n - 1))
+
+        # DM 的 sum16 只证明"串口收到的字节对"，不证明"真的落进 RAM 了"。
+        # 再逐字节回读一遍才是实证，但要按 1.4ms/字节付费，所以小镜像才做。
+        if len(img) <= VERIFY_FULL_MAX:
+            bad = []
+            for k, v in enumerate(img):
+                st2, dat, _ = self.d.lb(base + k)
+                if st2 != ST_OK or (dat & 0xFF) != v:
+                    bad.append("0x%04X: 写 %02X 读 %s" % (base + k, v, dat))
+                    if len(bad) >= 4:
+                        break
+            if bad:
+                raise DbgError("逐字节回读不一致（最多列 4 处）：\n        "
+                               + "\n        ".join(bad))
+            self.out("逐字节回读 OK：%d 字节全等" % len(img))
+        else:
+            self.out("（%d 字节 > %d，跳过逐字节回读；sum16 已对上。"
+                     "要强校验请改用小镜像或自行 dump 比对）"
+                     % (len(img), VERIFY_FULL_MAX))
+
+        self.out("CPU 仍停机。`rs` 从头跑，或 `c` 原地继续。"
+                 "（协议读不到 PC，所以现在停在哪只能推断）")
+
+    def cmd_help(self, args):
+        # 直接从模块 docstring 里取"命令"那一节，免得帮助和实现两处各写一份
+        doc = __doc__ or ""
+        m = re.search(r"^命令（.*?\n-+\n(.*?)\n\n", doc, re.S | re.M)
+        self.out(m.group(1) if m else "（帮助文本没取到，见本文件顶部注释）")
+
+    # 保留名字但本协议做不到的 —— 明确报错，别让它静默消失
+    def _unsupported(self, why):
+        def fn(args):
+            raise DbgError("本协议不支持：%s\n"
+                           "  DM 只有 PING/LB/SB/HALT/RESUME/RESET/BURST_W 七个操作；"
+                           "要补需要改 RTL（doc/debug-system-design.md 的 P1）" % why)
+        return fn
+
+    # 协议支持、但按约定不在这一版里的
+    def _not_yet(self, why):
+        def fn(args):
+            raise DbgError("%s —— 本版有意没做（协议本身支持，属于下一版）" % why)
+        return fn
+
+    def dispatch(self):
+        """命令表：名字 -> 处理函数。缩写与 tbs/debugger-v2/DESIGN.md 对齐。"""
+        return {
+            "help": self.cmd_help, "h": self.cmd_help,
+            "ping": self.cmd_ping, "p": self.cmd_ping,
+            "stat": self.cmd_stat, "st": self.cmd_stat,
+            "halt": self.cmd_halt,
+            "cont": self.cmd_cont, "c": self.cmd_cont,
+            "reset": self.cmd_reset, "rs": self.cmd_reset,
+            "dump": self.cmd_dump, "d": self.cmd_dump,
+            "dis": self.cmd_dis,
+            "load": self.cmd_load, "l": self.cmd_load,
+            "quit": None, "q": None,
+
+            # 本版有意没做
+            "wmem": self._not_yet("write mem（写内存）"),
+            "w": self._not_yet("write（写内存 / 写寄存器）"),
+
+            # 协议层就没有的能力
+            "reg": self._unsupported("读/写通用寄存器"),
+            "exec": self._unsupported("单步执行（协议没有 step）"),
+            "n": self._unsupported("单步执行（协议没有 step）"),
+            "s": self._unsupported("单步执行（协议没有 step）"),
+            "break": self._unsupported("断点（协议没有断点比较器）"),
+            "b": self._unsupported("断点（协议没有断点比较器）"),
+            "jmp": self._unsupported("改 PC（协议没有 SET_PC）"),
+            "j": self._unsupported("改 PC（协议没有 SET_PC）"),
+            "wave": self._unsupported("VCD 导出（只有仿真侧有）"),
+            "wv": self._unsupported("VCD 导出（只有仿真侧有）"),
+        }
+
+
+# ---------------------------------------------------------------- 命令解析
+def split_cmd(line):
+    """把一行切成 (命令名, 参数)，并处理 `dump mem` / `d m` 这种两级写法。
+
+    返回 (name, args, sub)：sub 是二级子命令（dump/write 用），其余为 None。
+    """
+    toks = line.split()
+    if not toks:
+        return None, [], None
+    name, rest = toks[0], toks[1:]
+    # `d m ADDR CNT` / `dump mem ADDR CNT`：
+    # 把命令名统一成 dump，二级词收进 args[0] 之前的标志位
+    sub = None
+    if name in ("d", "dump") and rest and rest[0] in ("m", "mem"):
+        name, sub, rest = "dump", "mem", rest[1:]
+    elif name in ("d", "dump") and rest and rest[0] in ("r", "reg"):
+        name, sub, rest = "reg", "reg", rest[1:]
+    elif name in ("w", "write") and rest and rest[0] in ("m", "mem"):
+        name, sub, rest = "wmem", "mem", rest[1:]
+    return name, rest, sub
+
+
+# ---------------------------------------------------------------- REPL
+def exec_command(fn, args):
+    """跑一条命令，把各种失败统一成 DbgError，并且**只打印一遍**。
+
+    为什么需要这层：`dbg_host.py` 的 `assemble()` / `compile_c()` 失败时用
+    `sys.exit(消息)` 报错，而 `sys.exit` 会自己往 stderr 打一遍 —— 我们不截
+    就变成"同一条汇编错误显示两次"。这里把它转成 DbgError，由调用方带 `!!`
+    前缀打一次。
+    """
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err):
+            fn(args)
+    except SystemExit as e:
+        detail = e.code if isinstance(e.code, str) else ""
+        detail = detail.strip() or err.getvalue().strip()
+        raise DbgError(detail or "命令中止（无更多信息）")
+
+
+def run_repl(tgt):
+    cmds = tgt.dispatch()
+    try:
+        import readline
+    except ImportError:
+        readline = None
+
+    if readline:
+        try:
+            readline.read_history_file(HISTORY)
+        except OSError:
+            pass
+        readline.set_history_length(500)
+
+        # ⚠ readline 默认把 '/' 也算词边界（实测 delims =
+        #   ' \t\n`~!@#$%^&*()-=+[{]}\\|;:\'",<>/?'，斜杠确实在里面）。
+        #   不改的话，在 `l build/` 上按 Tab，它交给补全器的 text 只有斜杠
+        #   **后面**那截（这里是空串），于是 glob('*') 变成列当前目录 ——
+        #   现象就是"Tab 完全无视我敲的路径"。
+        #
+        #   而且这**不能**靠在补全器里自己重算词首来绕：readline 会拿它自己
+        #   的 begidx/endidx 去替换文本，我返回的 `build/gpio_blink.hex`
+        #   会被插到斜杠**后面**，变成 `l build/build/gpio_blink.hex`。
+        #   必须让它的词边界和我的一致，所以这里从 delims 里拿掉 '/'。
+        readline.set_completer_delims(
+            readline.get_completer_delims().replace("/", ""))
+
+        def completer(text, state):
+            if readline.get_begidx() == 0:
+                # 光标还在第一个词里 -> 补命令名
+                opts = [c for c in sorted(cmds) if c.startswith(text)]
+            else:
+                # 越过空格 -> 按文件路径补
+                opts = []
+                for p in sorted(glob.glob(text + "*")):
+                    b = os.path.basename(p)
+                    # 前缀里没写点，就不列隐藏项（跟 bash 的习惯一致）
+                    if b.startswith(".") and not os.path.basename(text).startswith("."):
+                        continue
+                    # 目录补上 '/'，否则补完还得自己敲一下才能继续往下补
+                    opts.append(p + "/" if os.path.isdir(p) else p)
+            return opts[state] if state < len(opts) else None
+
+        readline.set_completer(completer)
+
+        # 候选列表只打**文件名**，不打目录前缀（对齐 bash / gdb 的观感）。
+        #
+        # readline 默认把补全器返回的字符串**原样回显**，所以 `l /tmp/<Tab><Tab>`
+        # 会打成 /tmp/a.vvp、/tmp/b.vvp ……；而 bash 打的是 a.vvp、b.vvp。
+        # 差别只在**显示**上 —— 返回给 readline 用于插入的必须仍是带路径的完整串，
+        # 否则补完变成 `l a.vvp`，命令直接错。所以这里用显示钩子单独排版。
+        def display_matches(substitution, matches, longest):
+            names = [os.path.basename(m.rstrip("/")) or m for m in matches]
+            width = shutil.get_terminal_size((80, 24)).columns
+            cell = max(len(n) for n in names) + 2
+            ncol = max(1, width // cell)
+            nrow = (len(names) + ncol - 1) // ncol
+            print()
+            for r in range(nrow):
+                # 列优先排列（和 ls / readline 一样），竖着读更顺
+                print("".join(n.ljust(cell) for n in names[r::nrow]).rstrip())
+
+        if hasattr(readline, "set_completion_display_matches_hook"):
+            readline.set_completion_display_matches_hook(display_matches)
+
+        readline.parse_and_bind("tab: complete")
+
+    tgt.out("myrisc32-none-abi-dbg —— 板上 DM 调试终端。`help` 看命令，`q` 退出。")
+    tgt.out("")
+
+    while True:
+        try:
+            line = input("(dbg) ")
+        except EOFError:
+            print()
+            break
+        except KeyboardInterrupt:
+            # 交互里 Ctrl+C 不当退出：只说一句，免得长 dump 时误杀会话
+            print("\n（Ctrl+C 已忽略；退出请用 `q`）")
+            continue
+
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        name, args, sub = split_cmd(line)
+        fn = cmds.get(name)
+        if fn is None and name in ("quit", "q"):
+            break
+        if fn is None:
+            print("!! 未知命令 %r；`help` 看命令表" % name)
+            continue
+        try:
+            exec_command(fn, args)
+        except DbgError as e:
+            print("!! %s" % e)
+
+    if readline:
+        try:
+            readline.write_history_file(HISTORY)
+        except OSError:
+            pass
+
+
+def run_script(tgt, src, echo):
+    """非交互跑一串命令。stdin 不是 tty 时自动走这条路 —— 也是回归测试的入口。
+
+    任何命令失败 -> 打印后**立刻停止**并返回 1，这样脚本的退出码有意义。
+    """
+    cmds = tgt.dispatch()
+    lines = src.readlines() if hasattr(src, "readlines") else src
+    bad = 0
+    for lineno, raw in enumerate(lines, 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if echo:
+            print("(dbg) %s" % line)
+        name, args, sub = split_cmd(line)
+        fn = cmds.get(name)
+        if name in ("quit", "q"):
+            break
+        if fn is None:
+            print("!! %d: 未知命令 %r" % (lineno, name))
+            bad += 1
+            break
+        try:
+            exec_command(fn, args)
+        except DbgError as e:
+            print("!! %d: %s" % (lineno, e))
+            bad += 1
+            break
+    return 1 if bad else 0
+
+
+# ---------------------------------------------------------------- 连接
+def connect(port, baud, tries, verbose):
+    """连上并 PING 通过。没给 --port 就自己找。
+
+    候选顺序 ttyUSB1 -> ttyUSB0 -> 其余：Tang Nano 20K 的 BL616 出两个口，
+    通常 if01-port0（UART 通道）是 ttyUSB1。只认真实存在的设备，
+    这样 Dbg() 里的 sys.exit 才不会被一堆"设备不存在"刷屏。
+    """
+    if port:
+        cands = [port]
+    else:
+        cands = []
+        for p in ("/dev/ttyUSB1", "/dev/ttyUSB0"):
+            if os.path.exists(p):
+                cands.append(p)
+        for p in sorted(glob.glob("/dev/ttyUSB*")):
+            if p not in cands:
+                cands.append(p)
+    if not cands:
+        sys.exit("找不到任何 /dev/ttyUSB*。板子插好了吗？")
+        return None, None
+
+    errs = []
+    for p in cands:
+        if not os.path.exists(p):
+            errs.append("%s: 设备不存在" % p)
+            continue
+        try:
+            d = Dbg(p, baud, tries, verbose)
+        except SystemExit as e:
+            errs.append("%s: 打开失败：%s" % (p, e))
+            continue
+        st, dat, n = d.ping()
+        if st == ST_OK and dat == PING_MAGIC:
+            return d, p
+        errs.append("%s: PING status=%s data=%s"
+                    % (p, ST_NAME.get(st, st), "----" if dat is None else "%08x" % dat))
+        try:
+            d.ser.close()
+        except Exception:
+            pass
+    sys.exit("候选串口都没连上 DM：\n    " + "\n    ".join(errs) + "\n"
+             "  依次查：① 板子上跑的是不是带 -D DBG 的比特流（掉电/按键复位就没了）；\n"
+             "          ② 调试器是不是停在 BL616 自己的控制台里（本工具会自动切回）；\n"
+             "          ③ 端口/波特率（本工具默认 115200，与比特流里的 dbg_reload 对应）")
+
+
+def main():
+    ap = argparse.ArgumentParser(
+        description="板上 DM 的交互式调试终端（gdb 式单行 REPL）",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="stdin 不是 tty 时会自动按脚本模式逐行执行，便于管道与回归测试。")
+    ap.add_argument("--port", default=None, help="默认自动找 /dev/ttyUSB1 -> ttyUSB0")
+    ap.add_argument("--baud", type=int, default=115200)
+    ap.add_argument("--tries", type=int, default=10, help="单笔最多重传次数，默认 10")
+    ap.add_argument("--script", metavar="FILE",
+                    help="从文件逐行读命令（非交互；失败即停并置退出码 1）")
+    ap.add_argument("-v", "--verbose", action="store_true", help="打印每笔原始字节")
+    ap.add_argument("--no-connect", action="store_true",
+                    help="离线模式：不连板子，起一个只会报错的替身目标。"
+                         "界面 / Tab 补全 / help 可用，碰总线的一律报错。"
+                         "（dbg_ui_test.py 就是靠它做到不依赖板子的）")
+    args = ap.parse_args()
+
+    if args.no_connect:
+        print("--no-connect：离线模式，不连板子（界面可用；碰总线的一律报错）")
+        tgt = Target(OfflineDbg(), "(离线)")
+    else:
+        d, port = connect(args.port, args.baud, args.tries, args.verbose)
+        tgt = Target(d, port)
+
+    if args.script:
+        with open(args.script) as f:
+            return run_script(tgt, f, echo=args.script is not None)
+    if not sys.stdin.isatty():
+        return run_script(tgt, sys.stdin, echo=True)
+    run_repl(tgt)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print("\n中断。板子可能停在 HALT —— 重新跑本工具敲 `c`，或按板上按键复位。")
+        sys.exit(130)
