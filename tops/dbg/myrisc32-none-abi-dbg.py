@@ -41,21 +41,36 @@
 -------------------------------------------------------------------------
     help / h                    本帮助
     ping / p                    链路存活
-    stat / st                   本地状态：串口 / 停机态 / 缓存 / 重传计数
-    halt                        掐停 CPU（状态保留）
-    cont / c                    放开 CPU，原地继续
+    id                          能力位 + 版本 —— **判断板子上是哪版比特流**
+    stat / st                   本地状态 + 停机原因：串口 / 停机态 / 缓存 / 重传
+    一行可以写多条，用 `;` 隔开：`halt ; r`
+    halt [sync]                 掐停 CPU（状态保留）。`halt sync` 停在指令边界
+    cont / c [wait]             放开；**默认不等**，立刻回到提示符。
+                                `c wait` 才等停机，并把原因 + PC 打出来
     reset / rs                  复位 CPU 并从 PC=0 跑起来（⚠ 不复位从机）
     dump mem ADDR [CNT] / d m   十六进制 + ASCII 转储（默认 64 字节；
-                                RAM 带缓存，**MMIO 一律现读**）
+                                RAM 带缓存，**MMIO 一律现读**；
+                                大于 64 字节的连续 RAM 走**流式读**，快两个数量级）
     dis ADDR [CNT]              读指令内存并**本地反汇编**（默认 64 字节）
     load FILE / l               汇编/编译并流式下载（.s / .c / .hex）
     write mem ADDR VAL / w m    写**一个字节**（SB）。RAM 直接写；
                                 **落进 MMIO 会先拦下来问一次**（**默认开**，
                                 要关掉给命令行 `--no-mmio-confirm`）
-
-协议里没有、但保留名字并明确报错的命令（保住肌肉记忆，也把能力缺口写在脸上）：
-    d r（读寄存器） n / s（单步） b（断点） j（改 PC） wv（VCD）
-    —— 全部回一句"本协议不支持"，而不是让它静默消失。
+    reg / r / d r [NAME [VAL]]  读全部或单个架构状态；给 VAL 就是**写**
+                                （r0-r15 可写，PC 那一窗只读；写 r0 回 RDONLY）
+    p $pc                       打印一个状态（同 reg NAME）
+    stepi / si [N]              单步 N **条指令**（停在指令边界，总线干净）
+    stepm / smi [N]             单步 N 个**微指令**（能配 `reg mpc` 看微地址）
+    stepc / scy [N]             单步 N 个**时钟**（停点不自洽，只作超细观察）
+    abort                       把正在跑的目标停下来（就是 Ctrl-C 那条路）
+    break ADDR / b ADDR         下 PC 断点（槽 0；`bw`/`br` 下数据断点，槽 1/2）
+    b list                      列出断点（空槽也明说）
+    b del [N|all]               删槽 N（默认 0），或 `b del all` 全删
+                                **不需要停机**，跑着也能删/加；删完 `c` 就自由跑
+    jump ADDR / j ADDR          改 PC（同时把微码时序复位回取指公操作）
+    runto ADDR                  临时断点 + 跑（step over 用）
+    wd [N]                      运行看门狗：N 个时钟拍后自动停（0 = 关）
+    x / ADDR [CNT]              同 `d m`（gdb 的习惯叫法）
 
 几条硬边界（协议决定的，改不了）
 --------------------------------
@@ -84,13 +99,17 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _HERE)
 
 # 复用 dbg_host.py 的传输层与编解码 —— 不重复实现，也不改它一行
 from dbg_host import (Dbg, ST_OK, ST_NOT_HALT, ST_NAME, PING_MAGIC,   # noqa: E402
-                      RAM_LIMIT, MMIO_BASE, load_hex, image_bytes, build_program)
+                      RAM_LIMIT, MMIO_BASE, load_hex, image_bytes, build_program,
+                      ST_EVT, ST_RDONLY, R_NAME, R_NONE, R_BP_PC, R_WP_WRITE,
+                      R_WP_READ, R_STEP_DONE, R_RUN_TMO, R_ABORT, R_HOST_HALT,
+                      REG_IDX, BP_PC, BP_WR, BP_RD, G_CYCLE, G_MICRO, G_INST)
 
 ROOT = os.path.dirname(os.path.dirname(_HERE))
 AS = os.path.join(ROOT, "tools/assembler/bin/myrisc32-none-abi-as")
@@ -172,7 +191,12 @@ class OfflineDbg:
     def _offline(self, *a, **k):
         raise DbgError("离线模式（--no-connect）：这里没有板子，这条命令不执行")
 
+    # ⚠ 每加一个 Dbg 的方法都要记得加到这里 —— 漏了的话离线敲那条命令会
+    #   AttributeError，而不是规规矩矩地说"这里是离线模式"。
     ping = halt = resume = reset = lb = sb = burst_w = cmd = _offline
+    id = stat = rreg = wreg = setpc = step = runto = abort = dmcfg = _offline
+    bp_set = bp_clr = bp_ctl = bp_addr = burst_r = regdump = _offline
+    read_all_regs = read_frame = _offline
 
     def drain(self, t=0.05):
         pass
@@ -277,6 +301,22 @@ class Target:
 
         todo = [a for a in range(addr, addr + n)
                 if (not cacheable(a)) or a not in self.cache]
+
+        # 快路：整段都在 RAM 里、缺口又够大时，一条流式读拿回来。
+        #   ⚠ 只对**内存**开这条路。MMIO 不可重复读、还有副作用，绝不能被流式抓走
+        #     （`cacheable()` 已经把 MMIO 排除了，这里再加一条上界判断做双保险）。
+        #   实测意义很大：16K 镜像的逐字节回读从 ~24s 降到 ~1s。
+        if n >= 64 and addr + n <= MMIO_BASE and len(todo) >= 64:
+            if progress:
+                self.out("  流式读 %d 字节…" % n)
+            st, payload = self.d.burst_r(addr, n)
+            if st == ST_OK and len(payload) == n:
+                for i, b in enumerate(payload):
+                    self.cache[addr + i] = b
+                todo = [a for a in todo if a not in self.cache]
+            else:
+                self.out("  （流式读失败：%s；退回逐字节，会慢一些）"
+                         % ST_NAME.get(st, st))
         if todo and progress and n > 256:
             self.out("  读取 %d 字节（其中 %d 字节要走串口，约 %s）…"
                      % (n, len(todo), fmt_eta(len(todo))))
@@ -336,6 +376,7 @@ class Target:
 
     # ------------------------------------------------------------ 命令
     def cmd_ping(self, args):
+        self._no_args(args, "")
         st, dat, n = self.d.ping()
         if st != ST_OK or dat != PING_MAGIC:
             raise DbgError("PING 失败：status=%s data=%08x"
@@ -349,6 +390,17 @@ class Target:
                None: "未知（探活失败）"}[h]
         self.out("串口      : %s @ %d baud" % (self.port, self.d.baud))
         self.out("CPU       : %s" % run)
+        st, s2, _ = self.d.stat()
+        if st == ST_OK and s2 is not None:
+            self.out("停机原因  : %s%s%s"
+                     % (R_NAME.get(s2["stop_reason"], s2["stop_reason"]),
+                        "  槽 %s" % ",".join(
+                            str(i) for i in range(4)
+                            if (s2["bp_hit_mask"] >> i) & 1)
+                        if s2["bp_hit_mask"] else "",
+                        "" if s2["at_boundary"] else "  （停点不在指令边界）"))
+            if s2["watchdog"]:
+                self.out("运行看门狗: 开")
         self.out("读缓存    : %d 字节" % len(self.cache))
         self.out("重传计数  : %d 次（板载串口无 CRC，整笔重发是正常兜底）"
                  % self.d.n_retry)
@@ -356,22 +408,48 @@ class Target:
             self.out("          （当前停机是本终端自动做的，`c` 可放回去）")
 
     def cmd_halt(self, args):
-        st, _, _ = self.d.halt()
+        """`halt` 异步停（可能停在总线忙的微步上）；`halt sync` 停在指令边界。
+
+        差别是实打实的：异步停机抓"卡在等总线"的现场时有用，但停点**不可复现**；
+        同步停机跑到下一个 `mpc==4`（取指公操作最后一行，那一拍总线是闲的），
+        于是 PC/mpc 每次都一样，`reg pc` 才有意义。
+        """
+        sync = bool(args) and args[0] in ("sync", "s")
+        if args and not sync:
+            raise DbgError("halt 只接受 `sync`（或不带参数）。多的：%s" % " ".join(args))
+        st, _, _ = self.d.halt(sync=sync)
         if st != ST_OK:
             raise DbgError("HALT 失败：%s" % ST_NAME.get(st, st))
         self.halted = True
         self.auto_halted = False
-        self.out("已停机（状态保留，`c` 原地继续）")
+        self.out("已停机（%s；状态保留，`c` 原地继续）"
+                 % ("同步：停在指令边界" if sync else "异步"))
 
     def cmd_cont(self, args):
+        """放开 CPU。**默认立刻回到提示符**，`c wait` 才等它停下。
+
+        为什么默认不等：交互里"放开"和"等它停"是两件事。默认等的话，
+        断点没命中（或程序是个死循环）时提示符就卡在那儿，看着像工具挂了，
+        还得 Ctrl-C。默认不等 + `stat` 随时能看状态，两个需求都不丢。
+        （`runto` 是例外：它语义上就是"跑到某处"，所以固定等。）
+        """
+        wait = bool(args) and args[0] in ("wait", "w")
+        if args and not wait:
+            raise DbgError("cont 只接受 `wait`（或不带参数）。多的：%s" % " ".join(args))
         st, _, _ = self.d.resume()
         if st != ST_OK:
             raise DbgError("RESUME 失败：%s" % ST_NAME.get(st, st))
         self.halted = False
         self.auto_halted = False
-        self.out("已放开时钟，CPU 从当前位置继续")
+        if not wait:
+            self.out("已放开时钟，CPU 从当前位置继续（不等；"
+                     "要看它停在哪用 `c wait` 或回头敲 `stat`）")
+            return
+        self.out("继续运行…（Ctrl-C 停下来）")
+        self._wait_stop()
 
     def cmd_reset(self, args):
+        self._no_args(args, "")
         st, _, _ = self.d.reset()
         if st != ST_OK:
             raise DbgError("RESET 失败：%s" % ST_NAME.get(st, st))
@@ -566,10 +644,272 @@ class Target:
                      "要强校验请改用小镜像或自行 dump 比对）"
                      % (len(img), VERIFY_FULL_MAX))
 
-        self.out("CPU 仍停机。`rs` 从头跑，或 `c` 原地继续。"
-                 "（协议读不到 PC，所以现在停在哪只能推断）")
+        self.out("CPU 仍停机。`rs` 从头跑，或 `c` 原地继续。")
+        st, pc, _ = self.d.rreg(REG_IDX["cur_pc"])
+        if st == ST_OK:
+            self.out("（PC = 0x%08X；想看全部状态敲 `r`）" % pc)
+
+    @staticmethod
+    def _no_args(args, usage):
+        """不接受参数的命令：多给了就报错。
+
+        ⚠ 这条是踩出来的：`halt ; r` 在 `;` 还不是分隔符的时候，`;` 和 `r`
+        被当成 `halt` 的多余参数**静默丢掉** —— 用户以为 `r` 执行了，其实没有，
+        而且屏幕上只有 `halt` 的输出，看上去一切正常。宁可报错。
+        """
+        if args:
+            raise DbgError("这条命令不接受参数（多的：%s）。%s"
+                           % (" ".join(args), usage))
+
+    # ---- P3 新增命令 ----
+    def cmd_id(self, args):
+        """ID：能力位 + 版本。
+
+        **这是判断"板子上到底是哪一版比特流"的唯一可靠办法** —— ping 在两版
+        上都通，`stat` 在旧固件上会静默退化成"只有本地信息"。
+        """
+        self._no_args(args, "")
+        st, info, n = self.d.id()
+        if st != ST_OK or not info:
+            if st is None:
+                raise DbgError(
+                    "ID 没有任何响应 —— 多半是**板子上还是 P2 那版比特流**：\n"
+                    "  旧固件的帧首重同步不认识 0x01，会把这个字节当噪声吃掉，\n"
+                    "  所以既不回 BAD_OP 也不回任何东西。请重新综合并下载（tops/dbg）。")
+            raise DbgError("ID 失败：status=%s" % ST_NAME.get(st, st))
+        caps = info["caps"]
+        allbits = [(0, "PC 断点"), (1, "数据 watchpoint"), (2, "SET_PC"),
+                   (3, "REG_WRITE"), (4, "STEP 三粒度"), (5, "异步事件"),
+                   (6, "BURST_R"), (7, "REG_DUMP"), (8, "同步停机"),
+                   (9, "RESET_ALL"), (10, "微码写"), (11, "微码断点")]
+        self.out("固件      : v%d.%d" % (info["major"], info["minor"]))
+        self.out("能力位    : 0x%04X" % caps)
+        for i in range(0, len(allbits), 4):
+            row = "  ".join("%-14s" % (nm if (caps >> b) & 1 else "(%s 无)" % nm)
+                            for b, nm in allbits[i:i + 4])
+            self.out("            " + row)
+
+    def _regname_to_idx(self, name):
+        n = name.strip().lower()
+        if n.startswith("$"):
+            n = n[1:]
+        if n in REG_IDX:
+            return REG_IDX[n]
+        if n.startswith("r") and n[1:].isdigit():
+            i = int(n[1:])
+            if 0 <= i <= 15:
+                return i
+        raise DbgError("不认识的状态名 %r（可用：r0-r15、" % name
+                       + "、".join(sorted(REG_IDX)) + "）")
+
+    def _idx_to_name(self, i):
+        if 0 <= i <= 15:
+            return "r%-2d" % i
+        for k, v in REG_IDX.items():
+            if v == i:
+                return k
+        return "?"
+
+    def _report_stop(self, s):
+        """把停机原因 + PC 打出来 —— 断点/单步之后最想看的就是这两样。"""
+        rs = R_NAME.get(s["stop_reason"], str(s["stop_reason"]))
+        st, pc, _ = self.d.rreg(REG_IDX["cur_pc"])
+        pcs = "0x%08X" % pc if (st == ST_OK and pc is not None) else "?"
+        extra = ""
+        if s["bp_hit_mask"]:
+            extra = "  断点槽 " + ",".join(
+                str(i) for i in range(4) if (s["bp_hit_mask"] >> i) & 1)
+        if not s["at_boundary"]:
+            extra += "  ⚠ 停点不在指令边界（异步 HALT/STEP_CYCLE）"
+        self.out("停机：%s  PC=%s%s" % (rs, pcs, extra))
+
+    def cmd_reg(self, args):
+        if args and args[0] in ("set",):
+            args = args[1:]
+        if len(args) >= 2:
+            # 写：reg r5 1234 / reg pc 100 —— PC 那一窗只读，协议会回 RDONLY
+            idx = self._regname_to_idx(args[0])
+            val = parse_num(args[1])
+            st, back, _ = self.d.wreg(idx, val)
+            if st == ST_RDONLY:
+                raise DbgError("%s 只读（改 PC 用 `jump`，改状态用内存/重下程序）"
+                               % self._idx_to_name(idx))
+            if st != ST_OK:
+                raise DbgError("写 %s 失败：%s"
+                               % (self._idx_to_name(idx), ST_NAME.get(st, st)))
+            self.out("%s <- 0x%08X" % (self._idx_to_name(idx), back or 0))
+            return
+        if args:
+            idx = self._regname_to_idx(args[0])
+            st, v, _ = self.d.rreg(idx)
+            if st != ST_OK:
+                raise DbgError("读 %s 失败：%s"
+                               % (self._idx_to_name(idx), ST_NAME.get(st, st)))
+            self.out("%-9s = 0x%08X" % (self._idx_to_name(idx), v))
+            return
+        self.ensure_halt()
+        st, words = self.d.read_all_regs()
+        if st != ST_OK or len(words) != 32:
+            raise DbgError("REGDMP 失败：%s" % ST_NAME.get(st, st))
+        for i in range(0, 16):
+            self.out("r%-2d = 0x%08X" % (i, words[i]))
+        self.out("PC       = 0x%08X   CUR_PC = 0x%08X" % (words[0x10], words[0x11]))
+        self.out("mpc      = 0x%03X      opcode = 0x%02X" % (words[0x12], words[0x13]))
+        self.out("flags    = 0x%02X       cpustat= 0x%X" % (words[0x16], words[0x17]))
+
+    def _do_step(self, gran, args, what):
+        n = parse_num(args[0]) if args else 1
+        if n <= 0:
+            raise DbgError("步数要 > 0")
+        self.ensure_halt()
+        st, d, _ = self.d.step(n, gran)
+        if st != ST_OK:
+            raise DbgError("%s 失败：%s" % (what, ST_NAME.get(st, st)))
+        s = {"stop_reason": d & 0xFF, "stop_code": (d >> 8) & 0xFF,
+             "bp_hit_mask": 0, "at_boundary": True}
+        self.out("已走 %d %s" % (n, what))
+        self._report_stop(s)
+
+    def cmd_stepi(self, args):
+        self._do_step(G_INST, args, "条指令")
+
+    def cmd_stepm(self, args):
+        self._do_step(G_MICRO, args, "个微指令")
+
+    def cmd_stepc(self, args):
+        self._do_step(G_CYCLE, args, "个时钟")
+
+    @staticmethod
+    def _bp_type_name(c):
+        return ("PC", "写", "读")[c & 3]
+
+    def cmd_bp(self, args):
+        if not args or args[0] in ("list", "l"):
+            n = 0
+            for i in range(4):
+                st, c, _ = self.d.bp_ctl(i)
+                if st != ST_OK or not ((c & 1) or (c & 2)):
+                    continue
+                st2, a, _ = self.d.bp_addr(i)
+                self.out("断点 %d: %-2s 0x%08X%s%s"
+                         % (i, self._bp_type_name(c), a or 0,
+                            "  临时" if (c & 4) else "",
+                            "" if (c & 1) else "  (未启用)"))
+                n += 1
+            if n == 0:
+                self.out("（4 个槽都是空的）")
+            elif not args:
+                self.out("（`b del N` 删一个，`b del all` 删全部）")
+            return
+        if args[0] in ("del", "d", "delete"):
+            if len(args) > 1 and args[1] in ("all", "*"):
+                for i in range(4):
+                    self.d.bp_clr(i)
+                self.out("已删除全部 4 个槽")
+                return
+            slot = parse_num(args[1]) if len(args) > 1 else 0
+            if slot > 3:
+                raise DbgError("槽号 0..3（或 `all`）")
+            # 先读出来"原来是什么"，删完报出去 —— 空槽也明说，
+            # 免得"已删断点 0"看多了之后不知道自己到底删掉了什么。
+            st, c, _ = self.d.bp_ctl(slot)
+            st2, a, _ = self.d.bp_addr(slot)
+            live = (st == ST_OK) and ((c & 1) or (c & 2))
+            self.d.bp_clr(slot)
+            if live:
+                self.out("已删断点 %d（%s 0x%08X%s）"
+                         % (slot, self._bp_type_name(c), a or 0,
+                            "，临时" if (c & 4) else ""))
+            else:
+                self.out("槽 %d 本来就是空的" % slot)
+            return
+        addr = parse_num(args[0])
+        typ = BP_PC
+        slot = 0
+        if len(args) > 1:
+            slot = parse_num(args[1])
+        st, _, _ = self.d.bp_set(addr, typ, slot)
+        if st != ST_OK:
+            raise DbgError("下断点失败：%s" % ST_NAME.get(st, st))
+        self.out("断点 %d: PC 0x%08X" % (slot, addr))
+
+    def cmd_bpw(self, args):
+        if not args:
+            raise DbgError("用法：bw ADDR [槽]")
+        addr = parse_num(args[0])
+        slot = parse_num(args[1]) if len(args) > 1 else 1
+        st, _, _ = self.d.bp_set(addr, BP_WR, slot)
+        if st != ST_OK:
+            raise DbgError("下断点失败：%s" % ST_NAME.get(st, st))
+        self.out("断点 %d: 写 0x%08X" % (slot, addr))
+
+    def cmd_bpr(self, args):
+        if not args:
+            raise DbgError("用法：br ADDR [槽]")
+        addr = parse_num(args[0])
+        slot = parse_num(args[1]) if len(args) > 1 else 2
+        st, _, _ = self.d.bp_set(addr, BP_RD, slot)
+        if st != ST_OK:
+            raise DbgError("下断点失败：%s" % ST_NAME.get(st, st))
+        self.out("断点 %d: 读 0x%08X" % (slot, addr))
+
+    def cmd_jump(self, args):
+        if not args:
+            raise DbgError("用法：jump ADDR")
+        addr = parse_num(args[0])
+        self.ensure_halt()
+        st, _, _ = self.d.setpc(addr)
+        if st != ST_OK:
+            raise DbgError("SET_PC 失败：%s" % ST_NAME.get(st, st))
+        st, pc, _ = self.d.rreg(REG_IDX["pc"])
+        self.out("PC <- 0x%08X（微码时序已复位回取指公操作）" % (pc if st == ST_OK else addr))
+
+    def cmd_runto(self, args):
+        if not args:
+            raise DbgError("用法：runto ADDR")
+        addr = parse_num(args[0])
+        st, _, _ = self.d.runto(addr, 3)
+        if st != ST_OK:
+            raise DbgError("RUN_UNTIL 失败：%s" % ST_NAME.get(st, st))
+        self.halted = False
+        self.out("跑到 0x%08X 停下…" % addr)
+        self._wait_stop()
+
+    def cmd_wd(self, args):
+        n = parse_num(args[0]) if args else 0
+        st, v, _ = self.d.dmcfg(n)
+        if st != ST_OK:
+            raise DbgError("DMCFG 失败：%s" % ST_NAME.get(st, st))
+        self.out("运行看门狗 = %d 拍%s" % (v or 0, "" if v else "（关）"))
+
+    def cmd_abort(self, args):
+        self._no_args(args, "")
+        st, _, _ = self.d.abort()
+        if st != ST_OK:
+            raise DbgError("ABORT 失败：%s" % ST_NAME.get(st, st))
+        self.halted = True
+        self.out("已中止运行")
+
+    def _wait_stop(self):
+        """轮询 STAT 直到停机。STAT 不碰总线，所以跑着的时候也能问。"""
+        try:
+            while True:
+                time.sleep(0.03)
+                st, s, _ = self.d.stat()
+                if st != ST_OK or s is None:
+                    continue
+                if s["halted"]:
+                    self.halted = True
+                    self.auto_halted = False
+                    self._report_stop(s)
+                    return
+        except KeyboardInterrupt:
+            self.d.abort()
+            self.halted = True
+            self.out("\n（Ctrl-C）已中止运行")
 
     def cmd_help(self, args):
+        self._no_args(args, "")
         # 直接从模块 docstring 里取"命令"那一节，免得帮助和实现两处各写一份
         doc = __doc__ or ""
         m = re.search(r"^命令（.*?\n-+\n(.*?)\n\n", doc, re.S | re.M)
@@ -578,9 +918,9 @@ class Target:
     # 保留名字但本协议做不到的 —— 明确报错，别让它静默消失
     def _unsupported(self, why):
         def fn(args):
-            raise DbgError("本协议不支持：%s\n"
-                           "  DM 只有 PING/LB/SB/HALT/RESUME/RESET/BURST_W 七个操作；"
-                           "要补需要改 RTL（doc/debug-system-design.md 的 P1）" % why)
+            raise DbgError("本命令没有实现：%s\n"
+                           "  （P3 已经把断点/单步/寄存器读写/流式读都加上了；"
+                           "这一条是别的原因，见 tops/dbg 的文档）" % why)
         return fn
 
     def dispatch(self):
@@ -588,6 +928,7 @@ class Target:
         return {
             "help": self.cmd_help, "h": self.cmd_help,
             "ping": self.cmd_ping, "p": self.cmd_ping,
+            "id": self.cmd_id,
             "stat": self.cmd_stat, "st": self.cmd_stat,
             "halt": self.cmd_halt,
             "cont": self.cmd_cont, "c": self.cmd_cont,
@@ -600,15 +941,21 @@ class Target:
             "w": self.cmd_wmem, "write": self.cmd_wmem,
             "quit": None, "q": None,
 
-            # 协议层就没有的能力
-            "reg": self._unsupported("读/写通用寄存器"),
-            "exec": self._unsupported("单步执行（协议没有 step）"),
-            "n": self._unsupported("单步执行（协议没有 step）"),
-            "s": self._unsupported("单步执行（协议没有 step）"),
-            "break": self._unsupported("断点（协议没有断点比较器）"),
-            "b": self._unsupported("断点（协议没有断点比较器）"),
-            "jmp": self._unsupported("改 PC（协议没有 SET_PC）"),
-            "j": self._unsupported("改 PC（协议没有 SET_PC）"),
+            # ---- P3 新增 ----
+            "reg": self.cmd_reg, "r": self.cmd_reg,
+            "stepi": self.cmd_stepi, "si": self.cmd_stepi,
+            "stepm": self.cmd_stepm, "smi": self.cmd_stepm,
+            "stepc": self.cmd_stepc, "scy": self.cmd_stepc,
+            "n": self.cmd_stepi, "s": self.cmd_stepi,
+            "break": self.cmd_bp, "b": self.cmd_bp,
+            "bw": self.cmd_bpw, "br": self.cmd_bpr,
+            "jump": self.cmd_jump, "j": self.cmd_jump,
+            "runto": self.cmd_runto,
+            "abort": self.cmd_abort,
+            "wd": self.cmd_wd,
+            "x": self.cmd_dump,
+
+            # 协议层就没有的能力（保留名字，别静默消失）
             "wave": self._unsupported("VCD 导出（只有仿真侧有）"),
             "wv": self._unsupported("VCD 导出（只有仿真侧有）"),
         }
@@ -631,6 +978,10 @@ def split_cmd(line):
         name, sub, rest = "dump", "mem", rest[1:]
     elif name in ("d", "dump") and rest and rest[0] in ("r", "reg"):
         name, sub, rest = "reg", "reg", rest[1:]
+    elif name == "p" and rest and rest[0].startswith("$"):
+        # `p $pc` 是 gdb 的习惯 —— 但 `p` 已经是 ping 的缩写，
+        # 所以只在参数带 `$` 时改判成"打印一个状态"，别把 ping 挤掉。
+        name, sub, rest = "reg", None, rest
     elif name in ("w", "write") and rest and rest[0] in ("m", "mem"):
         name, sub, rest = "wmem", "mem", rest[1:]
     return name, rest, sub
@@ -653,6 +1004,17 @@ def exec_command(fn, args):
         detail = e.code if isinstance(e.code, str) else ""
         detail = detail.strip() or err.getvalue().strip()
         raise DbgError(detail or "命令中止（无更多信息）")
+    except DbgError:
+        raise                      # 本来就是"预期内的失败"，原样交给调用方
+    except Exception as e:
+        # 主机侧自己出了错（比如新加的命令忘了写进 OfflineDbg）—— 打印 traceback
+        # 会把整个 REPL 崩掉，而这个终端是拿来调板子的，不该被自己的 bug 带走。
+        # 要现场就设 DBG_TRACE=1 让它照常抛。
+        if os.environ.get("DBG_TRACE"):
+            raise
+        raise DbgError("主机侧异常（不是板子的问题）：%s: %s\n"
+                       "  命令已中止，会话可以继续。要看现场：DBG_TRACE=1 重跑。"
+                       % (type(e).__name__, e))
 
 
 def run_repl(tgt):
@@ -739,17 +1101,28 @@ def run_repl(tgt):
         line = line.strip()
         if not line or line.startswith("#"):
             continue
-        name, args, sub = split_cmd(line)
-        fn = cmds.get(name)
-        if fn is None and name in ("quit", "q"):
-            break
-        if fn is None:
-            print("!! 未知命令 %r；`help` 看命令表" % name)
-            continue
-        try:
-            exec_command(fn, args)
-        except DbgError as e:
-            print("!! %s" % e)
+        # 一行可以写多条：`halt ; r`。**不要**再把多余的词当参数静默丢掉 ——
+        # 曾经就是这样，用户以为 `r` 跑了其实没有。
+        for part in line.split(";"):
+            part = part.strip()
+            if not part or part.startswith("#"):
+                continue
+            name, args, sub = split_cmd(part)
+            fn = cmds.get(name)
+            if fn is None and name in ("quit", "q"):
+                if readline:
+                    try:
+                        readline.write_history_file(HISTORY)
+                    except OSError:
+                        pass
+                return
+            if fn is None:
+                print("!! 未知命令 %r；`help` 看命令表" % name)
+                continue
+            try:
+                exec_command(fn, args)
+            except DbgError as e:
+                print("!! %s" % e)
 
     if readline:
         try:
@@ -772,19 +1145,29 @@ def run_script(tgt, src, echo):
             continue
         if echo:
             print("(dbg) %s" % line)
-        name, args, sub = split_cmd(line)
-        fn = cmds.get(name)
-        if name in ("quit", "q"):
-            break
-        if fn is None:
-            print("!! %d: 未知命令 %r" % (lineno, name))
-            bad += 1
-            break
-        try:
-            exec_command(fn, args)
-        except DbgError as e:
-            print("!! %d: %s" % (lineno, e))
-            bad += 1
+        # 和交互模式一样支持 `;` 分隔（两边行为不一致会很难查）
+        stop = False
+        for part in line.split(";"):
+            part = part.strip()
+            if not part or part.startswith("#"):
+                continue
+            name, args, sub = split_cmd(part)
+            fn = cmds.get(name)
+            if name in ("quit", "q"):
+                return 1 if bad else 0
+            if fn is None:
+                print("!! %d: 未知命令 %r" % (lineno, name))
+                bad += 1
+                stop = True
+                break
+            try:
+                exec_command(fn, args)
+            except DbgError as e:
+                print("!! %d: %s" % (lineno, e))
+                bad += 1
+                stop = True
+                break
+        if stop:
             break
     return 1 if bad else 0
 

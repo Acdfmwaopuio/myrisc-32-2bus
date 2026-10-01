@@ -121,6 +121,22 @@ OP_HALT   = 0x30
 OP_RESUME = 0x31
 OP_RESET  = 0x32
 OP_BW     = 0x40
+# ---- P3 新增（doc/debug-system-design.md §2.3）----
+OP_ID     = 0x01
+OP_STAT   = 0x02
+OP_DMCFG  = 0x03
+OP_RREG   = 0x11
+OP_WREG   = 0x21
+OP_SETPC  = 0x33
+OP_STEP   = 0x34
+OP_RUNTO  = 0x35
+OP_ABORT  = 0x36
+OP_BR     = 0x41
+OP_REGDMP = 0x42
+OP_BPSET  = 0x50
+OP_BPCLR  = 0x51
+OP_BPCTL  = 0x52
+OP_BPADDR = 0x53
 
 ST_OK       = 0x00
 ST_SUM_ERR  = 0x01
@@ -131,10 +147,43 @@ ST_NOT_HALT = 0x05
 # 地址确实译码到了设备，但那设备这会儿归 DMA 独占（DM 是主机口 0，
 # 它的访问权和 CPU 一样，所以 CPU 碰不了的东西它也碰不了）。
 ST_OWN      = 0x06
+ST_RDONLY   = 0x07   # 写只读项（r0 / PC 那一窗）
+ST_RUN_TMO  = 0x08   # 运行看门狗超时
+ST_ABORT    = 0x09   # 主机打断
+# 异步事件帧的 status：**任何 status >= 0x80 的帧都是事件，不是响应**。
+# 现有状态码全在 0x00-0x09，两个集合不重叠，所以不需要给帧加序号。
+ST_EVT      = 0x80
 
 ST_NAME = {ST_OK: "OK", ST_SUM_ERR: "SUM_ERR", ST_BAD_OP: "BAD_OP",
            ST_TMO: "TMO", ST_BAD_ADDR: "BAD_ADDR", ST_NOT_HALT: "NOT_HALT",
-           ST_OWN: "OWN"}
+           ST_OWN: "OWN", ST_RDONLY: "RDONLY", ST_RUN_TMO: "RUN_TMO",
+           ST_ABORT: "ABORT", ST_EVT: "EVENT"}
+
+# 停机原因（STAT 的 data[15:8]）
+R_NONE      = 0
+R_HOST_HALT = 1
+R_BP_PC     = 2
+R_WP_WRITE  = 3
+R_WP_READ   = 4
+R_STEP_DONE = 5
+R_RESET     = 6
+R_RUN_TMO   = 7
+R_ABORT     = 8
+R_NAME = {R_NONE: "RUNNING", R_HOST_HALT: "HALT", R_BP_PC: "BP_PC",
+          R_WP_WRITE: "WP_WRITE", R_WP_READ: "WP_READ",
+          R_STEP_DONE: "STEP", R_RESET: "RESET",
+          R_RUN_TMO: "RUN_TMO", R_ABORT: "ABORT"}
+
+# 状态口索引（RREG / REGDMP 的 idx），与 doc §3.4 的表一一对应
+REG_IDX = {"pc": 0x10, "cur_pc": 0x11, "mpc": 0x12, "opcode": 0x13,
+           "ctrl": 0x14, "ir": 0x15, "flags": 0x16, "cpustat": 0x17,
+           "iret": 0x18, "dtmp0": 0x19, "dtmp1": 0x1A, "alu_res": 0x1B,
+           "bus_addr": 0x1C, "bus_wdata": 0x1D, "bus_ctl": 0x1E,
+           "isr_entry": 0x1F}
+
+# 断点类型 / 步进粒度
+BP_PC, BP_WR, BP_RD = 0, 1, 2
+G_CYCLE, G_MICRO, G_INST = 0, 1, 2
 
 PING_MAGIC = 0x00114514
 
@@ -212,6 +261,8 @@ class Dbg:
         self.tries = tries
         self.verbose = verbose
         self.tmo_resp = 0.5          # 一笔响应最多等这么久（含 USB 往返）
+        # 流式读的载荷要比单笔响应宽得多（16K 字节 @115200 ≈ 1.5s）
+        self.tmo_stream = 8.0
         try:
             self.ser = serial.Serial(port, baud, timeout=0.05)
         except serial.SerialException as e:
@@ -300,14 +351,18 @@ class Dbg:
     def ping(self):
         return self.cmd(OP_PING)
 
-    def halt(self):
-        return self.cmd(OP_HALT)
+    def halt(self, sync=False):
+        """停机。`sync=True` 让 DM 跑到下一个 `mpc==4`（指令边界）再停 ——
+        停点可复现，`reg pc` 才有意义；异步停则可能停在总线忙的微步上。"""
+        return self.cmd(OP_HALT, 1 if sync else 0)
 
     def resume(self):
         return self.cmd(OP_RESUME)
 
-    def reset(self):
-        return self.cmd(OP_RESET)
+    def reset(self, stay_halted=False):
+        """复位。默认复位后**继续跑**（与加调试之前一致）；`stay_halted=True`
+        让 CPU 停在 PC=0 等主机（`flags[1]`）。"""
+        return self.cmd(OP_RESET, 2 if stay_halted else 0)
 
     def lb(self, addr):
         return self.cmd(OP_LB, addr)
@@ -340,6 +395,126 @@ class Dbg:
             self.drain()
         self.n_retry += tries - 1
         return None, None, tries, status
+
+    # ---- P3：执行控制 / 状态口 / 断点（doc §2.3 / §3.4 / §3.5 / §3.7）----
+    def read_frame(self, timeout=None):
+        """读一帧（6 字节）-> (status, data)，坏帧/超时返回 (None, None)。
+
+        用于接**异步事件帧**：status >= ST_EVT 就说明这不是谁要的响应，
+        而是目标主动报的"我停了"。见 ST_EVT 的说明。
+        """
+        r = self._read_n(6, timeout or self.tmo_resp)
+        if self._ok_resp(r):
+            return r[0], int.from_bytes(r[1:5], "little")
+        return None, None
+
+    def id(self):
+        st, d, n = self.cmd(OP_ID)
+        if d is None:
+            return st, None, n
+        return st, {"caps": (d >> 16) & 0xFFFF,
+                    "major": (d >> 8) & 0xFF, "minor": d & 0xFF}, n
+
+    def stat(self):
+        """读状态字。**不碰总线，跑着的时候也能问** —— 轮询停机就靠它。"""
+        st, d, n = self.cmd(OP_STAT)
+        if d is None:
+            return st, None, n
+        return st, {
+            "raw": d,
+            "stop_code": (d >> 16) & 0xFFFF,
+            "stop_reason": (d >> 8) & 0xFF,
+            "halted": bool(d & (1 << 7)),
+            "cpu_rst": bool(d & (1 << 6)),
+            "at_boundary": bool(d & (1 << 5)),
+            "watchdog": bool(d & (1 << 4)),
+            "bp_hit_mask": d & 0xF,
+        }, n
+
+    def rreg(self, idx):
+        return self.cmd(OP_RREG, idx)
+
+    def wreg(self, idx, val):
+        return self.cmd(OP_WREG, idx, val & 0xFFFFFFFF)
+
+    def setpc(self, addr):
+        return self.cmd(OP_SETPC, addr)
+
+    def step(self, n=1, gran=G_INST):
+        """阻塞式单步：回来时 CPU 已经停在新边界上。"""
+        return self.cmd(OP_STEP, n, gran)
+
+    def runto(self, addr, slot=3):
+        """临时断点 + 自由运行；命中靠轮询 STAT 或等异步事件帧。"""
+        return self.cmd(OP_RUNTO, addr, slot)
+
+    def abort(self):
+        """Ctrl-C：把正在跑的目标停下来。"""
+        return self.cmd(OP_ABORT)
+
+    def dmcfg(self, wd_max=0):
+        """运行看门狗上限（clk 拍），0 = 关。"""
+        return self.cmd(OP_DMCFG, wd_max)
+
+    def bp_set(self, addr, typ=BP_PC, slot=0, enable=True, temp=False):
+        d = ((slot & 3) | ((typ & 3) << 16)
+             | (int(bool(enable)) << 20) | (int(bool(temp)) << 21))
+        return self.cmd(OP_BPSET, addr, d)
+
+    def bp_clr(self, slot=0):
+        return self.cmd(OP_BPCLR, 0, slot)
+
+    def bp_ctl(self, slot=0):
+        return self.cmd(OP_BPCTL, slot)
+
+    def bp_addr(self, slot=0):
+        return self.cmd(OP_BPADDR, slot)
+
+    def _stream_read(self, op, a, n, unit):
+        """流式读的公共部分：头(6) + 载荷 + 尾{status,sum}(2)。"""
+        self.ser.reset_input_buffer()
+        self.ser.write(frame(op, a, n))
+        self.ser.flush()
+        hdr = self._read_n(6, self.tmo_resp)
+        if not self._ok_resp(hdr):
+            self.drain()
+            return None, b""
+        ln = int.from_bytes(hdr[1:3], "little")
+        body = self._read_n(ln + 2, self.tmo_stream)
+        payload, tail = body[:ln], body[ln:]
+        if len(body) != ln + 2 or (sum(payload) & 0xFF) != tail[1]:
+            self.drain()
+            return None, b""
+        out = b""
+        if unit == 4:
+            out = bytes(b for w in (payload[i:i + 4] for i in range(0, ln, 4))
+                        for b in w)
+        return tail[0], payload
+
+    def burst_r(self, base, n):
+        """内存流式读 -> (status, bytes)。
+
+        ⚠ 载荷是**裸字节**、校验和放在载荷**之后**（写方向能放头里，读方向
+        只能一边发一边算）。DM 中途遇到坏地址会补 0 并置粘滞状态，全部发完之后
+        在尾字节报出来 —— 所以**不能只看头**。
+        """
+        return self._stream_read(OP_BR, base, n, 1)
+
+    def regdump(self, base=0x00, cnt=0x20):
+        """一次流式读回一段 CPU 状态字 -> (status, [words])。
+
+        `info registers` / GDB 的 `g` 走这条：32 个字一次拿完，
+        不用发 32 个来回（那要 45ms，刷新界面会明显卡）。
+        """
+        st, payload = self._stream_read(OP_REGDMP, base, cnt, 1)
+        if st is None:
+            return None, []
+        return st, [int.from_bytes(payload[i:i + 4], "little")
+                    for i in range(0, len(payload), 4)]
+
+    def read_all_regs(self):
+        """返回 (status, [r0..r15, PC, CUR_PC, ...]) —— 0x00..0x1F 共 32 个字。"""
+        return self.regdump(0x00, 0x20)
 
 
 # ---------------------------------------------------------------- hex 解析
