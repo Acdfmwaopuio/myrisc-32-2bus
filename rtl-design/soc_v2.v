@@ -50,6 +50,9 @@ module myrisc32_soc#
    wire        perr_set, perr_is_dma, perr_is_cpu;
    wire [3:0]  perr_dev;
 
+   // 主机口 0 的事务结果：未分配 / 被 DMA 占用。北桥给，DM 用。
+   wire        h0_nodev, h0_viol;
+
    wire [7:0]  nb_irq_lines;
    wire        nb_intr;
    wire [31:0] nb_isr_entry;
@@ -122,7 +125,9 @@ module myrisc32_soc#
 	     .req_addr(dbg_req_addr), .req_wdata(dbg_req_wdata),
 	     .req_byte_en(dbg_req_byte_en),
 	     .req_ready(h0_req_ready), .req_done(h0_req_done),
-	     .req_rdata(h0_req_rdata)
+	     .req_rdata(h0_req_rdata),
+	     // 本笔事务成不成：由北桥当场判，DM 不再自己拿地址上界去猜
+	     .req_nodev(h0_nodev), .req_viol(h0_viol)
 	     );
 `else
    // 不定义 DBG：调试模块整块裁掉，综合结果与加调试之前一致。
@@ -157,7 +162,31 @@ module myrisc32_soc#
    //     所以这个或门不产生毛刺，也不会让 CPU 多挨一个"早沿"；
    //     CPU 内部正负沿都在用（mcode_ctrl_v2 的 mpc 在 negedge、regf 用 ~clk），
    //     恢复时第一个沿正好是配对的下降沿，交替顺序不变，状态不丢也不重复。
+   //
+   // ⚠ 但 `clk | dbg_stop` 是**一个或门的输出**，在布线器眼里就是个普通信号：
+   //   它会按普通走线布，同一个时钟到不同列的到达时间能差到 ~2ns，直接打穿 hold。
+   //   实测（27MHz 直连、加 DM）：`clk-skew -1.96ns`，把 `soc.cu.dtmp_we` →
+   //   `soc.cu.data_temp[1].CE` 那条路径打成 -0.32ns。
+   //   同一个坑在 pico_dbg_top.v 的分频器那条路上已经踩过一次（那里 skew -0.85ns）。
+   //   修法：把**门控结果推上全局时钟网** —— "先门控、后全局缓冲"是标准做法，
+   //   Gowin 的 BUFG 就是干这个的。偏斜降到全局网的量级之后 hold 就不再由它决定。
+   //
+   // 为什么包在 `ifdef BUFG_CLK` 里
+   // ------------------------------
+   //   BUFG 是厂商原语，仿真要靠 sim_cells.v 的替身（纯连线 `assign O = I`）。
+   //   板级 Makefile（tops/dbg）会**同时**加 `-D BUFG_CLK` 并把 sim_cells.v 放进
+   //   源文件清单，两边都成立；而其余测试台不带这个宏，走下面那条纯连线分支。
+   //   这不影响仿真有效性：替身本来就是纯连线，**两条路在仿真里语义完全相同**，
+   //   而"跨列偏斜"恰恰是仿真看不见的纯物理现象。
+   //   另外注意门控**只在 -D DBG 时真正存在**：没有 DBG 时 dbg_stop 是常量 0，
+   //   `clk | 1'b0` 会被综合折掉，所以 tops/blinky 那条路没有这个网、不需要 BUFG。
+`ifdef BUFG_CLK
+   wire cpu_clk_gated = clk | dbg_stop;
+   wire cpu_clk;
+   BUFG bufg_cpu (.I(cpu_clk_gated), .O(cpu_clk));
+`else
    wire cpu_clk = clk | dbg_stop;
+`endif
 
    cpu cu(
 	  .clk(cpu_clk),
@@ -200,6 +229,12 @@ module myrisc32_soc#
 		   .own(own),
 		   .perr_set(perr_set),       .perr_dev(perr_dev),
 		   .perr_is_dma(perr_is_dma), .perr_is_cpu(perr_is_cpu),
+
+		   // ---- 主机口 0 的事务结果，只给 DM 用（CPU 不看）----
+		   // DM 就在 h0（见下面那个 mux），所以它拿到的就是"CPU 这一笔成不成"。
+		   // 有了这两根线，DM 不必再自己拿一个地址上界去猜"什么是已分配"，
+		   // 于是内存和 MMIO 完全平等（tops/dbg/dbg.v 文件头的"安全规则"）。
+		   .h0_nodev(h0_nodev), .h0_viol(h0_viol),
 
 		   // ---- 设备 0：block0（16K）----
 		   .d0_valid(b0_valid), .d0_we(b0_we), .d0_byte_en(b0_byte_en),

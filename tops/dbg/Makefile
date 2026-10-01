@@ -46,8 +46,17 @@ board_extra_srcs = $(dbg_srcs)
 
 # -D DBG 固定加上；其它开关用 user_flags 传，**不要直接覆盖 extra_flags** ——
 # 那样会把 -D DBG 冲掉，DM 会被整块裁掉，现象是"串口完全没反应"，很难查。
+#
+# -D BUFG_CLK：把 soc_v2 里 `clk | dbg_stop` 那个门控时钟**推上全局时钟网**。
+#   ⚠ 必须加。不加的话门控结果就是个普通网络，跨列偏斜 ~2ns，PnR 会报
+#   `Hold/min time violation for clock 'posedge soc.cpu_clk'` 而**出不了比特流**
+#   （实测 clk-skew -1.96ns，打穿 soc.cu.data_temp[*].CE）。详见 soc_v2.v 那段注释。
+#   BUFG 是厂商原语：综合由 synth_gowin 的原语库提供（board_srcs 里的
+#   rtl-design/sim_cells.v 在仿真下给替身，那个替身是纯连线）。
+#   只有本板卡需要它 —— 门控只在 -D DBG 时存在，tops/blinky 那条路 dbg_stop
+#   是常量 0，`clk | 1'b0` 会被综合折掉。
 user_flags  ?=
-extra_flags := -D DBG $(user_flags)
+extra_flags := -D DBG -D BUFG_CLK $(user_flags)
 
 board_asm := $(ROOT)/tops/blinky/gpio_blink.s
 

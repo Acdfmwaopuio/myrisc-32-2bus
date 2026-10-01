@@ -44,6 +44,14 @@
                    响应 data = {收到的字节数[15:0], 16 位累加和[15:0]}
 
     status: 00 OK / 01 SUM_ERR / 02 BAD_OP / 03 TMO / 04 BAD_ADDR / 05 NOT_HALT
+            06 OWN（地址译码到了，但设备归 DMA 独占）
+
+    ⚠ 地址不再受"RAM 窗口"限制：DM 挂在主机口 0（就是 CPU 那个口），所以它和
+      CPU 一样既能访问内存也能访问 MMIO，可用与否由北桥的译码表当场判定 ——
+      LB/SB 到 0xFFFF_F800（GPIO）现在是**可以**的，而落到未分配的空洞
+      （0x0000_8000-0xFFFF_7FFF、或 MMIO 里没译码的槽）仍回 BAD_ADDR。
+      代价是**读写 MMIO 有副作用**（读 UART DATA 会弹 RX FIFO，写 intr_ctrl
+      会触发中断），见 dbg.v 文件头。
 
 为什么要整笔重传
 ----------------
@@ -117,14 +125,25 @@ ST_BAD_OP   = 0x02
 ST_TMO      = 0x03
 ST_BAD_ADDR = 0x04
 ST_NOT_HALT = 0x05
+# 地址确实译码到了设备，但那设备这会儿归 DMA 独占（DM 是主机口 0，
+# 它的访问权和 CPU 一样，所以 CPU 碰不了的东西它也碰不了）。
+ST_OWN      = 0x06
 
 ST_NAME = {ST_OK: "OK", ST_SUM_ERR: "SUM_ERR", ST_BAD_OP: "BAD_OP",
-           ST_TMO: "TMO", ST_BAD_ADDR: "BAD_ADDR", ST_NOT_HALT: "NOT_HALT"}
+           ST_TMO: "TMO", ST_BAD_ADDR: "BAD_ADDR", ST_NOT_HALT: "NOT_HALT",
+           ST_OWN: "OWN"}
 
 PING_MAGIC = 0x00114514
 
-# dbg.v 里 RAM_LIMIT 默认 0x0000_8000：新内存图下只有低 32KB 是内存窗口
+# 内存窗口上界（不含）。⚠ 这只是**内存**那一块的上界，**不是** DM 能访问的
+# 上界 —— DM 现在内存和 MMIO 一视同仁，能不能访问由北桥的译码表当场决定。
+# 这个常量留着是给"程序镜像必须落在 RAM 里"这类**语义上属于内存**的判断用的。
 RAM_LIMIT = 0x00008000
+
+# MMIO 窗口起点（含）。落到这里的访问不是"内存"，读写都可能有副作用：
+#   读 UART 的 DATA 会把 RX FIFO 弹掉；写 intr_ctrl 的 +0x10 会触发中断；
+#   写 bus_ctrl_reg 会改设备所有权。主机侧要据此给出提醒。
+MMIO_BASE = 0xFFFF_8000
 
 # 必须 > dbg.v 的 TMO_BURST（1600 个位周期 ≈ 14ms @13.5MHz/115200）。
 # 流式块失败后要等 DM 自己超时退出 P_RXL，再重发整条。

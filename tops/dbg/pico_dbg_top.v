@@ -26,8 +26,19 @@
 //     即 CPU 那个域按时序分析只有 21.43MHz，**27MHz 是超预算的**；但板上实测
 //     功能正常（DM 可用、下载/运行程序都对）。模型偏保守的原因：soc.cpu_clk 是
 //     soc_v2.v 里 `clk | dbg_stop` 的**门控时钟**，在 nextpnr 里成了一个独立
-//     时钟域，还要和 cpu_clk 做跨域分析。真想在 27MHz 上更稳，正解是把那处
-//     门控换成**时钟使能**（clock enable），而不是继续拿 clk 去 OR。
+//     时钟域，还要和 cpu_clk 做跨域分析。
+//
+//   ✅ 已修：那个门控结果现在**推上全局时钟网**（`-D BUFG_CLK`，见 soc_v2.v）。
+//      起因是那一步 PnR 直接**出不了比特流**：
+//          ERROR: Hold/min time violation for clock 'posedge soc.cpu_clk'
+//          clk-skew -1.96  Net soc.cpu_clk (41,16) -> (29,31)
+//          （打穿 soc.cu.data_temp[1].CE，总计 -0.32ns）
+//      根因是 `clk | dbg_stop` 只是**一个或门的输出**，布线器把它当普通信号布，
+//      跨列偏斜 ~2ns。和下面 CLK_DIV2 那条路踩的是**同一个坑**（那里 -0.85ns）。
+//      加 BUFG 之后偏斜降到全局网量级，而且"第二个时钟域"也一起消失，
+//      fmax 数字才是真的。
+//      （另一条更彻底的路是把门控换成**时钟使能**，但设计文档 §3.1 明确否过：
+//        要在每个时序模块里逐个门住写使能，漏一个就是"半冻结"。没走那条。）
 //
 //   要 13.5MHz 就加 `make user_flags="-D CLK_DIV2"`（dbg_reload 会自动跟着换）。
 //   ⚠ 但那条路（fabric DFF 分频 + BUFG）**在板上实测不出时钟**：PnR 通过、

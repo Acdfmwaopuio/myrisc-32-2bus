@@ -41,24 +41,39 @@
 // 命令集
 // ------
 //   0x00 PING      data = 0x0011_4514
-//   0x10 LB        data = {24'h0, mem[addr]}                 addr 要在 RAM 窗口内
-//   0x20 SB        data = {24'h0, 写入的那个字节}             addr 要在 RAM 窗口内
+//   0x10 LB        data = {24'h0, mem[addr]}
+//   0x20 SB        data = {24'h0, 写入的那个字节}
 //   0x30 HALT      停 CPU 时钟（状态保留），data = 0
 //   0x31 RESUME    放开 CPU 时钟、原地继续，data = 0
 //   0x32 RESET     CPU 复位并从 PC=0 重新跑，data = 0
 //   0x40 BURST_W   addr=基址、data=长度；随后连续 len 个字节，DM 内部地址自增；
-//                  响应 data = {bcnt[15:0], bsum[15:0]} = 收到的字节数 + 16 位累加和。
-//                  主机拿它跟本地镜像的字节数和校验和比对，就能发现丢字节/错字节。
-//                  整条命令是可整体重发的幂等操作：失败就从基址重发整条，
+//                  响应 data = {写成功的字节数[15:0], 收到字节的 16 位累加和}。
+//                  正常情况"写成功数"就等于 len，主机拿它跟本地镜像的字节数与
+//                  校验和比对，就能发现丢字节/错字节。
+//                  ⚠ 中途有字节落在未分配地址上（或设备被 DMA 占着）时，**不会
+//                    提前中止** —— 它照常把 len 个字节全部收完，只是那几个不写，
+//                    最后回 status=BAD_ADDR/ST_OWN 且"写成功数" < len。
+//                    为什么必须是"收完"而不是"早点回响应"：主机是**一口气**把
+//                    载荷发出来的，DM 要是先回了响应，剩下的载荷会在它回到
+//                    P_WAIT 之后被当成**新命令帧的开头** —— 直接失步。
+//                    （老版本靠一个 span 预检查保证"整个区间合法才开工"，
+//                      所以不存在中途失败；现在判据交给北桥了，就得自己收干净。）
+//                  整条命令仍是可整体重发的幂等操作：失败就从基址重发整条，
 //                  **不要从中间续传**（自增地址本身不是幂等的）。
 //
 // 安全规则
 // --------
 //   * 所有碰总线的命令都要求 debug_stop == 1（否则回 ST_NOT_HALT），
 //     免得主机脚本写错时跟正在跑的 CPU 抢总线。
-//   * 地址必须落在 [0, RAM_LIMIT)，且 BURST_W 要 base+len <= RAM_LIMIT。
-//     北桥对未译码地址是"静默成功"（north_bridge_v2.v 的 default 给 done=ready=1），
-//     不自己查一遍，"镜像里有个 0x0001_0000"就会变成"下载成功但不跑"。
+//   * 地址**不自己判**"已分配"，交给北桥：DM 挂在主机口 0（就是 CPU 那个口，
+//     debug_stop 时顶替 CPU），所以它继承 CPU 的访问权，**内存和 MMIO 一视同仁**。
+//     每笔事务做完看北桥给的两个组合信号：
+//        h0_nodev = 1 → 这个地址没命中任何设备（未分配）→ 回 ST_BAD_ADDR
+//        h0_viol  = 1 → 设备存在但归 DMA 独占        → 回 ST_OWN
+//     为什么不自己拿一个地址上界去猜：内存图是碎的（block0 16K + data1-4 各 4K
+//     + 空洞 + 顶层 32K MMIO），任何"连续前缀"都是钝尺子；而且那等于把
+//     north_bridge_v2.decode_addr() 那张表抄第二份 —— 改内存图时漏改一处就会
+//     变成"下载成功但不跑"，正是最难查的故障。北桥的注释专门警告过这一点。
 //   * 帧收了一半超时就静默丢弃（等主机重传）；流式块中途超时**必须**回 ST_TMO ——
 //     主机在等响应，不回它就死等。丢一个字节会让 DM 一直等第 len 个字节，
 //     这条超时是流式下载能自愈的前提。
@@ -70,11 +85,9 @@
 module dbg
   #(
     parameter [15:0] RELOAD     = 16'd116,        // 位周期 = RELOAD+1 个 clk
-    // 允许访问的地址上界(不含)。新内存图（doc/dma-design.md §3）下 RAM 只有低 32K，
-    // 所以上界跟着从 0x0001_0000 收到 0x0000_8000 —— 否则 DM 会往 0x8000-0xFFFF
-    // 那个"未分配空洞"里写，北桥对未译码地址是静默成功（done=ready=1），
-    // 表现就是"下载成功但不跑"。
-    parameter [31:0] RAM_LIMIT  = 32'h0000_8000,
+    // 注意：这里**没有** RAM_LIMIT 之类的地址上界了。地址是否可用由
+    // north_bridge_v2 的译码表当场判定（req_nodev / req_viol），
+    // 所以内存和 MMIO 完全平等 —— 详见文件头的"安全规则"。
     // 字节间超时按**位周期数**给，不按 clk 拍数给：给拍数的话换个 RELOAD
     // （换个时钟或换个波特率）语义就变了，而且两端必须都 > 10 —— 一个字节是
     // 10 个位周期，小于它就会在"下一个字节还没收完"时误判超时。
@@ -107,7 +120,14 @@ module dbg
     output wire [3:0]  req_byte_en,
     input              req_ready,
     input              req_done,
-    input       [31:0] req_rdata
+    input       [31:0] req_rdata,
+
+    // 本笔事务的结果（来自 north_bridge_v2，组合、与 req_addr 同拍有效）：
+    //   req_nodev = 地址没命中任何设备（未分配）
+    //   req_viol  = 设备存在但归 DMA 独占
+    // 两者都为 0 才是真成功。DM 在 req_done 那一拍和 req_rdata 一起锁存它们。
+    input              req_nodev,
+    input              req_viol
    );
 
    //========================================================================
@@ -126,7 +146,11 @@ module dbg
                     ST_BAD_OP   = 8'h02,
                     ST_TMO      = 8'h03,
                     ST_BAD_ADDR = 8'h04,
-                    ST_NOT_HALT = 8'h05;
+                    ST_NOT_HALT = 8'h05,
+                    // 地址确实译码到了设备，但那个设备这会儿归 DMA 独占。
+                    // 和 ST_BAD_ADDR 分开报，是因为"你写错地址了"和"这块现在
+                    // 不归你"排查方向完全不同（后者要等 DMA 搬完或先写 OWN 收回）。
+                    ST_OWN      = 8'h06;
 
    localparam [31:0] PING_MAGIC = 32'h0011_4514;
 
@@ -211,6 +235,9 @@ module dbg
    reg        b_we;
    reg  [31:0] b_addr, b_wdata;
    reg  [3:0]  b_byte_en;
+   // 本笔事务的结果，和 b_rdata 同拍锁存（都只在 done 那拍有效）
+   reg        b_nodev;      // 地址未分配
+   reg        b_viol;       // 设备归 DMA 独占
 
    assign req_valid   = (bstate == BS_WAIT);
    assign req_we      = b_we;
@@ -223,12 +250,19 @@ module dbg
         bstate  <= BS_IDLE;
         b_done  <= 1'b0;
         b_rdata <= 32'h0;
+        b_nodev <= 1'b0;
+        b_viol  <= 1'b0;
      end else begin
         b_done <= 1'b0;                 // 默认是脉冲
         case (bstate)
           BS_IDLE : if (b_start && req_ready) bstate <= BS_WAIT;
           BS_WAIT : if (req_done) begin
-                       b_rdata <= req_rdata;  // rdata 只在 done 那拍有效，必须此刻锁
+                       // 这三样都只在 done 那拍有效，必须一起锁。
+                       // req_nodev/req_viol 是组合信号，靠的是 DM 在整个
+                       // BS_WAIT 期间一直举着 req_valid、且 b_addr 不变。
+                       b_rdata <= req_rdata;
+                       b_nodev <= req_nodev;
+                       b_viol  <= req_viol;
                        b_done  <= 1'b1;
                        bstate  <= BS_DROP;
                     end
@@ -256,8 +290,12 @@ module dbg
 
    reg  [3:0]  pst;
    reg  [7:0]  rst_cnt;
-   reg  [31:0] bcnt, burst_len;
+   reg  [31:0] bcnt, burst_len;     // bcnt = 载荷**收到的**字节数（也是自增地址的偏移）
+   reg  [31:0] bgood;               // 其中**真的写进去了**的字节数
    reg  [15:0] bsum;
+   // 本笔 burst 里出现过坏地址：置粘滞，最后统一回报（见 P_RXW 的说明）
+   reg         b_bad;
+   reg  [7:0]  b_badst;
 
    wire [32:0] bcnt_next = {1'b0, bcnt} + 33'd1;
 
@@ -283,8 +321,9 @@ module dbg
      else if (!tmo_armed || rx_valid) tmo_cnt <= 24'h0;
      else if (tmo_cnt != tmo_max)     tmo_cnt <= tmo_cnt + 24'h1;
 
-   // 地址检查：33 位相加，避免 base+len 回绕
-   wire [32:0] span_end = {1'b0, cmd_addr} + {1'b0, cmd_data};
+   // 从前这里有个 33 位的 span_end（base+len 防回绕）给 BURST_W 做区间预检查。
+   // 现在不需要了：BURST_W 本来就是**逐字节独立事务**（P_RXL 每收一个字节就
+   // 单独 b_start 一次），第一个坏地址自然会把事务打回错误，见 P_RXW。
 
    integer j;
 
@@ -310,6 +349,9 @@ module dbg
         rst_cnt     <= 8'h0;
         bcnt        <= 32'h0;
         burst_len   <= 32'h0;
+        bgood       <= 32'h0;
+        b_bad       <= 1'b0;
+        b_badst     <= ST_OK;
         bsum        <= 16'h0;
         debug_stop  <= 1'b0;
         cpu_rst     <= 1'b0;
@@ -399,12 +441,10 @@ module dbg
                end
 
                OP_LB: begin
+                  // 地址合不合法**不在这里判** —— 做完事务看北桥的
+                  // req_nodev / req_viol（见 P_LBW / P_SBW）。这样内存和 MMIO 平等。
                   if (!debug_stop) begin
                      resp_status <= ST_NOT_HALT;
-                     resp_data   <= 32'h0;
-                     pst         <= P_TXL;
-                  end else if (cmd_addr >= RAM_LIMIT) begin
-                     resp_status <= ST_BAD_ADDR;
                      resp_data   <= 32'h0;
                      pst         <= P_TXL;
                   end else begin
@@ -418,12 +458,10 @@ module dbg
                end
 
                OP_SB: begin
+                  // 地址合不合法**不在这里判** —— 做完事务看北桥的
+                  // req_nodev / req_viol（见 P_LBW / P_SBW）。这样内存和 MMIO 平等。
                   if (!debug_stop) begin
                      resp_status <= ST_NOT_HALT;
-                     resp_data   <= 32'h0;
-                     pst         <= P_TXL;
-                  end else if (cmd_addr >= RAM_LIMIT) begin
-                     resp_status <= ST_BAD_ADDR;
                      resp_data   <= 32'h0;
                      pst         <= P_TXL;
                   end else begin
@@ -445,13 +483,15 @@ module dbg
                      resp_status <= ST_NOT_HALT;
                      resp_data   <= 32'h0;
                      pst         <= P_TXL;
-                  end else if (cmd_data == 32'h0 || cmd_addr >= RAM_LIMIT ||
-                               span_end > {1'b0, RAM_LIMIT}) begin
+                  end else if (cmd_data == 32'h0) begin
                      resp_status <= ST_BAD_ADDR;
                      resp_data   <= 32'h0;
                      pst         <= P_TXL;
                   end else begin
                      bcnt      <= 32'h0;
+                     bgood     <= 32'h0;
+                     b_bad     <= 1'b0;
+                     b_badst   <= ST_OK;
                      bsum      <= 16'h0;
                      burst_len <= cmd_data;
                      pst       <= P_RXL;
@@ -469,23 +509,39 @@ module dbg
           P_LBW: if (b_done) begin
              b_start     <= 1'b0;
              // 窗口从 req_addr 开始，被寻址的字节在第 0 道，直接取低 8 位
-             resp_status <= ST_OK;
-             resp_data   <= {24'h0, b_rdata[7:0]};
+             if (b_nodev) begin
+                resp_status <= ST_BAD_ADDR;   // 这个地址没有设备
+                resp_data   <= 32'h0;
+             end else if (b_viol) begin
+                resp_status <= ST_OWN;        // 设备在，但归 DMA 独占
+                resp_data   <= 32'h0;
+             end else begin
+                resp_status <= ST_OK;
+                resp_data   <= {24'h0, b_rdata[7:0]};
+             end
              pst         <= P_TXL;
           end
 
           P_SBW: if (b_done) begin
              b_start     <= 1'b0;
-             resp_status <= ST_OK;
-             resp_data   <= {24'h0, cmd_data[7:0]};
+             if (b_nodev) begin
+                resp_status <= ST_BAD_ADDR;
+                resp_data   <= 32'h0;
+             end else if (b_viol) begin
+                resp_status <= ST_OWN;
+                resp_data   <= 32'h0;
+             end else begin
+                resp_status <= ST_OK;
+                resp_data   <= {24'h0, cmd_data[7:0]};
+             end
              pst         <= P_TXL;
           end
 
           P_RXL: begin
              if (tmo_hit) begin
-                // 主机在等响应，超时不能静默：回已收到的字节数和校验和
+                // 主机在等响应，超时不能静默：回**已写成功**的字节数和收到的校验和
                 resp_status <= ST_TMO;
-                resp_data   <= {bcnt[15:0], bsum};
+                resp_data   <= {bgood[15:0], bsum};
                 pst         <= P_TXL;
              end else if (rx_valid) begin
                 b_we      <= 1'b1;
@@ -498,13 +554,27 @@ module dbg
              end
           end
 
+          // 逐字节写。⚠ 遇到坏地址**不中止**，只记下来、不写、继续收完 len 个字节 ——
+          // 提前回响应会让主机还在发的剩余载荷落到 P_WAIT 之后被当成新帧开头。
+          // 组合出"算上本拍"的值，免得为一个拍差多开一套中间态。
           P_RXW: if (b_done) begin
              b_start <= 1'b0;
-             bcnt    <= bcnt_next[31:0];
+             b_bad   <= b_bad | b_nodev | b_viol;
+             b_badst <= b_nodev ? ST_BAD_ADDR : (b_viol ? ST_OWN : b_badst);
+             if (b_nodev || b_viol) bgood <= bgood;            // 这一个没写进去
+             else                   bgood <= bgood + 32'd1;
+             bcnt <= bcnt_next[31:0];
              if (bcnt_next[31:0] == burst_len) begin
-                resp_status <= ST_OK;
-                resp_data   <= {bcnt_next[15:0], bsum};
-                pst         <= P_TXL;
+                if (b_bad | b_nodev | b_viol) begin
+                   // 有坏地址：报出来，count 是**真的落下去**的字节数。
+                   // ⚠ 落下去的那部分不回滚 —— BURST_W 打到 MMIO 上出错，可能留下
+                   //   一个"配了一半"的外设。主机必须自己当心。
+                   resp_status <= b_nodev ? ST_BAD_ADDR
+                                          : (b_viol ? ST_OWN : b_badst);
+                end else
+                   resp_status <= ST_OK;
+                resp_data <= {(b_nodev || b_viol ? bgood[15:0] : bcnt_next[15:0]), bsum};
+                pst       <= P_TXL;
              end else
                 pst <= P_RXL;
           end
