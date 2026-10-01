@@ -85,14 +85,16 @@
 - 板级前提（**已解决**）：`tops/uart-mem/uart_mem.cst` 已经实测打通 —— 板载调试器的 UART 通道对应
   **`dbg_rx` = pin 70 / `dbg_tx` = pin 69**，和 `tops/uart-test` 用的是同一对脚。
   顶层的活也已经做掉：`tops/dbg/pico_dbg_top.v` + `dbg.cst`，接线是
-  `clk 4 / rst 88 / dbg_rx 70 / dbg_tx 69 / gpio[7:0] 79/86/49/55/48/51/54/56 / uart1_rx 74 / uart1_tx 73`。
+  `clk 4 / rst 88 / dbg_rx 70 / dbg_tx 69 / gpio[7:0] 79/86/49/55/48/51/54/56 / uart1_rx 74 / uart1_tx 73 / led[0..3] 15..18`。
   顺带记一条踩过的：`tops/blinky/pico.cst` 里的 `rst = pin 87` 是错的（`tops/uart-test/uart_test.cst`
   注释里写了"外壳被反复复位"），官方验证过的是 **88**，新顶层要用 88。
-- 波特率要按**真实的 `cpu_clk`** 算。`tops/uart-mem` 没有 CPU、时钟是 27MHz 直连，所以
-  `RELOAD=233`（115200）；接进 SoC 后 `pico_top` 默认二分频 → 13.5MHz，同一个 RELOAD 会掉到 57600。
-  13.5MHz 下的整数分频：115200 → `RELOAD=116`（+0.16%），**500 kbaud → `RELOAD=26`（零误差）**；
-  而 **1 Mbaud 除不尽**（13.5 拍/位，取 12 或 13 都是 ±3.7%，很勉强），要 1 Mbaud 就得 `-D CLK_27M` 直连。
+- 波特率要按**真实的 `cpu_clk`** 算。`tops/dbg/pico_dbg_top.v` 现在**默认 27MHz 直连**
+  （与 `tops/blinky`、`tops/uart-mem` 一致），`RELOAD=233`（115200）；
+  13.5MHz 下的整数分频：115200 → `RELOAD=116`（+0.16%），**500 kbaud → `RELOAD=26`（零误差）**。
   调试链路的位周期在 RTL 里是 `dbg_reload` 参数（见 `soc_v2.v`），仿真传一个小值跑得快。
+  ⚠ 27MHz 直连的时序账：nextpnr 报 `soc.cpu_clk` 的 fmax 只有 **21.43MHz**（`cpu_clk` 64.23MHz），
+    即按时序分析是超预算的，但板上实测功能正常。根因是 `soc_v2.v` 里 `clk | dbg_stop` 那个
+    **门控时钟**在 nextpnr 里成了独立时钟域、还要和 `cpu_clk` 做跨域分析；要更稳应换成时钟使能。
 - 吞吐的现实感：64KB 全量 dump 在 115200 下约 5.7s，500 kbaud 下约 1.3s。**瓶颈从来不是波特率**，
   而是"每字一问一答"的主机往返（Python + USB 1~3ms/笔）；所以第一批要做的不是提频，是流式块传输（§2.2）。
 

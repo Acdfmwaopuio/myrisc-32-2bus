@@ -17,11 +17,23 @@
 //   uart1_tx= pin 73   片上 usart TX（不定义 USE_USART 时恒为 1 = 空闲高）
 //  （没有 mclk 这种时钟测试点了：不需要为它占一个管脚。）
 //
-// 时钟：默认把输入时钟二分频（13.5 MHz）后送给 CPU，**分频结果过 BUFG**
-//   （原因见下面 `else` 分支里的注释：不过全局缓冲会产生 ~0.85ns 的跨列偏斜，
-//   造成 hold 违例）。nextpnr 报告本设计 fmax ≈ 26.5MHz，若输入就是 27MHz 则
-//   直连属于临界；要直连就加 `make user_flags="-D CLK_27M"`（dbg_reload 会自动
-//   跟着换）。直连那条路直接从时钟脚进来，本来就落在全局时钟网上，不需要 BUFG。
+// 时钟：**默认直连 pin4 的 27MHz**（与 tops/blinky/pico_top.v 一致），
+//   dbg_reload = 233（27MHz 下 115200）。
+//
+//   ⚠ 时序账（nextpnr 在 27MHz 直连下的实测）：
+//       Max frequency for clock     'cpu_clk' : 64.23 MHz
+//       Max frequency for clock 'soc.cpu_clk' : 21.43 MHz   <- 瓶颈
+//     即 CPU 那个域按时序分析只有 21.43MHz，**27MHz 是超预算的**；但板上实测
+//     功能正常（DM 可用、下载/运行程序都对）。模型偏保守的原因：soc.cpu_clk 是
+//     soc_v2.v 里 `clk | dbg_stop` 的**门控时钟**，在 nextpnr 里成了一个独立
+//     时钟域，还要和 cpu_clk 做跨域分析。真想在 27MHz 上更稳，正解是把那处
+//     门控换成**时钟使能**（clock enable），而不是继续拿 clk 去 OR。
+//
+//   要 13.5MHz 就加 `make user_flags="-D CLK_DIV2"`（dbg_reload 会自动跟着换）。
+//   ⚠ 但那条路（fabric DFF 分频 + BUFG）**在板上实测不出时钟**：PnR 通过、
+//     比特流也出来了，可 LED 常亮不闪、调试串口零回音；同一批引脚换成 27MHz
+//     直连就一切正常，所以问题确认在派生时钟这条路上。留着只作对照，
+//     真要 13.5MHz 请改用 rPLL（见 /home/user/srcs/fpga-learn/mysrcs/my-ta20k-rpll）。
 //
 // 上板怎么用（DM 在 soc_v2 里由 `ifdef DBG` 打开，本板卡的 Makefile 固定开）：
 //   1. 主机发 HALT  -> CPU 时钟被钳住，状态保留
@@ -47,20 +59,20 @@ module pico_dbg_top
    output [3:0] led
    );
 
-`ifdef CLK_27M
-   wire cpu_clk = clk;              // 直连（fmax 临界）
-   localparam [15:0] DBG_RELOAD = 16'd233;   // 27MHz  -> 115200
-`else
-   // 二分频 -> 13.5MHz。⚠ 分频出来的时钟**必须走全局时钟网**。
+`ifdef CLK_DIV2
+   // ---- 非默认：二分频 -> 13.5MHz。⚠ 这条路实测在板上不出时钟，只作对照 ----
    //
-   // 直接拿 fabric 里一个触发器的输出当全芯片时钟（`clk_div <= ~clk_div`
+   // 历史：直接拿 fabric 里一个触发器的输出当全芯片时钟（`clk_div <= ~clk_div`
    // 然后 `wire cpu_clk = clk_div`），布线器会把它当**普通信号**布，跨列偏斜
    // 实测可达 0.85ns。这个偏斜打穿了 rst_cnt 这种相邻位计数器的 hold 检查：
    // 那次 PnR 报了 2 个 hold 违例，`clk-skew -0.85ns`，而数据通路本身有
    // +0.77ns 正裕量 —— 即**逻辑完全够用，坏的是时钟**。
+   // （hold 违例与频率无关，是竞争条件，所以**不能靠降频绕过**，只能修时钟。）
    //
-   // BUFG 把 clk_div 放到全局时钟脊上，偏斜降到 ~0.1ns 量级。
-   // 注意 hold 违例与频率无关（是竞争条件），所以**不能靠降频绕过**，只能修时钟。
+   // 后来改成过 BUFG，PnR 确实过了、比特流也出来了，但板上 LED 常亮不闪、
+   // 调试串口零回音 —— 整块 cpu_clk 域冻住。同一批引脚用 27MHz 直连一切正常，
+   // 所以问题确认在"派生时钟"这条路上，不在引脚、也不在复位。
+   // 要 13.5MHz 请改用 rPLL，别再走这里。
    //
    // 综合时 BUFG 由 yosys 的 Gowin 原语库提供；iverilog 没有那个库，
    // 仿真替身在 rtl-design/sim_cells.v（用 `__ICARUS__` 包着，对综合透明）。
@@ -70,6 +82,9 @@ module pico_dbg_top
    BUFG bufg_clkdiv (.I(clk_div_i), .O(clk_div));
    wire cpu_clk = clk_div;          // 二分频 -> 13.5MHz
    localparam [15:0] DBG_RELOAD = 16'd116;   // 13.5MHz -> 115200（+0.16%）
+`else
+   wire cpu_clk = clk;              // 默认：直连 pin4 的 27MHz，本来就在全局时钟网上
+   localparam [15:0] DBG_RELOAD = 16'd233;   // 27MHz -> 115200
 `endif
 
    //上电复位：约 256 拍后释放；按键 rst 也可复位（高有效）

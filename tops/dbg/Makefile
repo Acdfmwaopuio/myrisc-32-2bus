@@ -6,8 +6,14 @@
 #   make flash                       烧到 Flash（掉电保留）
 #   make check                       iverilog 语法/连接检查
 #   make dbg-sim                     DM 的仿真自查（不需要板子，39 项检查）
-#   make user_flags="-D CLK_27M"     CPU 时钟直连 27MHz（fmax 临界）
+#   make user_flags="-D CLK_DIV2"    CPU 时钟二分频到 13.5MHz（⚠ 实测板上不出时钟，仅作对照）
 #   make user_flags="-D USE_USART"   带上片上 usart
+#
+# 默认时钟：pin4 的 27MHz **直连**（dbg_reload=233），与 tops/blinky 一致。
+# ⚠ nextpnr 报 soc.cpu_clk 的 fmax 只有 21.43MHz（cpu_clk 是 64.23MHz），
+#   即 27MHz 按时序分析是超预算的，但板上实测功能正常。根因是 soc_v2.v 里
+#   `clk | dbg_stop` 那个**门控时钟**成了独立时钟域 —— 要更稳应换成时钟使能。
+#   详见 pico_dbg_top.v 顶部。
 #
 # 本板卡与 tops/blinky 的差异有四处：
 #   1. 顶层 pico_dbg_top.v：多引出 dbg_rx/dbg_tx，rst 换成验证过的 88；
