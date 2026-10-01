@@ -480,7 +480,7 @@ tbs/cputb-remote.v   tbs/dbg-tb.v   tbs/debugger-v2/tb.v
 | 7 | **`gpio`** | `0xFFFF_F800` | ✅ `own[7]` |
 | 8 | `dma_ctrl` | `0xFFFF_FC00` | ❌（DMA 不能改自己） |
 | 9 | `bus_ctrl_reg` | `0xFFFF_FC20` | ❌（DMA 不能改所有权） |
-| 10 | **`timers`**（2 通道，一个端口） | `0xFFFF_EC00` | ❌（DMA 不该碰 CPU 的时基） |
+| 10 | **`timers`**（2 通道共用一个端口；计数输入取 GPIO 的 IDR 反相） | `0xFFFF_EC00` | ❌（DMA 不该碰 CPU 的时基） |
 
 **内存和外设在这里是同一张表**——这就是"外设可以被 DMA 控制"的全部含义。
 `perr_dev` 是 4 位，够到 15 个设备。

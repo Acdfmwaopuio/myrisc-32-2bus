@@ -108,6 +108,7 @@ module myrisc32_soc#
    wire [31:0] tp_addr,    tp_wdata, tp_rdata;
    wire [3:0]  tp_byte_en;
    wire        timer_irq0, timer_irq1, timer_tick0, timer_tick1;
+   wire [7:0]  gpio_idr;		// gpio_reg 的 IDR 镜像（= 同步后的引脚真实电平）
 
    // DMA 的状态/中断（irq 走 nb_irq_lines[7]，见文件末尾）
    // dma_busy 目前**只连不读**：留作将来"冻结 DMA"（§7.6 的 Q6）和调试观察用。
@@ -481,7 +482,8 @@ module myrisc32_soc#
 	     .req_ready(gpio_ready),
 	     .req_done(gpio_done),
 	     .gpio(gpio),
-	     .odr_out(gpio_odr)
+	     .odr_out(gpio_odr),
+	     .idr_out(gpio_idr)		// 给定时器的计数输入用，见下面 cnt_in0/1
 	     );
 
    // ---- 设备 9：总线控制寄存器（OWN / PERR）----
@@ -540,10 +542,28 @@ module myrisc32_soc#
    // 还要同时改 N_DEV/own_eff/拼接，见 north_bridge_v2.v 的 N_DEV 注释），
    // 而一个通道只是 ~70 FF —— 详见 devices/timers/ 的文件头。
    //
-   // ⚠ 计数器模式的外部事件输入 cnt_in0/1 **暂时接 0**：SoC 这一层没有空闲引脚
-   //   （gpio 那 8 根都归板级用，exti 是中断输入）。要用起来得先在板级定下两根
-   //   脚：把 cnt_in0/1 提到 soc 端口上，再在 tops/*.v 与 .cst 里分配。在那之前
-   //   计数器模式在这个 SoC 里数不到东西（**定时器模式完全不受影响**）。
+   // ── 计数输入从哪来：GPIO 的 IDR（不是 ODR！）且**反相一次** ──────────────
+   //   cnt_in0 <- ~idr[0]（gpio[0] / 引脚 79）    cnt_in1 <- ~idr[1]（gpio[1] / 引脚 86）
+   //
+   //   * 用 **IDR** 而不是 ODR：ODR 是"我打算驱什么"，写 1 时引脚是释放的、
+   //     真实电平由外部决定；拿 ODR 当输入等于对着自己的输出计数。IDR 是引脚
+   //     的**真实（且已两级同步）电平**，才是"数外部事件"要的东西。
+   //   * **反相一次**：这几根脚按板上约定是**上拉**的（.cst 里 PULL_MODE=UP），
+   //     所以空闲 = 高。反相之后定时器看到的信号**空闲 = 0，来事件才变 1**，
+   //     与"计数输入平时为低"的直觉一致。
+   //   * 数**哪条沿**由软件定（CTRL.EDGE），硬件只把极性摆正：
+   //       EDGE=0（上升沿 = ~idr 上升）：引脚 高→低，即**拉低/按下**那一下
+   //       EDGE=1（下降沿 = ~idr 下降）：引脚 低→高，即**释放/松开**那一下
+   //     ⚠ 一个完整的"拉低再释放"脉冲在两种设置下都只算 **1** 个数；
+   //       区别只在"信号一直按着不放"时算不算 —— EDGE=0 立刻算，EDGE=1 等松开。
+   //       本 SoC 的默认用法（timer_cpu 用例）按需求配 EDGE=1。
+   //   * **软件顺序不能反**：先写 ODR 位 = 1 **释放**引脚（否则输出级把引脚强拉低，
+   //     计数器什么也看不到），**再**写 CTRL.EN=1 使能。反过来的话，"释放"这一下
+   //     本身就是一个下降沿（~idr 由 1→0），会被多算一个数。
+   //   * gpio[0] 在板子上还接着 WS2812 的 DIN（流水灯板），gpio[1] 是排针：
+   //     当计数输入用时请把 ODR 那两位保持 1（释放）；软件再拿它们当输出去驱动
+   //     WS2812/别的负载，就会把自己驱的波形数进去。
+   //   * 抖动：机械触点的抖动会 1:1 变成计数（定时器不做滤波），先用软件去抖。
    //
    // tick0/1 目前没人用（留给将来的 DMA 触发 / 示波器测试点）。接成命名线而不是
    //   直接悬空，是为了让 tb 能用 soc.timer_tick0 直接看到它；综合会按未使用裁掉。
@@ -556,8 +576,8 @@ module myrisc32_soc#
 		       .req_rdata(tp_rdata),
 		       .req_ready(tp_ready),
 		       .req_done(tp_done),
-		       .cnt_in0(1'b0),
-		       .cnt_in1(1'b0),
+		       .cnt_in0(~gpio_idr[0]),
+		       .cnt_in1(~gpio_idr[1]),
 		       .irq0(timer_irq0), .irq1(timer_irq1),
 		       .tick0(timer_tick0), .tick1(timer_tick1)
 		       );
