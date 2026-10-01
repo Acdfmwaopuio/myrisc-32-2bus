@@ -3,7 +3,7 @@
         cputb-remote test_intr commit test_hscb_ram build_asm test_c_language \
         usart_ctrl_tb full_c_compile fifo vpi cputb-dbgr-v2-vpi \
         cputb-dbgr-v2-vpi-run usart1_tty_use dbg-sim jal-tb intr_ctrl_tb \
-        hex2words
+        timer_tb timer_pair_tb hex2words
 
 # 仓库根相对当前 Makefile 的位置。
 # 板卡目录（如 tops/blinky/）在 include 本文件之前把它覆盖为 ../..，
@@ -16,16 +16,17 @@ ROOT ?= .
 
 # RTL 源文件目录（mctrl_signal_bitmap_v2.vh 等 include 文件也在这里）
 RTL_DIR = $(ROOT)/rtl-design
-
+DEVS = $(ROOT)/devices
 # 公共 RTL：综合与仿真共用；不含板级顶层，也不含 testbench
 # 板卡目录可在 include 之前用 `rtl_srcs := ...` 整份覆盖（如不例化 CPU 的
 # 原型），下面 board_srcs 是递归变量，会跟着用上覆盖后的值。
 rtl_srcs ?= \
-  $(addprefix $(RTL_DIR)/,instruction_decoder.v pcptr.v cpu_2bus_ver.v instr_reg.v \
-    regf.v mcode_ctrl_v2.v soc_v2.v intr_ctrl.v north_bridge_v2.v gpio_reg.v \
+  $(addprefix $(RTL_DIR)/, instruction_decoder.v pcptr.v cpu_2bus_ver.v instr_reg.v \
+    regf.v mcode_ctrl_v2.v soc_v2.v intr_ctrl.v north_bridge_v2.v  \
     bus_ctrl_reg.v dma_ctrl.v alu.v div32.v mul32.v wide_ram.v ram_win_adapter.v) \
-  $(addprefix $(ROOT)/devices/std-uart/,uart_rx_std_impl.v uart_tx_std_impl.v uart_dev.v) \
-  $(addprefix $(ROOT)/devices/fifo/,fifo_ctrl.v dual_port_mem.v)
+  $(addprefix $(DEVS)/std-uart/, uart_rx_std_impl.v uart_tx_std_impl.v uart_dev.v) \
+  $(addprefix $(DEVS)/fifo/, fifo_ctrl.v dual_port_mem.v) \
+  $(addprefix $(DEVS)/, gpio_reg.v) \
 
 # 调试子系统（DM 本体 + 它自己的 UART）自成一套，源文件放在 tops/dbg/ 下 ——
 # 与 tops/uart-mem 把 uart_mem_core.v 放在本目录是同一个组织方式。
@@ -139,6 +140,35 @@ intr_ctrl_tb:
 	@grep -q "^INTRCTRL RESULT: PASS" "$(SIM_DIR)/intr_ctrl.log" \
 	    && echo "==> intr_ctrl_tb: PASS" \
 	    || { echo "==> intr_ctrl_tb: FAIL"; exit 1; }
+
+# 定时器/计数器单元测试（设备在 devices/timers/ 下，**不跑 CPU**）：
+#   timer_tb      —— 单通道 hsbus_timer（24 项：定时语义 + 计数器模式）
+#   timer_pair_tb —— 两通道共用一个总线口的 hsbus_timer_pair（12 项：通道隔离）
+# 只编译 devices/timers/ 下的文件，所以**不受 rtl_srcs 里任何改动影响**
+#（rtl_srcs 坏了这两个目标照样能跑，反之亦然）。
+# 结论行在 $(SIM_DIR)/<name>.log，退出码 0/1。
+TIMERS_DIR = $(DEVS)/timers
+
+timer_tb:
+	iverilog -g 2012 -s hsbus_timer_tb \
+	    -o "$(SIM_DIR)/hsbus_timer_tb.vvp" \
+	    "$(TIMERS_DIR)/hsbus_timer.v" "$(TIMERS_DIR)/hsbus_timer-tb.v"
+	vvp "$(SIM_DIR)/hsbus_timer_tb.vvp" "+vcd=$(SIM_DIR)/hsbus_timer.vcd" 2>&1 \
+	    | tee "$(SIM_DIR)/hsbus_timer.log"
+	@grep -q "^TIMER RESULT: PASS" "$(SIM_DIR)/hsbus_timer.log" \
+	    && echo "==> timer_tb: PASS" \
+	    || { echo "==> timer_tb: FAIL"; exit 1; }
+
+timer_pair_tb:
+	iverilog -g 2012 -s hsbus_timer_pair_tb \
+	    -o "$(SIM_DIR)/hsbus_timer_pair_tb.vvp" \
+	    "$(TIMERS_DIR)/hsbus_timer.v" "$(TIMERS_DIR)/hsbus_timer_pair.v" \
+	    "$(TIMERS_DIR)/hsbus_timer_pair-tb.v"
+	vvp "$(SIM_DIR)/hsbus_timer_pair_tb.vvp" "+vcd=$(SIM_DIR)/hsbus_timer_pair.vcd" 2>&1 \
+	    | tee "$(SIM_DIR)/hsbus_timer_pair.log"
+	@grep -q "^TIMERPAIR RESULT: PASS" "$(SIM_DIR)/hsbus_timer_pair.log" \
+	    && echo "==> timer_pair_tb: PASS" \
+	    || { echo "==> timer_pair_tb: FAIL"; exit 1; }
 
 commit:
 	git add .
