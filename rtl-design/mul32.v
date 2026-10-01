@@ -2,6 +2,7 @@ module multiplier_32
 (
  input wire	   clk,
 		   rst,
+		   ce,	 // 时钟使能（P3）：0 = 冻结
 		   start, // 启动乘法 (单周期脉冲)
  input wire [31:0] multiplicand_in, // 被乘数
 		   multiplier_in,	// 乘数
@@ -33,9 +34,11 @@ module multiplier_32
    endtask
    
    //下一个状态
+   //  ⚠ ce=0 时必须冻住：`start` 是 `operate` 的组合函数，逻辑冻结拦不住它，
+   //    只有把内部状态压住才是真的停（doc §3.1b 说的就是这两块）。
    always@(posedge clk)
      if(rst)reset;
-     else
+     else if(ce)
        case(status)
 	 stat_ready: 
 	   if(start)
@@ -69,7 +72,9 @@ module multiplier_32
    reg [63:0]  pipline_add;
 
    always@(posedge clk)begin
-      if(is_compute || status == stat_start
+      if (!ce) begin
+	 // 冻结：保持
+      end else if(is_compute || status == stat_start
 	 )begin
 	 // 当乘数最低位为 1 时，把被乘数加到高 32 位
 	 pipline_add = {prod_hi + multiplicand, prod_lo};
@@ -82,7 +87,7 @@ module multiplier_32
    always@(negedge clk)
      if(rst) 
        reset_data();
-     else
+     else if(ce)
        case(status)
 	 stat_ready:
 	   if(start)

@@ -108,18 +108,33 @@ module myrisc32_soc#
    // 综合会把它优化掉，所以现在不占资源；但名字留着，免得下次要加时找不到钩子。
    wire        dma_irq, dma_busy;
       
-   // ---- 调试模块（DM）：第二总线主机 + CPU 时钟门控 ----
+   // ---- 调试模块（DM）：第二总线主机 + CPU 停机控制 ----
+   //
+   // P3：`debug_stop` 不再去门控时钟，而是变成 CPU 的**时钟使能**（`cpu_ce`）。
+   //   门控时钟那条路整条撤掉（连同 -D BUFG_CLK 和 BUFG）—— 理由（doc §3.1b）：
+   //     ① 门控结果是一个新时钟域，断点比较器要跨它；
+   //     ② 它必须推全局时钟网，否则这块板子上真的出不了比特流（§7.3 实测）；
+   //     ③ 钳住之后 `~cpu_clk` 没有沿，**写寄存器根本做不到**。
+   //   `dbg_stop` 仍然保留，它现在只做两件事：给主机口 0 的 mux 选主、
+   //   以及 DM 自己判 NOT_HALT。
 `ifdef DBG
    wire        dbg_req_valid, dbg_req_we;
    wire [31:0] dbg_req_addr, dbg_req_wdata;
    wire [3:0]  dbg_req_byte_en;
-   wire        dbg_stop, dbg_cpu_rst;
+   wire        dbg_stop, dbg_cpu_rst, cpu_ce;
+   // ---- DM ↔ CPU 的侧带调试线束（不走总线、不进内存图、不需要停机也能读）----
+   wire [7:0]  dbg_idx;
+   wire [31:0] dbg_state, dbg_past_pc;
+   wire [11:0] dbg_mpc;
+   wire        dbg_rf_we, dbg_pc_we, dbg_mcrst;
+   wire [3:0]  dbg_rf_wa;
+   wire [31:0] dbg_rf_wd, dbg_pc_val;
 
    dbg #(.RELOAD(dbg_reload)) dm(
 	     .clk(clk), .rst(rst),
 	     .uart_rx(dbg_rx), .uart_tx(dbg_tx),
 	     //执行控制
-	     .debug_stop(dbg_stop), .cpu_rst(dbg_cpu_rst),
+	     .debug_stop(dbg_stop), .cpu_rst(dbg_cpu_rst), .cpu_ce(cpu_ce),
 	     //总线主机口
 	     .req_valid(dbg_req_valid), .req_we(dbg_req_we),
 	     .req_addr(dbg_req_addr), .req_wdata(dbg_req_wdata),
@@ -127,17 +142,37 @@ module myrisc32_soc#
 	     .req_ready(h0_req_ready), .req_done(h0_req_done),
 	     .req_rdata(h0_req_rdata),
 	     // 本笔事务成不成：由北桥当场判，DM 不再自己拿地址上界去猜
-	     .req_nodev(h0_nodev), .req_viol(h0_viol)
+	     .req_nodev(h0_nodev), .req_viol(h0_viol),
+	     // CPU 状态口 + 断点/步进比较用的信号（DM 与 CPU 同一个 clk，无跨域）
+	     .dbg_idx(dbg_idx), .dbg_state(dbg_state),
+	     .dbg_mpc(dbg_mpc), .dbg_past_pc(dbg_past_pc),
+	     .cpu_req_valid(cpu_req_valid), .cpu_req_we(cpu_req_we),
+	     .cpu_req_addr(cpu_req_addr), .cpu_req_wdata(cpu_req_wdata),
+	     // 写口：单拍脉冲，由 DM 用逐元件 ce 精确落笔
+	     .dbg_rf_we(dbg_rf_we), .dbg_rf_wa(dbg_rf_wa), .dbg_rf_wd(dbg_rf_wd),
+	     .dbg_pc_we(dbg_pc_we), .dbg_pc_val(dbg_pc_val),
+	     .dbg_mcrst(dbg_mcrst)
 	     );
 `else
    // 不定义 DBG：调试模块整块裁掉，综合结果与加调试之前一致。
-   // dbg_req_* 仍然声明成常量 0 —— 下面那个 mux 因此在两种配置下都能编过，
-   // 且 dbg_stop 是常量 0，综合时会直接被折叠掉，不产生任何逻辑。
+   // 所有 dbg_* 都声明成常量 —— 下面的 mux / CPU 例化因此在两种配置下都能编过，
+   // 而且这些常量会被综合直接折叠掉，不产生任何逻辑。
+   //   cpu_ce 恒 1 ⇒ CPU 一直跑，与"没有调试模块"逐位相同。
    wire        dbg_stop    = 1'b0;
    wire        dbg_cpu_rst = 1'b0;
+   wire        cpu_ce      = 1'b1;
    wire        dbg_req_valid = 1'b0, dbg_req_we = 1'b0;
    wire [31:0] dbg_req_addr = 32'h0, dbg_req_wdata = 32'h0;
    wire [3:0]  dbg_req_byte_en = 4'h0;
+   wire [7:0]  dbg_idx   = 8'h0;
+   wire        dbg_rf_we = 1'b0, dbg_pc_we = 1'b0, dbg_mcrst = 1'b0;
+   wire [3:0]  dbg_rf_wa = 4'h0;
+   wire [31:0] dbg_rf_wd = 32'h0, dbg_pc_val = 32'h0;
+   // ⚠ 这三个是 CPU 的**输出**，不能在这里给常量 —— 那等于两个东西同时驱动
+   //   同一根线（yosys 会直接报 "Cell port ... is driving constant bits"）。
+   //   没有 DBG 时它们悬空，综合会把整条链裁掉。
+   wire [31:0] dbg_state, dbg_past_pc;
+   wire [11:0] dbg_mpc;
    assign      dbg_tx      = 1'b1;	//串口空闲高
 `endif
 
@@ -155,41 +190,22 @@ module myrisc32_soc#
    assign h0_req_wdata   = dbg_stop ? dbg_req_wdata   : cpu_req_wdata;
    assign h0_req_byte_en = dbg_stop ? dbg_req_byte_en : cpu_req_byte_en;
 
-   // ---- CPU 用被 dbg_stop 门控的时钟，其余所有模块留在自由时钟上 ----
-   //   * 门控只加在 cpu 上：DM / 北桥 / 内存（宽 RAM + 适配器）必须一直跑，
-   //     否则时钟一停 DM 自己也动不了、RAM 也写不进去。
-   //   * dbg_stop 是 clk 上升沿打出来的寄存器，它变化时 clk 已经是 1，
-   //     所以这个或门不产生毛刺，也不会让 CPU 多挨一个"早沿"；
-   //     CPU 内部正负沿都在用（mcode_ctrl_v2 的 mpc 在 negedge、regf 用 ~clk），
-   //     恢复时第一个沿正好是配对的下降沿，交替顺序不变，状态不丢也不重复。
+   // ---- CPU 一律吃自由时钟，停走由 `cpu_ce` 决定 ----
+   //   P3 之前这里是 `wire cpu_clk = clk | dbg_stop`（门控时钟），现在整条撤掉。
+   //   为什么换（doc §3.1b）：
+   //     * 门控结果是个**新的时钟域**，断点比较器、寄存器写入都要跨它；
+   //     * 它必须推 BUFG，否则 nextpnr 直接报 hold 违约出不了比特流（§7.3 实测）；
+   //     * 致命的一条：钳在 1 时 `~cpu_clk` 没有沿，而 regf/pcptr 的写口都在
+   //       那个沿上 —— "写一个寄存器"根本做不到。
+   //   换成 ce 之后逐拍等价：`ce` 是 DM 在 posedge 打的寄存器，撤掉它的那个上升沿
+   //   照样发生（块里读到沿前的旧值 1），紧跟的下降沿被冻住，与"钳在 1"一样。
+   //   验收判据是 autotest 的 IPC 表**逐位不变**。
    //
-   // ⚠ 但 `clk | dbg_stop` 是**一个或门的输出**，在布线器眼里就是个普通信号：
-   //   它会按普通走线布，同一个时钟到不同列的到达时间能差到 ~2ns，直接打穿 hold。
-   //   实测（27MHz 直连、加 DM）：`clk-skew -1.96ns`，把 `soc.cu.dtmp_we` →
-   //   `soc.cu.data_temp[1].CE` 那条路径打成 -0.32ns。
-   //   同一个坑在 pico_dbg_top.v 的分频器那条路上已经踩过一次（那里 skew -0.85ns）。
-   //   修法：把**门控结果推上全局时钟网** —— "先门控、后全局缓冲"是标准做法，
-   //   Gowin 的 BUFG 就是干这个的。偏斜降到全局网的量级之后 hold 就不再由它决定。
-   //
-   // 为什么包在 `ifdef BUFG_CLK` 里
-   // ------------------------------
-   //   BUFG 是厂商原语，仿真要靠 sim_cells.v 的替身（纯连线 `assign O = I`）。
-   //   板级 Makefile（tops/dbg）会**同时**加 `-D BUFG_CLK` 并把 sim_cells.v 放进
-   //   源文件清单，两边都成立；而其余测试台不带这个宏，走下面那条纯连线分支。
-   //   这不影响仿真有效性：替身本来就是纯连线，**两条路在仿真里语义完全相同**，
-   //   而"跨列偏斜"恰恰是仿真看不见的纯物理现象。
-   //   另外注意门控**只在 -D DBG 时真正存在**：没有 DBG 时 dbg_stop 是常量 0，
-   //   `clk | 1'b0` 会被综合折掉，所以 tops/blinky 那条路没有这个网、不需要 BUFG。
-`ifdef BUFG_CLK
-   wire cpu_clk_gated = clk | dbg_stop;
-   wire cpu_clk;
-   BUFG bufg_cpu (.I(cpu_clk_gated), .O(cpu_clk));
-`else
-   wire cpu_clk = clk | dbg_stop;
-`endif
-
+   //   ⚠ DM / 北桥 / 内存必须留在自由时钟上（现在它们和 CPU 本来就是同一个时钟，
+   //     这条约束自动成立，不需要再靠"门控只加在 cpu 上"来维持）。
    cpu cu(
-	  .clk(cpu_clk),
+	  .clk(clk),
+	  .ce(cpu_ce),
 	  .rst(rst | dbg_cpu_rst),
 	  //内存接口
 	  .req_done(h0_req_done),
@@ -203,9 +219,20 @@ module myrisc32_soc#
 	  //中断接口
 	  .intr(nb_intr),
 	  .irq_lines(nb_irq_lines),
-	  .isr_entry(nb_isr_entry)
+	  .isr_entry(nb_isr_entry),
+	  //调试口
+	  .dbg_idx(dbg_idx),
+	  .dbg_val(dbg_state),
+	  .dbg_rf_we(dbg_rf_we),
+	  .dbg_rf_wa(dbg_rf_wa),
+	  .dbg_rf_wd(dbg_rf_wd),
+	  .dbg_pc_we(dbg_pc_we),
+	  .dbg_pc_val(dbg_pc_val),
+	  .dbg_mcrst(dbg_mcrst),
+	  .dbg_mpc(dbg_mpc),
+	  .dbg_past_pc(dbg_past_pc)
 	  );
-   
+
    //北桥：两个主机口 + 十个设备端口 + 每端口 2:1 的所有权 mux。
    //桥本身**没有状态机**（只有 10 个 owner 锁存位，见 §7.2），设备一律在本文件例化。
    north_bridge_v2 nb(

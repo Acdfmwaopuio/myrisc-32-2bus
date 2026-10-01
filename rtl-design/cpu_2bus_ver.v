@@ -1,3 +1,26 @@
+//=============================================================================
+// cpu —— 双总线（2-bus）微码 CPU 本体
+//
+// P3 改动（调试支持）：把"停机"从**门控时钟**换成**时钟使能**
+// --------------------------------------------------------------------------
+//   从前 soc_v2 给进来的是 `cpu_clk = clk | dbg_stop`，即"掐时钟"。换成 `ce`
+//   之后 CPU 一直吃自由时钟 `clk`，`ce=0` 就是冻结。为什么必须换（doc §3.1b）：
+//     1. 门控时钟是一个**新的时钟域**，断点比较器要跨它；
+//     2. 门控结果必须推 BUFG，否则会 hold 违约（这块板子上真的出不了比特流）；
+//     3. 致命的一条：`cpu_clk` 钳在 1 时 `~cpu_clk` 钳在 0，**没有任何边沿** ——
+//        而 regf / pcptr 的写口都在那个沿上，"写一个寄存器"根本做不到。
+//
+//   ⚠ 逐拍等价性：`ce` 是 DM 在 `posedge clk` 打的寄存器。在某个上升沿把它撤成 0 时，
+//     **那个上升沿照样发生**（块里读到的是沿前的旧值 1），紧跟的下降沿被冻住 ——
+//     与门控时钟"钳在 1"完全一样。所以换 `ce` 是纯等价变换，
+//     验收判据是 test-instr/autotest 的 IPC 表**逐位不变**。
+//
+//   ⚠ 正负沿都要盖住：本文件用 posedge（iret_addr/isr_running/alu_res/data_temp），
+//     子模块里 regf/pcptr/instr_reg/mcode_ctrl 的 mpc/div32/mul32 用 negedge。
+//     一个 ce 对两个沿都成立（它在整个周期内稳定），所以不用拆成两个。
+//
+//   ⚠ rst 一律放在 ce 外面：复位必须无条件生效，否则"停机状态下复位"会复位不掉。
+//=============================================================================
 module cpu #
   (
     parameter 
@@ -21,8 +44,26 @@ module cpu #
      output [data_digits - 1:0]	    req_addr,	  // 请求地址
      output [data_digits - 1:0]	    req_wdata,	  // 写数据
      output wire		    req_valid,	  // 请求有效
-     output wire [data_bytes - 1:0] req_byte_en	  // 字节使能
-    );
+     output wire [data_bytes - 1:0] req_byte_en,  // 字节使能
+
+    //-------------------------------------------------------------------------
+    // 调试口（P3）。全部是**侧带**：不映射进内存图、不走总线。
+    //   读：dbg_idx 选状态，dbg_val 组合输出 —— 零拍，停机期间读多少遍都一样。
+    //   写：dbg_rf_we / dbg_pc_we 是**单拍脉冲**，靠 ce 只叫醒目标那一级
+    //       （见下面 rf_ce / pc_ce），不会连累 mpc。
+    //-------------------------------------------------------------------------
+     input			    ce,		  // 时钟使能：0 = 冻结
+     input [7:0]		    dbg_idx,	  // 状态索引（见 dbg_val 的 case）
+     output reg [data_digits - 1:0] dbg_val,	  // 状态值
+     input			    dbg_rf_we,	  // 写通用寄存器
+     input [3:0]		    dbg_rf_wa,
+     input [data_digits - 1:0]	    dbg_rf_wd,
+     input			    dbg_pc_we,	  // 写 PC
+     input [data_digits - 1:0]	    dbg_pc_val,
+     input			    dbg_mcrst,	  // 复位微码时序
+     output [11:0]		    dbg_mpc,	  // 给 DM 的断点比较器
+     output [data_digits - 1:0]	    dbg_past_pc
+     );
    wire is_ifetch;
    
    // 注意：为了防止发生时钟竞争，在设计带有寄存器的组件时候应该注意：
@@ -44,7 +85,7 @@ module cpu #
    wire [7:0]  id_opcode;
    wire [3:0]  id_rdr, id_rs1, id_rs2;
    wire [31:0] id_simm32, id_uimm32;
-   wire [31:0] rf_rd1, rf_rd2;
+   wire [31:0] rf_rd1, rf_rd2, rf_regV;
       
    reg [data_digits - 1:0] req_rdata;
    always@(*)begin
@@ -63,15 +104,17 @@ module cpu #
     陷入中断：isr_running = 1;intr = 1;
     当前ISR执行完毕：opcode = iret,isr_running = 1; 
     然后返回正常运行状态或者执行下一个ISR
-    */
-wire interrupt_pending = //取指令时进行中断检测
-     mc_mpc == 0 && intr && !isr_running;
+     */
+ wire interrupt_pending = //取指令时进行中断检测
+      mc_mpc == 0 && intr && !isr_running;
    
    always@(posedge clk) //属于状态更新
       if(rst)
 	iret_addr = 0;
-      else if(!interrupt_pending && !isr_running)
-	iret_addr <= pc_pointing; //备份pc
+      else if (ce) begin
+	 if(!interrupt_pending && !isr_running)
+	   iret_addr <= pc_pointing; //备份pc
+      end
    
    localparam opcode_iret = 8'h50;
    
@@ -79,10 +122,14 @@ wire interrupt_pending = //取指令时进行中断检测
 	mc_mpc == 0;
    
    always@(posedge clk)
-     if(rst || iret_pending)
+     if(rst)
        isr_running = 0;
-     else if(interrupt_pending)
-       isr_running = 1;
+     else if (ce) begin
+       if(iret_pending)
+	 isr_running = 0;
+       else if(interrupt_pending)
+	 isr_running = 1;
+     end
    
    //IF-DE-EX-MA-WB
    
@@ -104,6 +151,8 @@ wire interrupt_pending = //取指令时进行中断检测
    //3 (opcode = <opcode>, step = <finish>)下一步状态重置为 公操作
    mcode_ctrl_v2 mc(.clk(clk),
 		 .rst(rst), //完全重置，包括保存的微码
+		 .ce(ce),
+		 .dbg_mcrst(dbg_mcrst),
 		 .wait_sig_num(mc_wait_signum),
 		 .wait_signals(mc_wait_signals),
 		 .nrst(mctl_nrst), //主动或被动(防卡死)设置为新的opcode
@@ -132,8 +181,16 @@ wire interrupt_pending = //取指令时进行中断检测
    
    //pc分支偏移由alu运算结果决定，现在pc本体设为只支持绝对偏移跳转
    //需要注意的是，pc指向会被强制对齐
+   //
+   // ⚠ pcptr 从前接的是 `~clk`（"取反时钟"）。现在直接接自由时钟 `clk`，
+   //   模块内部把 `posedge ~clk` 改写成 `negedge clk` —— 沿完全相同。
+   //   ce_pc 在停机期间由 dbg_pc_we 单独放一拍，这就是 SET_PC。
+   wire pc_ce = ce | dbg_pc_we;
    pcptr pc(.clk(clk),
 	    .rst(rst),
+	    .ce_pc(pc_ce),
+	    .dbg_pc_we(dbg_pc_we),
+	    .dbg_pc_val(dbg_pc_val),
 	    .branch_sign(pc_branch),
 	    .branch_offset(branch_happen ? dtmp0 : alu_res_comb),
 	    .branch_en(pc_branch_en),
@@ -144,11 +201,16 @@ wire interrupt_pending = //取指令时进行中断检测
    reg [31:0] past_pc;
    always@(negedge clk)
      if(rst) past_pc <= 0;
-     else if(mc_mpc == 3) past_pc <= pc_pointing;
+     else if (ce) begin
+       if(mc_mpc == 3) past_pc <= pc_pointing;
+     end
+   assign dbg_past_pc = past_pc;
+   assign dbg_mpc = mc_mpc;
 
    //instruction_register
    instr_reg ir(.clk(clk),
 		.rst(rst),
+		.ce(ce),
 		.we(ir_we),
 		.din(req_rdata),
 		.instruct_out(ir_instruct_out)
@@ -165,30 +227,45 @@ wire interrupt_pending = //取指令时进行中断检测
 			  .simm32(id_simm32),
 			  .uimm32(id_uimm32)
 			  );
-   
+    
    //EX stage
    
    //regfile 写入数据由alu运输结果决定
-   regf rf(.clk(~clk),
+   //
+   // 调试写口（P3）：dbg_rf_we 为 1 时整条写通路（wa/wd/we）都切给 DM。
+   //   rf_ce = ce | dbg_rf_we —— 停机期间只有这一拍让 regf 更新，
+   //   而 mcode_ctrl 的 ce 仍然是 0，所以 mpc 不会跟着动。
+   //   ⚠ 为什么不用 regA/regV 那条路去复用 ra1/ra2 省一个读口：实测会让读通路
+   //     退化成 16:1 的 mux 树（+6500 门级单元），而专用读口只要 +8 个分布式
+   //     RAM 单元。见 doc §3.4。
+   wire [3:0]  rf_wa  = dbg_rf_we ? dbg_rf_wa : id_rdr;
+   wire [31:0] rf_wd  = dbg_rf_we ? dbg_rf_wd : alu_res_comb;
+   wire        rf_we_eff = dbg_rf_we ? 1'b1 : rf_we;
+   wire        rf_ce  = ce | dbg_rf_we;
+   regf rf(.clk(clk),
 	   .rst(rst),
+	   .ce(rf_ce),
 	   .ra1(id_rs1),
 	   .ra2(id_rs2),
-	   .wa(id_rdr),
-	   .we(rf_we), 
-	   .regA(4'b0),
-	   .wd(alu_res_comb),
+	   .wa(rf_wa),
+	   .we(rf_we_eff), 
+	   .regA(dbg_idx[3:0]),
+	   .regV(rf_regV),
+	   .wd(rf_wd),
 	   .rd1(rf_rd1),
 	   .rd2(rf_rd2)
 	   );
-   
+    
    //alu
 
-   always@(posedge clk) alu_res = alu_res_comb;
-   
+   always@(posedge clk)
+     if (ce) alu_res = alu_res_comb;
+
    alu au(.param_in_1(abus),
 	  .param_in_2(bbus),
 	  .clk(clk),
 	  .rst(rst),
+	  .ce(ce),
 	  .result(alu_res_comb),
 	  .operate(alu_operate),
 	  .done(alu_done),
@@ -201,21 +278,26 @@ wire interrupt_pending = //取指令时进行中断检测
 	  );
 
    always@(posedge clk)
-     if(rst || is_ifetch)begin
+     if (rst) begin
        data_temp[0] = 0;
        data_temp[1] = 0;
-     end else if(dtmp_we)
-       begin
-	  //第一个用于通用的数据暂存，第二个用于暂存b总线数据
-	  data_temp[0] = alu_res_comb;
-	  data_temp[1] = bbus;
-       end
+     end else if (ce) begin
+       if(is_ifetch)begin
+	 data_temp[0] = 0;
+	 data_temp[1] = 0;
+       end else if(dtmp_we)
+	 begin
+	   //第一个用于通用的数据暂存，第二个用于暂存b总线数据
+	   data_temp[0] = alu_res_comb;
+	   data_temp[1] = bbus;
+	 end
+     end
    
    //MA stage
    
    //内存总线的请求地址由alu决定
    assign req_addr = alu_res;
-   
+
    // 内存总线的写数据由bbus决定
    assign req_wdata = bbus;
 
@@ -247,5 +329,35 @@ wire interrupt_pending = //取指令时进行中断检测
 
 assign abus = bus[0];
 assign bbus = bus[1];
-      
+
+   //========================================================================
+   // 调试状态口（组合）。索引表见 doc §3.4 —— **精确译码**：
+   //   0x00-0x0F 走 regf 的专用读口，0x10-0x1F 走这个 case，
+   //   0x20 及以上 DM 自己判 BAD_ADDR（这里不需要关心）。
+   // 停机期间这些值静止，所以"逐个慢慢读"不会互相不一致，不需要快照寄存器组。
+   //========================================================================
+   always@(*) begin
+      case (dbg_idx)
+	8'h10:   dbg_val = pc_pointing;                       // PC（下一条取指地址）
+	8'h11:   dbg_val = past_pc;                           // CUR_PC（当前指令地址）
+	8'h12:   dbg_val = {20'h0, mc_mpc};
+	8'h13:   dbg_val = {24'h0, mc_opcode};
+	8'h14:   dbg_val = mc_ctrl_signal;                    // 当前微指令控制字
+	8'h15:   dbg_val = ir_instruct_out;                   // 当前指令字
+	8'h16:   dbg_val = {26'h0, alu_LQF, alu_GQF, alu_LTF,
+			    alu_GTF, alu_RZF, alu_PQF};
+	8'h17:   dbg_val = {29'h0, is_ifetch, isr_running, interrupt_pending};
+	8'h18:   dbg_val = iret_addr;
+	8'h19:   dbg_val = data_temp[0];
+	8'h1A:   dbg_val = data_temp[1];
+	8'h1B:   dbg_val = alu_res;
+	8'h1C:   dbg_val = req_addr;
+	8'h1D:   dbg_val = req_wdata;
+	8'h1E:   dbg_val = {24'h0, req_valid, req_we, req_byte_en,
+			    req_done, req_ready};
+	8'h1F:   dbg_val = isr_entry;
+	default: dbg_val = rf_regV;                           // 0x00-0x0F = r0..r15
+      endcase
+   end
+
 endmodule

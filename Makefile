@@ -342,6 +342,14 @@ board_hex ?= $(BUILD_DIR)/$(notdir $(board_asm:.s=.hex))
 prog      ?= $(board_hex)
 extra_flags ?=
 
+# 上电缺省镜像：`-D RAM_INIT` 让 wide_ram.v 在上电时把 /tmp/main_words.hex
+# $readmemh 进 RAM，于是**一上电 CPU 就在跑那支程序**（tops/dbg 默认是
+# gpio_blink.s，LED0 会闪）。
+#   要"上电 RAM 是空的、CPU 没程序可跑"就 `make ram_init_flag=`（清空这个变量）。
+#   ⚠ 光清这个还不够 —— CPU 上电**仍然在跑**（只是跑一堆 0），
+#     要连"跑"一起关掉见 tops/dbg/Makefile 的 `-D DBG_BOOT_HALT`。
+ram_init_flag ?= -D RAM_INIT
+
 # 产物文件名前缀。根 Makefile 直接 make 时构建的是 tops/blinky 的 pico_top，
 # 所以默认 pico；板卡目录在 include 之前用 `out_tag := ...` 覆盖即可。
 out_tag ?= pico
@@ -366,7 +374,7 @@ $(synth_file): $(board_srcs) $(prog)
 	@mkdir -p $(BUILD_DIR)
 	cp $(prog) /tmp/main.hex
 	python3 $(ROOT)/tools/hex2words.py /tmp/main.hex /tmp/main_words.hex
-	$(synthesizer) $(extra_flags) -D RAM_INIT -p "read_verilog -I $(RTL_DIR) $(board_srcs); \
+	$(synthesizer) $(extra_flags) $(ram_init_flag) -p "read_verilog -I $(RTL_DIR) $(board_srcs); \
 	synth_gowin -family gw2a -top $(top) -json $(synth_file)"
 
 $(pnr_file): $(synth_file) $(cst)

@@ -2,6 +2,7 @@ module divider_32
 (
  input wire	   clk,
 		   rst,
+		   ce,	 // 时钟使能（P3）：0 = 冻结
 		   start, // 启动除法 (单周期脉冲)
  input wire [31:0] divident_in,	// 被除数
 		   divisor_in, // 除数
@@ -35,9 +36,10 @@ module divider_32
    //状态更新逻辑
    //经过缓存的请求：假如相邻的两次请求的两个参数完全相同，
    //例如：1: c = a / b; 2: d = a % b; 则在第二次直接复用现有的结果
+   //  ⚠ ce=0 时必须冻住：`start` 是 `operate` 的组合函数，逻辑冻结拦不住它。
    always@(posedge clk)
      if(rst)reset;
-     else
+     else if(ce)
        case(status)
 	 stat_ready:
 	   if(start)
@@ -74,7 +76,9 @@ module divider_32
 	       pipline_temp2;
 
    always@(posedge clk)begin
-      if(is_compute || status < stat_done)begin
+      if (!ce) begin
+	 // 冻结：保持
+      end else if(is_compute || status < stat_done)begin
 	 pipline_temp1 = {(test_rem - divisor), test_quo, 1'b1};
 	 pipline_temp2 = {test_rem, test_quo, 1'b0};
       end else begin
@@ -86,7 +90,7 @@ module divider_32
    //数据更新逻辑
    always@(negedge clk)
      if(rst) reset_data;
-     else
+     else if(ce)
        case(status)
 	 stat_ready:
 	   if(start)

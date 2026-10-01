@@ -55,6 +55,16 @@ module dbg_tb;
    // gpio_blink.s 的前 4 条指令（lui / addi / addi / sw）足以让 gpio 变 1；
    // 后面的延时循环不下载 —— PC 走到 0x10 会落进全 0 的取指循环，gpio 保持在 1。
    localparam [31:0] PLEN = 32'd16;
+   // P3 新增命令的状态码 / 事件帧
+   localparam [7:0]  ST_RDONLY   = 8'h07;
+   localparam [7:0]  ST_EVT      = 8'h80;
+   // 停机原因（status_word[15:8]）
+   localparam [7:0]  R_HOST_HALT = 8'd1;
+   localparam [7:0]  R_BP_PC     = 8'd2;
+   localparam [7:0]  R_WP_WRITE  = 8'd3;
+   localparam [7:0]  R_STEP_DONE = 8'd5;
+   localparam [7:0]  R_RUN_TMO   = 8'd7;
+   localparam [7:0]  R_ABORT     = 8'd8;
 
    reg  clk = 0;
    always #5 clk = ~clk;             // 自由运行时钟（自由时钟域，不门控）
@@ -84,10 +94,11 @@ module dbg_tb;
       .dbg_rx(host_tx), .dbg_tx(dut_tx)
       );
 
-   // cpu_clk 的上升沿计数：直接观察"CPU 到底有没有在走"。
-   // cpu_clk = clk | debug_stop，所以停机期间这里一个沿都不该有。
+   // CPU 走拍计数：直接观察"CPU 到底有没有在走"。
+   // P3 之后没有 cpu_clk 了 —— 停机靠 `cpu_ce=0`，所以这里数"ce 为 1 的 clk 拍"。
+   // 停机期间不该涨（唯一的例外是调试写寄存器/改 PC 那一拍，测试里会避开）。
    reg [31:0] cpu_edges = 0;
-   always@(posedge soc.cpu_clk) cpu_edges <= cpu_edges + 32'd1;
+   always@(posedge clk) if (soc.cpu_ce) cpu_edges <= cpu_edges + 32'd1;
 
    //--------------------------------------------------------------------------
    // 主机侧 UART 发送：起始位 + 8 位数据（LSB 先）+ 停止位
@@ -224,10 +235,12 @@ module dbg_tb;
    reg [7:0]  prog [0:63];
    reg [15:0] bsum;
    reg [31:0] e0;
-   reg [7:0]  st;
-   reg [31:0] d;
-   reg        ok;
-   integer    k, n;
+   reg [7:0]  st, rb;
+   reg [31:0] d, rw;
+   reg        ok, ok2;
+   reg [7:0]  rsum2;
+   integer    k, n, bi, nfail;
+   reg [31:0] ref [0:15];
 
    initial begin
       $display("=== dbg_tb: 硬件调试模块仿真自查 ===");
@@ -378,6 +391,184 @@ module dbg_tb;
       cmd(8'h10, 32'h0000_7FFF, 32'h0, ST_OK, 32'h0000_00E1, 53);
       // 中止时多发的那一个字节不能污染后面的命令（停等流控要能自愈）
       cmd(8'h00, 32'h0, 32'h0, ST_OK, PING_MAGIC, 54);
+
+      //==========================================================================
+      // P3 新增功能（doc §2.3 / §3.4 / §3.5 / §3.7）
+      //==========================================================================
+
+      //---- M. ID / STAT ----------------------------------------------------------
+      cmd(8'h01, 32'h0, 32'h0, ST_OK, {16'h01FF, 8'h00, 8'h03}, 55);
+
+      // 同步停机：跑到下一个 mpc==4 再停，于是停点是**可复现**的指令边界。
+      // 后面几条都依赖"停点固定"这件事，所以这里先把它钉住。
+      cmd(8'h30, 32'h0000_0001, 32'h0, ST_OK, 32'h0000_0001, 56);
+
+      send_frame(8'h02, 32'h0, 32'h0, 1'b0);
+      recv_resp(st, d, ok);
+      if (!ok || d[7] !== 1'b1 || d[15:8] !== R_HOST_HALT || d[5] !== 1'b1) begin
+         $display("FAIL[57] STAT 不对 ok=%b d=%08x（期望 dbg_stop=1 reason=HOST_HALT 停点在边界）", ok, d);
+         errors = errors + 1;
+      end else
+         $display("ok  [57] STAT dbg_stop=1 reason=HOST_HALT 边界=1 (d=%08x)", d);
+
+      // 停点必须是取指公操作最后一行 —— 这是"总线干净 + PC 指向即将执行的指令"的来源
+      cmd(8'h11, 32'h0000_0012, 32'h0, ST_OK, 32'h0000_0004, 58);
+
+      //---- N. 状态口：通用寄存器读 / 写 ------------------------------------------
+      cmd(8'h11, 32'h0000_0000, 32'h0,         ST_OK, 32'h0000_0000, 59);
+      cmd(8'h21, 32'h0000_0005, 32'h1234_5678, ST_OK, 32'h1234_5678, 60);
+      cmd(8'h11, 32'h0000_0005, 32'h0,         ST_OK, 32'h1234_5678, 61);
+      cmd(8'h11, 32'h0000_0006, 32'h0,         ST_OK, 32'h0000_0000, 62);
+      cmd(8'h21, 32'h0000_0000, 32'hdead_beef, ST_RDONLY, 32'h0, 63);
+      cmd(8'h21, 32'h0000_0010, 32'h0,         ST_RDONLY, 32'h0, 64);
+      cmd(8'h11, 32'h0000_0020, 32'h0,         ST_BAD_ADDR, 32'h0, 65);
+
+      //---- O. REGDMP：一次流式读回整窗，与逐个 REG_READ 对拍 ----------------------
+      for (k = 0; k < 16; k = k + 1) begin
+         send_frame(8'h11, k, 32'h0, 1'b0);
+         recv_resp(st, d, ok);
+         ref[k] = d;
+      end
+      send_frame(8'h42, 32'h0000_0000, 32'h0000_0010, 1'b0);
+      recv_resp(st, d, ok);
+      if (!ok || st !== ST_OK || d[15:0] !== 16'd64) begin
+         $display("FAIL[66] REGDMP 头不对 ok=%b st=%02x d=%08x（期望 len=64）", ok, st, d);
+         errors = errors + 1;
+      end else begin
+         rsum2 = 8'h0; nfail = 0;
+         for (k = 0; k < 16; k = k + 1) begin
+            rw = 32'h0;
+            for (bi = 0; bi < 4; bi = bi + 1) begin
+               host_recv(rb, ok2);
+               if (!ok2) nfail = nfail + 1;
+               rw = rw | ({24'h0, rb} << (8*bi));
+               rsum2 = rsum2 + rb;
+            end
+            if (rw !== ref[k]) begin
+               $display("      REGDMP 第 %0d 个字不符 got=%08x exp=%08x", k, rw, ref[k]);
+               nfail = nfail + 1;
+            end
+         end
+         host_recv(rb, ok2); if (rb !== ST_OK) nfail = nfail + 1;   // 尾: status
+         host_recv(rb, ok2); if (rb !== rsum2) begin
+            $display("      REGDMP 尾累加和不符 got=%02x exp=%02x", rb, rsum2);
+            nfail = nfail + 1;
+         end
+         if (nfail != 0) begin
+            $display("FAIL[66] REGDMP 载荷/尾字节有 %0d 处不对", nfail);
+            errors = errors + 1;
+         end else
+            $display("ok  [66] REGDMP 16 个字 + 尾 {status,sum} 全对");
+         expect_idle(ok);
+         if (!ok) begin
+            $display("FAIL[66] REGDMP 之后线上不是空闲"); errors = errors + 1;
+         end
+      end
+
+      //---- P. BURST_R：流式读内存 -------------------------------------------------
+      send_frame(8'h41, 32'h0000_0000, 32'h0000_0008, 1'b0);
+      recv_resp(st, d, ok);
+      if (!ok || st !== ST_OK || d[15:0] !== 16'd8) begin
+         $display("FAIL[67] BURST_R 头不对 ok=%b st=%02x d=%08x", ok, st, d);
+         errors = errors + 1;
+      end else begin
+         rsum2 = 8'h0; nfail = 0;
+         for (k = 0; k < 8; k = k + 1) begin
+            host_recv(rb, ok2);
+            if (!ok2 || rb !== prog[k]) nfail = nfail + 1;
+            rsum2 = rsum2 + rb;
+         end
+         host_recv(rb, ok2); if (rb !== ST_OK) nfail = nfail + 1;
+         host_recv(rb, ok2); if (rb !== rsum2) nfail = nfail + 1;
+         if (nfail != 0) begin
+            $display("FAIL[67] BURST_R 载荷/尾字节有 %0d 处不对", nfail);
+            errors = errors + 1;
+         end else
+            $display("ok  [67] BURST_R 8 字节 + 尾 {status,sum} 全对");
+      end
+
+      //---- Q. PC 断点：RESET 之后在 PC=0 断下 -------------------------------------
+      // BPSET 的 data 编码：slot=data[1:0]、type=data[17:16]、en=data[20]、temp=data[21]
+      cmd(8'h50, 32'h0000_0000, 32'h0010_0000, ST_OK, 32'h0010_0000, 68);
+      cmd(8'h32, 32'h0, 32'h0, ST_OK, 32'h0, 69);      // RESET（复位后跑起来）
+      recv_resp(st, d, ok);                            // 等**异步事件帧**
+      if (!ok || st !== ST_EVT) begin
+         $display("FAIL[70] 没收到断点事件帧 ok=%b st=%02x d=%08x", ok, st, d);
+         errors = errors + 1;
+      end else if (d[15:8] !== R_BP_PC || d[0] !== 1'b1) begin
+         $display("FAIL[70] 事件内容不对 d=%08x（期望 reason=BP_PC, mask[0]=1）", d);
+         errors = errors + 1;
+      end else
+         $display("ok  [70] 断点事件 reason=BP_PC mask=bit0 (d=%08x)", d);
+
+      // 停点：PC 与 CUR_PC 都指向 0（pc+=4 **还没**发生），mpc 停在 4
+      cmd(8'h11, 32'h0000_0011, 32'h0, ST_OK, 32'h0000_0000, 71);
+      cmd(8'h11, 32'h0000_0010, 32'h0, ST_OK, 32'h0000_0000, 72);
+      cmd(8'h11, 32'h0000_0012, 32'h0, ST_OK, 32'h0000_0004, 73);
+
+      //---- R. STEP：三种粒度 ------------------------------------------------------
+      // STEP_INST 1：从"即将执行 addr 0"走到"即将执行 addr 4"，正好一条指令
+      cmd(8'h34, 32'h0000_0001, 32'h0000_0002, ST_OK, 32'h0000_0205, 74);
+      cmd(8'h11, 32'h0000_0011, 32'h0, ST_OK, 32'h0000_0004, 75);
+      cmd(8'h34, 32'h0000_0001, 32'h0000_0000, ST_OK, 32'h0000_0005, 76);  // STEP_CYCLE 1
+      cmd(8'h34, 32'h0000_0001, 32'h0000_0001, ST_OK, 32'h0000_0105, 77);  // STEP_MICRO 1
+
+      //---- S. 数据 watchpoint -----------------------------------------------------
+      cmd(8'h51, 32'h0, 32'h0000_0000, ST_OK, 32'h0, 78);          // 清槽 0
+      cmd(8'h33, 32'h0000_0004, 32'h0, ST_OK, 32'h0, 79);          // SET_PC = 0x4（那条 sw）
+      cmd(8'h11, 32'h0000_0010, 32'h0, ST_OK, 32'h0000_0004, 80);  // PC 真的改了
+      cmd(8'h11, 32'h0000_0012, 32'h0, ST_OK, 32'h0000_0000, 81);  // 且微码时序被复位（mpc=0）
+      // type=WRITE(1)、en=1、slot=1
+      cmd(8'h50, 32'hFFFF_F800, 32'h0011_0001, ST_OK, 32'h0011_0001, 82);
+      cmd(8'h31, 32'h0, 32'h0, ST_OK, 32'h0, 83);                  // RESUME
+      recv_resp(st, d, ok);
+      if (!ok || st !== ST_EVT || d[15:8] !== R_WP_WRITE) begin
+         $display("FAIL[84] watchpoint 事件不对 ok=%b st=%02x d=%08x（期望 reason=WP_WRITE）", ok, st, d);
+         errors = errors + 1;
+      end else
+         $display("ok  [84] watchpoint 命中 reason=WP_WRITE (d=%08x)", d);
+
+      //---- T. 看门狗 / ABORT ------------------------------------------------------
+      cmd(8'h51, 32'h0, 32'h0000_0001, ST_OK, 32'h0, 85);          // 清槽 1
+      cmd(8'h03, 32'h0000_0100, 32'h0, ST_OK, 32'h0000_0100, 86);  // 看门狗 = 256 拍
+      cmd(8'h31, 32'h0, 32'h0, ST_OK, 32'h0, 87);                  // RESUME
+      recv_resp(st, d, ok);
+      if (!ok || st !== ST_EVT || d[15:8] !== R_RUN_TMO) begin
+         $display("FAIL[88] 看门狗事件不对 ok=%b st=%02x d=%08x（期望 reason=RUN_TMO）", ok, st, d);
+         errors = errors + 1;
+      end else
+         $display("ok  [88] 看门狗超时 reason=RUN_TMO (d=%08x)", d);
+
+      cmd(8'h03, 32'h0, 32'h0, ST_OK, 32'h0, 89);                  // 关看门狗
+      cmd(8'h31, 32'h0, 32'h0, ST_OK, 32'h0, 90);                  // RESUME（自由跑）
+      repeat(500) @(posedge clk);
+      cmd(8'h36, 32'h0, 32'h0, ST_OK, 32'h0, 91);                  // ABORT（Ctrl-C）
+      send_frame(8'h02, 32'h0, 32'h0, 1'b0);
+      recv_resp(st, d, ok);
+      if (!ok || d[15:8] !== R_ABORT) begin
+         $display("FAIL[92] ABORT 之后 STAT.reason 不是 ABORT（d=%08x）", d);
+         errors = errors + 1;
+      end else
+         $display("ok  [92] ABORT 之后 reason=ABORT (d=%08x)", d);
+
+      // 运行期间 STAT 必须照常能答（它不碰总线）—— 上面那条其实就是这个证明。
+      // 再补一条：运行期间碰总线的命令仍然必须是 NOT_HALT。
+      cmd(8'h31, 32'h0, 32'h0, ST_OK, 32'h0, 93);                  // RESUME
+      cmd(8'h10, 32'h0000_0020, 32'h0, ST_NOT_HALT, 32'h0, 94);    // 跑着的时候读内存
+      cmd(8'h36, 32'h0, 32'h0, ST_OK, 32'h0, 95);                  // 收回停机
+
+      //---- U. RESET 之后下载的程序照旧能跑起来（端到端收尾）------------------------
+      cmd(8'h32, 32'h0, 32'h0, ST_OK, 32'h0, 96);
+      n = 0;
+      while (gpio !== 1'b1 && n < 4000) begin
+         repeat(10) @(posedge clk);
+         n = n + 1;
+      end
+      if (gpio !== 1'b1) begin
+         $display("FAIL[97] P3 改动之后 RESET 跑不动下载的程序了");
+         errors = errors + 1;
+      end else
+         $display("ok  [97] P3 之后 RESET 仍能跑起来（约 %0d 拍内）", n*10);
 
       //---- 汇总 ---------------------------------------------------------------------
       if (errors == 0) $display("=== PASS ===");

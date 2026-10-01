@@ -1,6 +1,7 @@
 module alu 
   (
    inout	 clk, rst,
+   input	 ce,	     // 时钟使能（P3）：透给乘除法单元，本级没有状态
    input [3:0]	 operate,    // 操作码
    input [31:0]	 param_in_1, // 第一个操作数
    input [31:0]	 param_in_2, // 第二个操作数
@@ -68,6 +69,7 @@ module alu
 
    divider_32 div_unit(.clk(clk),
 		       .rst(rst),
+		       .ce(ce),
 		       .divident_in(p1),
 		       .divisor_in(p2),
 		       .start(sel_du),
@@ -78,6 +80,7 @@ module alu
 
    multiplier_32 mtpl_unit(.clk(clk),
 			   .rst(rst),
+			   .ce(ce),
 			   .multiplicand_in(p1),
 			   .multiplier_in(p2),
 			   .start(sel_mu),

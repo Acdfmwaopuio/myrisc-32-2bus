@@ -4,102 +4,78 @@
 // 定位
 // ----
 //   把 tops/uart-mem 那个"UART 控内存"原型提拔成 SoC 内部的一个**第二总线主机**，
-//   并补上"让 CPU 停住"的能力。本模块只做三件事：
+//   并补上"让 CPU 停住 / 单步 / 读改写状态 / 下断点"的能力。本模块做四件事：
 //     1. 收/发带校验和的 UART 帧（链路层）
 //     2. 以握手总线主机的身份读写内存（总线层）
-//     3. 控制 CPU 时钟的停/走（执行控制）
-//   不做：断点、单步、寄存器读写、微码写入、trace —— 那是后面的事。
+//     3. 控制 CPU 的执行（时钟使能 / 复位 / 步进 / 断点）
+//     4. 通过**侧带口**读 CPU 状态、写通用寄存器与 PC（不占总线）
+//   不做：微码写入、trace —— 那是 P4/P5 的事。
 //
-// 为什么是"停时钟"而不是"拉复位"
-// ------------------------------
-//   拉复位会把 PC / 通用寄存器 / mpc 全清掉，只能"下载完从头跑"；
-//   停时钟只冻结状态，可以"运行时把数据/程序改掉再原地继续"——这是本方案的目的。
-//   本模块 debug_stop = 1 时，soc 里那句 `clk | debug_stop` 把 CPU 的时钟钳在 1。
+// P3 的两处大改（对应 doc §3.1b / §3.4 / §3.5 / §3.7）
+// ---------------------------------------------------
+//   * **停机从"掐时钟"改成"时钟使能"**：本模块不再输出被门控的时钟，而是输出
+//     `cpu_ce`（1 = CPU 走一拍）。于是 DM 与 CPU **同一个 clk 域**，
+//     断点比较器、状态采样全都不是跨域 —— 这是先做 P3.0 再做好后面几步的理由。
+//   * **停机点统一钉在 `mc_mpc == 4`**：那是取指公操作的最后一行，展开后
+//     **不含 `req_valid`**（总线上那一拍是闲的），而且 oem.hex 里所有指令入口都
+//     ≥ 5，所以它只在指令边界出现。断点 / STEP_INST / RUN_UNTIL 三者因此收敛到
+//     同一个"PC 指向即将执行的指令、总线干净"的状态。
 //
-//   停时钟在这里安全，靠三条（都写在 soc_v2.v 的例化处）：
-//     a) 门控只加在 cpu 上；DM / 北桥 / 内存（宽 RAM + 适配器）全留在自由时钟上，
-//        否则时钟一停 DM 自己动不了、RAM 也写不进去。
-//     b) debug_stop 是本模块里由 clk 上升沿打出来的寄存器，它变化时 clk 已经是 1，
-//        所以那个或门不产生毛刺，也不会让 CPU 多挨一个"早沿"。
-//     c) 释放顺序：总线事务跑完（等 req_ready 回 1）之后才撤 debug_stop。
-//        CPU 冻结时那笔 req_valid=1 的事务在恢复后会被"重放"，对内存是幂等的。
-//
-//   CPU 内部正负沿都在用（mcode_ctrl_v2 的 mpc 在 negedge、regf 用 ~clk、...）。
-//   门控是"停在某个上升沿之后"，恢复时第一个沿正好是配对的下降沿，交替顺序不变，
-//   状态既不丢也不会被重复应用。这也是它比"逻辑冻结"干净的地方：
-//   div32/mul32 的 start 是组合函数（operate 来自被冻结的 ctrl_signal），
-//   逻辑冻结拦不住它们，停时钟则连它们一起停住。
-//
-// 帧格式（与 tops/uart-mem 完全一致，小端）
-// ----------------------------------------
+//   帧格式（与 tops/uart-mem 完全一致，小端）
+//   ----------------------------------------
 //   请求 10 字节： op(1) | addr(4) | data(4) | sum(1)
 //   响应  6 字节： status(1) | data(4) | sum(1)
 //   sum = 帧内除 sum 自身以外所有字节之和 & 0xFF
-//   帧首收到不属于已知 op 集合的字节就丢掉、留在帧首（重同步），
-//   于是线上杂字节会被一个个吃掉，直到看见真正的 op。
+//   帧首收到不属于已知 op 集合的字节就丢掉、留在帧首（重同步）。
 //
-// 命令集
-// ------
+//   命令集（P3 之后）
+//   ---------------
 //   0x00 PING      data = 0x0011_4514
+//   0x01 ID        data = {caps[15:0], ver_major, ver_minor}
+//   0x02 STAT      data = 状态字（见 status_word）
+//   0x03 DMCFG     addr = 运行看门狗上限（0 = 关），data = 0
 //   0x10 LB        data = {24'h0, mem[addr]}
+//   0x11 RREG      addr = 状态索引（见 doc §3.4），data = 该状态字
 //   0x20 SB        data = {24'h0, 写入的那个字节}
-//   0x30 HALT      停 CPU 时钟（状态保留），data = 0
-//   0x31 RESUME    放开 CPU 时钟、原地继续，data = 0
-//   0x32 RESET     CPU 复位并从 PC=0 重新跑，data = 0
-//   0x40 BURST_W   addr=基址、data=长度；随后连续 len 个字节，DM 内部地址自增；
-//                  响应 data = {写成功的字节数[15:0], 收到字节的 16 位累加和}。
-//                  正常情况"写成功数"就等于 len，主机拿它跟本地镜像的字节数与
-//                  校验和比对，就能发现丢字节/错字节。
-//                  ⚠ 中途有字节落在未分配地址上（或设备被 DMA 占着）时，**不会
-//                    提前中止** —— 它照常把 len 个字节全部收完，只是那几个不写，
-//                    最后回 status=BAD_ADDR/ST_OWN 且"写成功数" < len。
-//                    为什么必须是"收完"而不是"早点回响应"：主机是**一口气**把
-//                    载荷发出来的，DM 要是先回了响应，剩下的载荷会在它回到
-//                    P_WAIT 之后被当成**新命令帧的开头** —— 直接失步。
-//                    （老版本靠一个 span 预检查保证"整个区间合法才开工"，
-//                      所以不存在中途失败；现在判据交给北桥了，就得自己收干净。）
-//                  整条命令仍是可整体重发的幂等操作：失败就从基址重发整条，
-//                  **不要从中间续传**（自增地址本身不是幂等的）。
+//   0x21 WREG      addr = 寄存器索引 0..15，data = 值（写后回读）
+//   0x30 HALT      flags[0]=1 → 同步停机（跑到下一个 mpc==4）
+//   0x31 RESUME    flags[0]=1 → 连从机一起复位（等价 0x32 flags=1）
+//   0x32 RESET     flags[0]=1 → 连从机一起复位
+//   0x33 SETPC     addr = 新 PC（同时复位微码时序）
+//   0x34 STEP      addr = 条数/拍数，data[1:0] = 粒度 0=cycle 1=micro 2=inst
+//   0x35 RUNTO     addr = 目标地址，data[1:0] = 断点槽；跑到它命中
+//   0x40 BURST_W   addr=基址、data=长度；随后连续 len 个字节
+//   0x41 BURST_R   addr=基址、data=长度；头 6 字节 + len 字节载荷 + {status,sum}
+//   0x42 REGDMP    addr=起始索引、data=字数；头 + cnt*4 字节 + {status,sum}
+//   0x50 BPSET     addr = 比较地址，data = {type[7:0], flags[7:0], slot[15:0]}
+//   0x51 BPCLR     data = slot
+//   0x52 BPCTL     addr = slot → 控制字
+//   0x53 BPADDR    addr = slot → 比较地址
+//
+//   状态码：00 OK / 01 SUM_ERR / 02 BAD_OP / 03 TMO / 04 BAD_ADDR / 05 NOT_HALT
+//           06 OWN / 07 RDONLY / 08 RUN_TMO / 09 ABORT
+//           **0x80 = 异步事件帧**（断点命中/看门狗/打断主动上报，见下）
+//
+//   异步事件：`status >= 0x80` 表示"这是事件不是响应"。主机只需记住
+//   "任何 status>=0x80 的帧都是事件"，就不需要给帧加序号。现有状态码全在
+//   0x00-0x09，两个集合不重叠。DM 只在空闲（P_WAIT 且帧收齐前）发事件，
+//   信息同时也在 STAT 里，轮询永远拿得到。
 //
 // 安全规则
 // --------
-//   * 所有碰总线的命令都要求 debug_stop == 1（否则回 ST_NOT_HALT），
-//     免得主机脚本写错时跟正在跑的 CPU 抢总线。
-//   * 地址**不自己判**"已分配"，交给北桥：DM 挂在主机口 0（就是 CPU 那个口，
-//     debug_stop 时顶替 CPU），所以它继承 CPU 的访问权，**内存和 MMIO 一视同仁**。
-//     每笔事务做完看北桥给的两个组合信号：
-//        h0_nodev = 1 → 这个地址没命中任何设备（未分配）→ 回 ST_BAD_ADDR
-//        h0_viol  = 1 → 设备存在但归 DMA 独占        → 回 ST_OWN
-//     为什么不自己拿一个地址上界去猜：内存图是碎的（block0 16K + data1-4 各 4K
-//     + 空洞 + 顶层 32K MMIO），任何"连续前缀"都是钝尺子；而且那等于把
-//     north_bridge_v2.decode_addr() 那张表抄第二份 —— 改内存图时漏改一处就会
-//     变成"下载成功但不跑"，正是最难查的故障。北桥的注释专门警告过这一点。
-//   * 帧收了一半超时就静默丢弃（等主机重传）；流式块中途超时**必须**回 ST_TMO ——
-//     主机在等响应，不回它就死等。丢一个字节会让 DM 一直等第 len 个字节，
-//     这条超时是流式下载能自愈的前提。
-//   * 背靠背字节：只有 P_WAIT / P_RXL 收字节，发响应和做总线事务期间到达的字节
-//     直接丢掉（这就是停等协议要的流控）。一笔总线事务约 8~10 拍，115200 下一个
-//     字节 100+ 拍，差一个数量级，所以 DM 不需要收字节 FIFO。
+//   * 所有碰总线的命令都要求 `debug_stop == 1`（否则回 ST_NOT_HALT）。
+//   * 地址**不自己判**"已分配"，交给北桥（见原注释）。
+//   * 帧收了一半超时就静默丢弃；流式块中途超时必须回 ST_TMO。
+//   * **运行期间的字节 = 打断**：`frame_rx_en` 在 rm != STOP 时为 0，
+//     所以那些字节不会被当成帧首，而 `rx_valid` 直接中止本次运行（Ctrl-C）。
 //=============================================================================
 `timescale 1ns/1ps
 module dbg
   #(
-    parameter [15:0] RELOAD     = 16'd116,        // 位周期 = RELOAD+1 个 clk
-    // 注意：这里**没有** RAM_LIMIT 之类的地址上界了。地址是否可用由
-    // north_bridge_v2 的译码表当场判定（req_nodev / req_viol），
-    // 所以内存和 MMIO 完全平等 —— 详见文件头的"安全规则"。
-    // 字节间超时按**位周期数**给，不按 clk 拍数给：给拍数的话换个 RELOAD
-    // （换个时钟或换个波特率）语义就变了，而且两端必须都 > 10 —— 一个字节是
-    // 10 个位周期，小于它就会在"下一个字节还没收完"时误判超时。
-    // （这条是踩出来的：原来按拍给 400，在 13.5MHz/115200 下只有 3.4 个位周期，
-    //   连一个字节都跨不过去，帧永远收不满。）
-    // 约束：TMO_*_BITS * (RELOAD+1) < 2^24（下面的计数器是 24 位）。
-    //       正常配置差着两个数量级（116 位周期时最大 187200），够用。
-    parameter [15:0] TMO_FRAME_BITS = 16'd16,      // 帧内：1.6 个字节时间
-    parameter [15:0] TMO_BURST_BITS = 16'd1600,    // 流式块：160 个字节时间
-                                                   // (13.5MHz/115200 下约 14ms，
-                                                   //  够容忍主机侧 Python/USB 抖动)
-    parameter [7:0]  RST_CYCLES = 8'd16           // RESET 命令保持复位的拍数
+    parameter [15:0] RELOAD     = 16'd116,
+    parameter [15:0] TMO_FRAME_BITS = 16'd16,
+    parameter [15:0] TMO_BURST_BITS = 16'd1600,
+    parameter [7:0]  RST_CYCLES = 8'd16
     )
   (
     input  clk,
@@ -108,9 +84,10 @@ module dbg
     input  uart_rx,
     output uart_tx,
 
-    // 执行控制：交给 soc 去门控 CPU 时钟 / 进 CPU 复位
-    output reg         debug_stop,   // 1 = CPU 时钟被钳在 1（状态保留）
-    output reg         cpu_rst,      // 1 = CPU 复位（自由时钟域，要有沿才生效）
+    // 执行控制
+    output wire        debug_stop,   // 1 = CPU 冻结（给主机口 mux 用）
+    output reg         cpu_rst,      // 1 = CPU 复位
+    output wire        cpu_ce,       // CPU 时钟使能（1 = 走一拍）
 
     // 握手总线主机口
     output wire        req_valid,
@@ -121,25 +98,53 @@ module dbg
     input              req_ready,
     input              req_done,
     input       [31:0] req_rdata,
-
-    // 本笔事务的结果（来自 north_bridge_v2，组合、与 req_addr 同拍有效）：
-    //   req_nodev = 地址没命中任何设备（未分配）
-    //   req_viol  = 设备存在但归 DMA 独占
-    // 两者都为 0 才是真成功。DM 在 req_done 那一拍和 req_rdata 一起锁存它们。
     input              req_nodev,
-    input              req_viol
+    input              req_viol,
+
+    // ---- CPU 侧带口（DM 与 CPU 同一个 clk，无跨域）----
+    output reg  [7:0]  dbg_idx,      // 状态索引
+    input       [31:0] dbg_state,    // 状态值（组合）
+    input       [11:0] dbg_mpc,      // 微地址（断点/步进比较用）
+    input       [31:0] dbg_past_pc,  // 当前指令地址（PC 断点比较用）
+    // CPU 的总线请求（watchpoint 比较用）
+    input              cpu_req_valid,
+    input              cpu_req_we,
+    input       [31:0] cpu_req_addr,
+    input       [31:0] cpu_req_wdata,
+    // 写口：单拍脉冲
+    output reg         dbg_rf_we,
+    output reg  [3:0]  dbg_rf_wa,
+    output reg  [31:0] dbg_rf_wd,
+    output reg         dbg_pc_we,
+    output reg  [31:0] dbg_pc_val,
+    output reg         dbg_mcrst     // 复位微码时序
    );
 
    //========================================================================
    // 命令 / 状态码
    //========================================================================
    localparam [7:0] OP_PING   = 8'h00,
+                    OP_ID     = 8'h01,
+                    OP_STAT   = 8'h02,
+                    OP_DMCFG  = 8'h03,
                     OP_LB     = 8'h10,
+                    OP_RREG   = 8'h11,
                     OP_SB     = 8'h20,
+                    OP_WREG   = 8'h21,
                     OP_HALT   = 8'h30,
                     OP_RESUME = 8'h31,
                     OP_RESET  = 8'h32,
-                    OP_BW     = 8'h40;
+                    OP_SETPC  = 8'h33,
+                    OP_STEP   = 8'h34,
+                    OP_RUNTO  = 8'h35,
+                    OP_ABORT  = 8'h36,
+                    OP_BW     = 8'h40,
+                    OP_BR     = 8'h41,
+                    OP_REGDMP = 8'h42,
+                    OP_BPSET  = 8'h50,
+                    OP_BPCLR  = 8'h51,
+                    OP_BPCTL  = 8'h52,
+                    OP_BPADDR = 8'h53;
 
    localparam [7:0] ST_OK       = 8'h00,
                     ST_SUM_ERR  = 8'h01,
@@ -147,26 +152,76 @@ module dbg
                     ST_TMO      = 8'h03,
                     ST_BAD_ADDR = 8'h04,
                     ST_NOT_HALT = 8'h05,
-                    // 地址确实译码到了设备，但那个设备这会儿归 DMA 独占。
-                    // 和 ST_BAD_ADDR 分开报，是因为"你写错地址了"和"这块现在
-                    // 不归你"排查方向完全不同（后者要等 DMA 搬完或先写 OWN 收回）。
-                    ST_OWN      = 8'h06;
+                    ST_OWN      = 8'h06,
+                    ST_RDONLY   = 8'h07,
+                    ST_RUN_TMO  = 8'h08,
+                    ST_ABORT    = 8'h09,
+                    ST_EVT      = 8'h80;   // 异步事件帧的 status
 
    localparam [31:0] PING_MAGIC = 32'h0011_4514;
+   // 能力位。⚠ **只报真的实现了的**：bit0-8 是 P3 落地的；bit9(RESET_ALL)、
+   //   bit10/11(微码写/微码断点，P4) 都没做，所以是 0。多报一位就会让
+   //   主机脚本以为能用、然后在别的地方以奇怪的方式失败。
+   localparam [15:0] CAPS       = 16'h01FF;
+   localparam [7:0]  VER_MAJOR  = 8'd0;
+   localparam [7:0]  VER_MINOR  = 8'd3;       // P3
 
+   // 停机原因（status_word[15:8]）
+   localparam [7:0] R_NONE      = 8'd0,
+                    R_HOST_HALT = 8'd1,
+                    R_BP_PC     = 8'd2,
+                    R_WP_WRITE  = 8'd3,
+                    R_WP_READ   = 8'd4,
+                    R_STEP_DONE = 8'd5,
+                    R_RESET_DONE= 8'd6,
+                    R_RUN_TMO   = 8'd7,
+                    R_ABORT     = 8'd8;
+
+   // 运行模式
+   localparam [2:0] RM_STOP  = 3'd0,
+                    RM_RUN   = 3'd1,
+                    RM_CYCLE = 3'd2,
+                    RM_MICRO = 3'd3,
+                    RM_INST  = 3'd4,
+                    RM_BND   = 3'd5;   // 跑到下一个 mpc==4（同步停机）
+
+   // 步进粒度（与 RM_* 的编码刻意错开一位，见 P_EXEC）
+   localparam [1:0] G_CYCLE = 2'd0, G_MICRO = 2'd1, G_INST = 2'd2;
+
+   // 断点类型
+   localparam [1:0] BP_PC = 2'd0, BP_WR = 2'd1, BP_RD = 2'd2;
+
+   //========================================================================
    // 帧首重同步用的"已知 op"表。与下面 P_EXEC 的 case 分支一一对应。
+   //========================================================================
    function known_op;
       input [7:0] op;
       begin
-         known_op = (op == OP_PING) || (op == OP_LB)  || (op == OP_SB) ||
-                    (op == OP_HALT) || (op == OP_RESUME) || (op == OP_RESET) ||
-                    (op == OP_BW);
+         known_op = (op == OP_PING) || (op == OP_ID)   || (op == OP_STAT) ||
+                    (op == OP_DMCFG)|| (op == OP_LB)   || (op == OP_RREG) ||
+                    (op == OP_SB)   || (op == OP_WREG) || (op == OP_HALT) ||
+                    (op == OP_RESUME)|| (op == OP_RESET)|| (op == OP_SETPC) ||
+                    (op == OP_STEP) || (op == OP_RUNTO)|| (op == OP_ABORT)|| (op == OP_BW) ||
+                    (op == OP_BR)   || (op == OP_REGDMP)|| (op == OP_BPSET) ||
+                    (op == OP_BPCLR)|| (op == OP_BPCTL)|| (op == OP_BPADDR);
+      end
+   endfunction
+
+   function [7:0] byte_sel;
+      input [31:0] w;
+      input [1:0]  s;
+      begin
+         case (s)
+           2'd0:    byte_sel = w[7:0];
+           2'd1:    byte_sel = w[15:8];
+           2'd2:    byte_sel = w[23:16];
+           default: byte_sel = w[31:24];
+         endcase
       end
    endfunction
 
    //========================================================================
-   // 链路：TX 用自由发送的标准实现，RX 用自由运行的标准实现
-   //   （输出/采样都关在寄存器里；devices/std-uart 那份已在板上验证）
+   // 链路
    //========================================================================
    reg        tx_start;
    reg  [7:0] tx_data;
@@ -191,14 +246,7 @@ module dbg
       );
 
    //========================================================================
-   // 帧组装（与协议状态机解耦：字节一到就累加/计数，按到达次序存进数组）
-   //
-   //   sh[i] 的下标直接就是"第几个到达的字节"，于是
-   //     sh[0]    = op
-   //     sh[1..4] = addr 的 4 个字节，sh[1] 是先到的那一个 = addr[7:0]
-   //     sh[5..8] = data 的 4 个字节，sh[5] 是先到的那一个 = data[7:0]
-   //     sh[9]    = sum
-   //   拼回就是"后到的字节在高位"，与线上小端序一一对应，不用反着读位选。
+   // 帧组装
    //========================================================================
    reg  [7:0] sh [0:9];
    reg  [3:0] fcnt;
@@ -211,7 +259,6 @@ module dbg
    reg  [7:0] resp_status;
    reg  [31:0] resp_data;
 
-   // 响应字节按"发送次序"存：txbuf[0]=status ... txbuf[5]=sum
    reg  [7:0] txbuf [0:5];
    reg  [3:0] tcnt;
 
@@ -220,24 +267,18 @@ module dbg
 
    //========================================================================
    // 总线事务 FSM
-   //   等 ready -> 拉 valid -> 等 done(此刻锁 rdata) -> 撤 valid -> 等 ready 回 1
-   //   时序与 tops/uart-mem/uart_mem_core.v 里那套一致（已在板上验证）。
-   //   撤 valid 之后必须等从机回到 ready：hsb_ram 的
-   //     st_done: if(!req_valid) status = st_ready;   （handshake_bus_ram_64K.v:57）
-   //   否则它一直卡在 st_done，下一笔事务永远进不去。
    //========================================================================
    localparam BS_IDLE = 2'd0, BS_WAIT = 2'd1, BS_DROP = 2'd2;
 
    reg  [1:0] bstate;
-   reg        b_start;      // 命令层抬起，事务完成后由命令层撤掉
-   reg        b_done;       // 一拍脉冲
+   reg        b_start;
+   reg        b_done;
    reg  [31:0] b_rdata;
    reg        b_we;
    reg  [31:0] b_addr, b_wdata;
    reg  [3:0]  b_byte_en;
-   // 本笔事务的结果，和 b_rdata 同拍锁存（都只在 done 那拍有效）
-   reg        b_nodev;      // 地址未分配
-   reg        b_viol;       // 设备归 DMA 独占
+   reg        b_nodev;
+   reg        b_viol;
 
    assign req_valid   = (bstate == BS_WAIT);
    assign req_we      = b_we;
@@ -253,13 +294,10 @@ module dbg
         b_nodev <= 1'b0;
         b_viol  <= 1'b0;
      end else begin
-        b_done <= 1'b0;                 // 默认是脉冲
+        b_done <= 1'b0;
         case (bstate)
           BS_IDLE : if (b_start && req_ready) bstate <= BS_WAIT;
           BS_WAIT : if (req_done) begin
-                       // 这三样都只在 done 那拍有效，必须一起锁。
-                       // req_nodev/req_viol 是组合信号，靠的是 DM 在整个
-                       // BS_WAIT 期间一直举着 req_valid、且 b_addr 不变。
                        b_rdata <= req_rdata;
                        b_nodev <= req_nodev;
                        b_viol  <= req_viol;
@@ -269,45 +307,165 @@ module dbg
           BS_DROP : bstate <= BS_IDLE;
           default : bstate <= BS_IDLE;
         endcase
-      end
+     end
+
+   //========================================================================
+   // 执行控制状态
+   //========================================================================
+   reg  [2:0]  rm;             // 运行模式
+   reg  [31:0] rm_cnt;         // 剩余拍数/步数
+   reg  [7:0]  rm_reason;      // 计数完成时报的原因
+   reg  [7:0]  rm_code;        // 计数完成时报的 code
+   reg         inst_armed;     // RM_INST：已经离开过 mpc==4
+   reg  [11:0] mpc_prev;       // RM_MICRO：上一次的 mpc
+   reg  [31:0] rm_tmo;         // 运行看门狗计数
+   reg  [31:0] rm_tmo_max;     // 0 = 关
+
+   reg  [7:0]  stop_reason, stop_code;
+   reg  [3:0]  bp_hit_mask;
+   reg         evt_pending;
+   reg  [31:0] hit_pc, hit_addr, hit_data;
+
+   // 断点 4 槽
+   reg  [31:0] bp_addr [0:3];
+   reg  [1:0]  bp_type [0:3];
+   reg         bp_en   [0:3];
+   reg         bp_temp [0:3];
+   reg         wp_armed;       // watchpoint 一次性武装（命中后要等它不再匹配才重新武装）
+
+   // 流式读的上下文
+   reg  [7:0]  s_status;       // 尾部要回的状态
+   reg  [7:0]  s_sum;
+   reg  [7:0]  s_cur;          // 当前载荷字节（累加和用）
+   reg  [31:0] s_left;         // 剩余字节数
+   reg  [31:0] s_addr;         // BURST_R：当前字节地址
+   reg  [7:0]  s_widx;         // REGDMP：当前字索引
+   reg  [1:0]  s_boff;         // REGDMP：字内字节偏移
+   reg         s_isreg;        // 1 = 来源是 CPU 状态口，0 = 内存
+   reg         s_stream;       // P_TXN 之后进流式阶段
+
+   //========================================================================
+   // 停机 / 使能
+   //========================================================================
+   assign debug_stop = (rm == RM_STOP);
+   // CPU 走一拍的条件：不在停机态，或者正在"只写一个寄存器/改一次 PC"。
+   //   ⚠ 后两项在停机期间**单独**放一拍：cpu 的 mcode_ctrl 仍拿 ce=0，所以 mpc 不动。
+   //   ⚠ `| rst` 不能省：复位必须以**时钟沿**生效。若上电状态是停着
+   //     （见下面 DBG_BOOT_HALT），`rm != RM_STOP` 就是 0，光靠它复位期间
+   //     一拍都不走，板上就表现为上电完全没反应。
+   assign cpu_ce     = (rm != RM_STOP) | dbg_rf_we | dbg_pc_we | cpu_rst | rst;
+
+   //========================================================================
+   // 断点比较（组合）
+   //   ⚠ PC 断点必须用**组合的 `dbg_mpc == 4`**，不能用 get_instr_opcode：
+   //     后者是寄存器，在 DM 采样它的**同一拍**才置 1，DM 只能看到旧值 0 ——
+   //     用它就会晚半拍，那时 PC 已经 +4、mpc 已经跳到 entry，
+   //     停机状态变成"PC 指向下一条却停在指令中间"，显示出来的 PC 全是错的。
+   //========================================================================
+   wire       pc_bnd = (dbg_mpc == 12'd4);
+
+   wire [3:0] bp_match;      // 各槽当前是否匹配（watchpoint 还要看 wp_armed）
+   wire [3:0] wp_match;      // 只看 watchpoint 的原始匹配（用于重新武装）
+   wire       bp_any;
+   wire [1:0] bp_sel;
+
+   assign bp_match[0] = bp_en[0] && ((bp_type[0] == BP_PC)
+                       ? (pc_bnd && (dbg_past_pc == bp_addr[0]))
+                       : (wp_armed && cpu_req_valid &&
+                          (bp_type[0] == BP_WR ? cpu_req_we : !cpu_req_we) &&
+                          (cpu_req_addr == bp_addr[0])));
+   assign bp_match[1] = bp_en[1] && ((bp_type[1] == BP_PC)
+                       ? (pc_bnd && (dbg_past_pc == bp_addr[1]))
+                       : (wp_armed && cpu_req_valid &&
+                          (bp_type[1] == BP_WR ? cpu_req_we : !cpu_req_we) &&
+                          (cpu_req_addr == bp_addr[1])));
+   assign bp_match[2] = bp_en[2] && ((bp_type[2] == BP_PC)
+                       ? (pc_bnd && (dbg_past_pc == bp_addr[2]))
+                       : (wp_armed && cpu_req_valid &&
+                          (bp_type[2] == BP_WR ? cpu_req_we : !cpu_req_we) &&
+                          (cpu_req_addr == bp_addr[2])));
+   assign bp_match[3] = bp_en[3] && ((bp_type[3] == BP_PC)
+                       ? (pc_bnd && (dbg_past_pc == bp_addr[3]))
+                       : (wp_armed && cpu_req_valid &&
+                          (bp_type[3] == BP_WR ? cpu_req_we : !cpu_req_we) &&
+                          (cpu_req_addr == bp_addr[3])));
+
+   assign wp_match[0] = bp_en[0] && (bp_type[0] != BP_PC) && cpu_req_valid &&
+                        (bp_type[0] == BP_WR ? cpu_req_we : !cpu_req_we) &&
+                        (cpu_req_addr == bp_addr[0]);
+   assign wp_match[1] = bp_en[1] && (bp_type[1] != BP_PC) && cpu_req_valid &&
+                        (bp_type[1] == BP_WR ? cpu_req_we : !cpu_req_we) &&
+                        (cpu_req_addr == bp_addr[1]);
+   assign wp_match[2] = bp_en[2] && (bp_type[2] != BP_PC) && cpu_req_valid &&
+                        (bp_type[2] == BP_WR ? cpu_req_we : !cpu_req_we) &&
+                        (cpu_req_addr == bp_addr[2]);
+   assign wp_match[3] = bp_en[3] && (bp_type[3] != BP_PC) && cpu_req_valid &&
+                        (bp_type[3] == BP_WR ? cpu_req_we : !cpu_req_we) &&
+                        (cpu_req_addr == bp_addr[3]);
+   wire wp_any = |wp_match;
+
+   assign bp_any = |bp_match;
+   assign bp_sel = bp_match[0] ? 2'd0 : bp_match[1] ? 2'd1 :
+                   bp_match[2] ? 2'd2 : 2'd3;
+   wire [7:0] bp_reason = (bp_type[bp_sel] == BP_PC) ? R_BP_PC :
+                          (bp_type[bp_sel] == BP_WR) ? R_WP_WRITE : R_WP_READ;
+
+   //========================================================================
+   // 状态字（STAT / 异步事件的 data）
+   //========================================================================
+   wire [31:0] status_word = {stop_code, stop_reason,
+                              debug_stop, cpu_rst,
+                              pc_bnd,
+                              (rm_tmo_max != 32'h0),
+                              bp_hit_mask};
 
    //========================================================================
    // 协议状态机
    //========================================================================
-   localparam [3:0] P_WAIT = 4'd0,   // 等一帧收全
-                    P_CHECK= 4'd1,   // 校验 sum、抽 op/addr/data
-                    P_EXEC = 4'd2,   // 分派
-                    P_LBW  = 4'd3,   // 等 LB 事务完成
-                    P_SBW  = 4'd4,   // 等 SB 事务完成
-                    P_RXL  = 4'd5,   // BURST_W: 等下一个数据字节
-                    P_RXW  = 4'd6,   // BURST_W: 等这一笔写事务完成
-                    P_RSTW = 4'd7,   // RESET: 保持复位的倒计时
-                    P_TXL  = 4'd8,   // 装响应帧
-                    P_TXD  = 4'd9,   // 启动一个响应字节
-                    P_TXW  = 4'd10,  // 等这个字节发完
-                    P_TXN  = 4'd11,  // 下一个字节 / 结束
-                    P_DONE = 4'd12;  // 清场，回 P_WAIT
+   localparam [3:0] P_WAIT = 4'd0,
+                    P_CHECK= 4'd1,
+                    P_EXEC = 4'd2,
+                    P_LBW  = 4'd3,
+                    P_SB_S = 4'd4,   // SB 事务
+                    P_RXL  = 4'd5,
+                    P_RXW  = 4'd6,
+                    P_RSTW = 4'd7,
+                    P_TXL  = 4'd8,
+                    P_TXD  = 4'd9,
+                    P_TXW  = 4'd10,
+                    P_TXN  = 4'd11,
+                    P_DONE = 4'd12,
+                    P_RREG = 4'd13,  // RREG: 等 dbg_idx 生效
+                    P_WRW  = 4'd14,  // WREG: 写脉冲那一拍
+                    P_SETP = 4'd15;  // SETPC: 写 PC + 复位微码
 
-   reg  [3:0]  pst;
+   // 额外的状态（4 位放不下了，用 5 位）
+   localparam [4:0] P_WSTOP = 5'd16, // 阻塞式等待停机（STEP / 同步 HALT）
+                    P_STRM  = 5'd17, // 流式载荷：准备下一个字节
+                    P_STRMR = 5'd18, // REGDMP：等 dbg_state 稳定
+                    P_STRMD = 5'd19, // BURST_R：等读事务
+                    P_STRMT = 5'd20, // 等这一拍字节发完
+                    P_STRT0 = 5'd21, // 尾字节 {status}
+                    P_STRT1 = 5'd22, // 尾字节 {sum}
+                    P_STRT2 = 5'd23;
+
+   reg  [4:0]  pst;
    reg  [7:0]  rst_cnt;
-   reg  [31:0] bcnt, burst_len;     // bcnt = 载荷**收到的**字节数（也是自增地址的偏移）
-   reg  [31:0] bgood;               // 其中**真的写进去了**的字节数
+   reg  [31:0] bcnt, burst_len;
+   reg  [31:0] bgood;
    reg  [15:0] bsum;
-   // 本笔 burst 里出现过坏地址：置粘滞，最后统一回报（见 P_RXW 的说明）
    reg         b_bad;
    reg  [7:0]  b_badst;
 
    wire [32:0] bcnt_next = {1'b0, bcnt} + 33'd1;
 
-   // 只在"等帧"时收整帧。发响应/做总线事务期间到达的字节丢掉（停等流控）。
+   // 只在"等帧"时收整帧（发响应/做总线事务期间到达的字节丢掉 —— 停等流控）。
+   //   ⚠ **刻意不看 rm**：运行期间也要能收命令，否则"停下来"这件事本身就没法
+   //   用命令表达（曾想过"运行期间任何字节都当中断"，但那样主机的 HALT 帧
+   //   第 2 个字节就会被当成帧首，直接失步）。Ctrl-C 改走明确的 OP_ABORT。
    wire frame_rx_en = (pst == P_WAIT);
 
-   // ---- 字节间超时 ----
-   //   帧收了一半：短超时，超了就静默丢帧等主机重传。
-   //   流式块等下一个字节：长超时，要能容忍主机侧 Python/USB 的抖动，
-   //   超了必须回 ST_TMO（主机在等响应）。
-   //   阈值都以"位周期"为单位（见参数处的说明）：tmo_cnt 数的是 clk 拍，
-   //   所以这里再乘上 (RELOAD+1) 换算成拍。
+   // ---- 字节间超时（单位是位周期数，见文件头）----
    wire [23:0] bit_ticks = {8'h0, RELOAD} + 24'd1;
    wire [23:0] tmo_max   = (pst == P_RXL) ? (TMO_BURST_BITS * bit_ticks)
                                           : (TMO_FRAME_BITS * bit_ticks);
@@ -316,16 +474,28 @@ module dbg
    reg  [23:0] tmo_cnt;
    wire        tmo_hit   = tmo_armed && (tmo_cnt == tmo_max);
 
+   // ---- 异步事件帧的"链路空闲"闸门 ----
+   //   为什么需要它：发响应期间到达的字节是要丢的（停等流控）。如果事件帧
+   //   和主机刚发出的命令帧撞在一起，命令帧的前几个字节会被丢掉 → 主机超时重传。
+   //   命令都是幂等的，重传能自愈；但对"运行到断点"这类不幂等的命令就难受了。
+   //   所以加一道闸：**只在 DM 连续空闲 ≥ 约 1.6 个字节时间**时才发事件帧。
+   //   主机在提示符下等断点时链路本来就是长时间空闲的，于是事件照样即时；
+   //   而主机正在发命令时一定不空闲，事件自动让路。
+   //   （主机同时也轮询 STAT，信息不会丢 —— 见 doc §2.3。）
+   wire [23:0] evt_idle_max = TMO_FRAME_BITS * bit_ticks;
+   reg  [23:0] idle_cnt;
+
    always@(posedge clk)
      if (rst) tmo_cnt <= 24'h0;
      else if (!tmo_armed || rx_valid) tmo_cnt <= 24'h0;
      else if (tmo_cnt != tmo_max)     tmo_cnt <= tmo_cnt + 24'h1;
 
-   // 从前这里有个 33 位的 span_end（base+len 防回绕）给 BURST_W 做区间预检查。
-   // 现在不需要了：BURST_W 本来就是**逐字节独立事务**（P_RXL 每收一个字节就
-   // 单独 b_start 一次），第一个坏地址自然会把事务打回错误，见 P_RXW。
+   always@(posedge clk)
+     if (rst) idle_cnt <= 24'h0;
+     else if ((pst != P_WAIT) || (fcnt != 4'h0)) idle_cnt <= 24'h0;
+     else if (idle_cnt != evt_idle_max)          idle_cnt <= idle_cnt + 24'h1;
 
-   integer j;
+   integer j, k;
 
    always@(posedge clk)
      if (rst) begin
@@ -353,17 +523,65 @@ module dbg
         b_bad       <= 1'b0;
         b_badst     <= ST_OK;
         bsum        <= 16'h0;
-        debug_stop  <= 1'b0;
         cpu_rst     <= 1'b0;
+        dbg_idx     <= 8'h0;
+        dbg_rf_we   <= 1'b0;
+        dbg_rf_wa   <= 4'h0;
+        dbg_rf_wd   <= 32'h0;
+        dbg_pc_we   <= 1'b0;
+        dbg_pc_val  <= 32'h0;
+        dbg_mcrst   <= 1'b0;
+        // 上电状态：默认**跑起来**。这是"上电就跑缺省镜像"那条行为的来源，
+        //   也是 dbg-tb 里"还没 HALT 时总线命令回 NOT_HALT"的判据。
+        //   要"上电停着、等调试器发话"就综合时加 `-D DBG_BOOT_HALT`
+        //   （tops/dbg/Makefile 里写了用法）。上电状态是**综合期**行为，
+        //   运行期没有别的办法能改。
+`ifdef DBG_BOOT_HALT
+        rm          <= RM_STOP;
+        stop_reason <= R_HOST_HALT;
+`else
+        rm          <= RM_RUN;
+        stop_reason <= R_NONE;
+`endif
+        rm_cnt      <= 32'h0;
+        rm_reason   <= R_NONE;
+        rm_code     <= 8'h0;
+        inst_armed  <= 1'b0;
+        mpc_prev    <= 12'h0;
+        rm_tmo      <= 32'h0;
+        rm_tmo_max  <= 32'h0;
+        stop_code   <= 8'h0;
+        bp_hit_mask <= 4'h0;
+        evt_pending <= 1'b0;
+        hit_pc      <= 32'h0;
+        hit_addr    <= 32'h0;
+        hit_data    <= 32'h0;
+        wp_armed    <= 1'b1;
+        s_status    <= ST_OK;
+        s_sum       <= 8'h0;
+        s_cur       <= 8'h0;
+        s_left      <= 32'h0;
+        s_addr      <= 32'h0;
+        s_widx      <= 8'h0;
+        s_boff      <= 2'h0;
+        s_isreg     <= 1'b0;
+        s_stream    <= 1'b0;
         for (j = 0; j < 10; j = j + 1) sh[j]    <= 8'h0;
         for (j = 0; j < 6;  j = j + 1) txbuf[j] <= 8'h0;
+        for (k = 0; k < 4;  k = k + 1) begin
+           bp_addr[k] <= 32'h0;
+           bp_type[k] <= BP_PC;
+           bp_en[k]   <= 1'b0;
+           bp_temp[k] <= 1'b0;
+        end
      end
      else begin
-        // tx_start 必须是**严格的单拍脉冲**。抬起来之后一直保持到下一拍才撤的话，
-        // 发送器发完回到空闲时 start 还是高的，会立刻重发同一个字节 ——
-        // 现象是响应前面多出一个字节（见 devices/std-uart 顶部的说明）。
-        tx_start    <= 1'b0;
+        // tx_start / 写脉冲都必须是**严格的单拍脉冲**
+        tx_start  <= 1'b0;
         frame_ready <= 1'b0;
+        dbg_rf_we <= 1'b0;
+        dbg_pc_we <= 1'b0;
+        dbg_mcrst <= 1'b0;
 
         //---------------- 帧组装 ----------------
         if (frame_rx_en && rx_valid) begin
@@ -376,18 +594,104 @@ module dbg
            end
         end
 
-        // 清场：fcnt 归零后下一帧会从 sh[0] 逐字节覆盖，不用清 sh 数组。
         if (pst == P_DONE) begin
            fcnt    <= 4'h0;
            sum_acc <= 8'h0;
         end
 
+        //---------------- watchpoint 的一次性武装 ----------------
+        //   命中后清零；等它不再匹配了再置回。否则恢复执行时 req_valid
+        //   还举在同一个地址上，会立刻重复命中。
+        if (!wp_any) wp_armed <= 1'b1;
+
+        //---------------- 执行控制（与协议状态机同块，避免多驱动）----------------
+        if (rm != RM_STOP) begin
+           // 看门狗：以 clk 拍计数（饱和）
+           if (rm_tmo != 32'hFFFF_FFFF) rm_tmo <= rm_tmo + 32'd1;
+
+           if ((rm_tmo_max != 32'h0) && (rm_tmo >= rm_tmo_max)) begin
+              // ① 看门狗超时
+              rm          <= RM_STOP;
+              stop_reason <= R_RUN_TMO;
+              stop_code   <= 8'h0;
+              evt_pending <= 1'b1;
+              hit_pc      <= dbg_past_pc;
+           end
+           else if (bp_any) begin
+              // ② 断点 / watchpoint 命中
+              rm            <= RM_STOP;
+              stop_reason   <= bp_reason;
+              stop_code     <= {6'h0, bp_sel};
+              bp_hit_mask   <= bp_match;
+              evt_pending   <= 1'b1;
+              hit_pc        <= dbg_past_pc;
+              hit_addr      <= cpu_req_addr;
+              hit_data      <= cpu_req_wdata;
+              wp_armed      <= 1'b0;
+              for (k = 0; k < 4; k = k + 1)
+                if (bp_temp[k] && bp_match[k]) bp_en[k] <= 1'b0;  // 临时断点自动清除
+           end
+           else begin
+              // ③ 步进 / 同步停机的计数
+              case (rm)
+                RM_BND: if (pc_bnd) begin
+                           rm          <= RM_STOP;
+                           stop_reason <= rm_reason;
+                           stop_code   <= rm_code;
+                           evt_pending <= 1'b1;
+                           hit_pc      <= dbg_past_pc;
+                        end
+                RM_CYCLE: if (rm_cnt <= 32'd1) begin
+                             rm          <= RM_STOP;
+                             stop_reason <= rm_reason;
+                             stop_code   <= rm_code;
+                             evt_pending <= 1'b1;
+                             hit_pc      <= dbg_past_pc;
+                          end else
+                             rm_cnt <= rm_cnt - 32'd1;
+                RM_MICRO: if (dbg_mpc != mpc_prev) begin
+                             mpc_prev <= dbg_mpc;
+                             if (rm_cnt <= 32'd1) begin
+                                rm          <= RM_STOP;
+                                stop_reason <= rm_reason;
+                                stop_code   <= rm_code;
+                                evt_pending <= 1'b1;
+                                hit_pc      <= dbg_past_pc;
+                             end else
+                                rm_cnt <= rm_cnt - 32'd1;
+                          end
+                RM_INST:  begin
+                             if (!pc_bnd) inst_armed <= 1'b1;
+                             else if (inst_armed) begin
+                                inst_armed <= 1'b0;
+                                if (rm_cnt <= 32'd1) begin
+                                   rm          <= RM_STOP;
+                                   stop_reason <= rm_reason;
+                                   stop_code   <= rm_code;
+                                   evt_pending <= 1'b1;
+                                   hit_pc      <= dbg_past_pc;
+                                end else
+                                   rm_cnt <= rm_cnt - 32'd1;
+                             end
+                          end
+                default: ;   // RM_RUN：只有断点/看门狗/打断能停下来
+              endcase
+           end
+        end
+
         //---------------- 命令状态机 ----------------
         case (pst)
+
           P_WAIT: begin
-             if (frame_ready) pst <= P_CHECK;
+             if (evt_pending && (idle_cnt >= evt_idle_max)) begin
+                // 异步事件帧：status = 0x80，data = 状态字
+                evt_pending <= 1'b0;
+                resp_status <= ST_EVT;
+                resp_data   <= status_word;
+                pst         <= P_TXL;
+             end
+             else if (frame_ready) pst <= P_CHECK;
              else if (tmo_hit) begin
-                // 收了一半超时：静默丢弃，让主机的重传从帧首重新开始
                 fcnt    <= 4'h0;
                 sum_acc <= 8'h0;
              end
@@ -396,7 +700,6 @@ module dbg
           P_CHECK: begin
              if (sum_acc == sh[9]) begin
                 cmd_op   <= sh[0];
-                // 后到的字节在高位 —— 与线上小端序一一对应
                 cmd_addr <= {sh[4], sh[3], sh[2], sh[1]};
                 cmd_data <= {sh[8], sh[7], sh[6], sh[5]};
                 pst      <= P_EXEC;
@@ -409,40 +712,239 @@ module dbg
 
           P_EXEC: begin
              case (cmd_op)
+
                OP_PING: begin
                   resp_status <= ST_OK;
                   resp_data   <= PING_MAGIC;
                   pst         <= P_TXL;
                end
 
-               OP_HALT: begin
-                  // 门控 CPU 时钟：状态保留，可以原地继续
-                  debug_stop  <= 1'b1;
+               OP_ID: begin
                   resp_status <= ST_OK;
-                  resp_data   <= 32'h0;
+                  resp_data   <= {CAPS, VER_MAJOR, VER_MINOR};
                   pst         <= P_TXL;
                end
 
+               OP_STAT: begin
+                  resp_status <= ST_OK;
+                  resp_data   <= status_word;
+                  pst         <= P_TXL;
+               end
+
+               OP_DMCFG: begin
+                  // addr = 运行看门狗上限（0 = 关）
+                  rm_tmo_max  <= cmd_addr;
+                  resp_status <= ST_OK;
+                  resp_data   <= cmd_addr;
+                  pst         <= P_TXL;
+               end
+
+               OP_RREG: begin
+                  if (cmd_addr >= 32'h20) begin
+                     // 状态窗口只有 0x00-0x1F，越界**精确拒绝**（不别名到别的状态）
+                     resp_status <= ST_BAD_ADDR;
+                     resp_data   <= 32'h0;
+                     pst         <= P_TXL;
+                  end else begin
+                     dbg_idx <= cmd_addr[7:0];
+                     pst     <= P_RREG;
+                  end
+               end
+
+               OP_WREG: begin
+                  if (!debug_stop) begin
+                     resp_status <= ST_NOT_HALT;
+                     resp_data   <= 32'h0;
+                     pst         <= P_TXL;
+                  end else if (cmd_addr >= 32'h10) begin
+                     // 0x10 及以上是 PC/mpc/... 那一窗，只读（PC 要用 SETPC）
+                     resp_status <= ST_RDONLY;
+                     resp_data   <= 32'h0;
+                     pst         <= P_TXL;
+                  end else if (cmd_addr == 32'h0) begin
+                     // r0 硬连线 0，写不进去
+                     resp_status <= ST_RDONLY;
+                     resp_data   <= 32'h0;
+                     pst         <= P_TXL;
+                  end else begin
+                     dbg_idx   <= cmd_addr[7:0];
+                     dbg_rf_we <= 1'b1;
+                     dbg_rf_wa <= cmd_addr[3:0];
+                     dbg_rf_wd <= cmd_data;
+                     pst       <= P_WRW;
+                  end
+               end
+
+               OP_HALT: begin
+                  if (cmd_addr[0] && !(debug_stop && pc_bnd)) begin
+                     // 同步停机：跑到下一个指令边界再停，然后阻塞式回响应
+                     rm          <= RM_BND;
+                     rm_reason   <= R_HOST_HALT;
+                     rm_code     <= 8'h0;
+                     rm_tmo      <= 32'h0;
+                     evt_pending <= 1'b0;
+                     pst         <= P_WSTOP;
+                  end else begin
+                     rm          <= RM_STOP;
+                     stop_reason <= R_HOST_HALT;
+                     stop_code   <= 8'h0;
+                     bp_hit_mask <= 4'h0;
+                     resp_status <= ST_OK;
+                     resp_data   <= 32'h0;
+                     pst         <= P_TXL;
+                  end
+               end
+
                OP_RESUME: begin
-                  // 此刻本模块不在总线事务中（在 P_EXEC），所以撤 debug_stop
-                  // 不会把半笔事务留给恢复后的 CPU。
-                  debug_stop  <= 1'b0;
+                  // 此刻不在总线事务中（在 P_EXEC），所以放开不会把半笔事务留给 CPU
+                  rm          <= RM_RUN;
+                  stop_reason <= R_NONE;
+                  stop_code   <= 8'h0;
+                  bp_hit_mask <= 4'h0;
+                  rm_tmo      <= 32'h0;
                   resp_status <= ST_OK;
                   resp_data   <= 32'h0;
                   pst         <= P_TXL;
                end
 
                OP_RESET: begin
-                  // 复位要有沿才生效，所以先放开时钟再保持 cpu_rst 若干拍
+                  // cpu_ce 里带了 `| cpu_rst`，所以复位期间一定走拍（rst 要有沿才生效）。
+                  //   默认复位完**继续跑**（与加调试之前一致）；要"复位后停着"给 flags[1]。
                   cpu_rst     <= 1'b1;
-                  debug_stop  <= 1'b0;
+                  rm          <= cmd_addr[1] ? RM_STOP : RM_RUN;
+                  stop_reason <= cmd_addr[1] ? R_RESET_DONE : R_NONE;
+                  stop_code   <= 8'h0;
+                  bp_hit_mask <= 4'h0;
+                  rm_tmo      <= 32'h0;
                   rst_cnt     <= RST_CYCLES;
                   pst         <= P_RSTW;
                end
 
+               OP_ABORT: begin
+                  // Ctrl-C：把正在跑的目标停下来。它是**显式命令**而不是
+                  // "运行期间任何字节都算打断" —— 后者会让主机的 HALT 帧失步。
+                  rm          <= RM_STOP;
+                  stop_reason <= R_ABORT;
+                  stop_code   <= 8'h0;
+                  bp_hit_mask <= 4'h0;
+                  resp_status <= ST_OK;
+                  resp_data   <= 32'h0;
+                  pst         <= P_TXL;
+               end
+
+               OP_SETPC: begin
+                  if (!debug_stop) begin
+                     resp_status <= ST_NOT_HALT;
+                     resp_data   <= 32'h0;
+                     pst         <= P_TXL;
+                  end else begin
+                     dbg_pc_we  <= 1'b1;
+                     dbg_pc_val <= cmd_addr;
+                     dbg_mcrst  <= 1'b1;   // 同时把 mpc/opcode 复位回取指公操作
+                     pst        <= P_SETP;
+                  end
+               end
+
+               OP_STEP: begin
+                  if (!debug_stop) begin
+                     resp_status <= ST_NOT_HALT;
+                     resp_data   <= 32'h0;
+                     pst         <= P_TXL;
+                  end else if (cmd_addr == 32'h0) begin
+                     resp_status <= ST_BAD_ADDR;   // 步 0 次没有意义
+                     resp_data   <= 32'h0;
+                     pst         <= P_TXL;
+                  end else begin
+                     rm_cnt      <= cmd_addr;
+                     rm_reason   <= R_STEP_DONE;
+                     rm_code     <= {6'h0, cmd_data[1:0]};
+                     rm_tmo      <= 32'h0;
+                     mpc_prev    <= dbg_mpc;
+                     inst_armed  <= 1'b0;
+                     evt_pending <= 1'b0;
+                     case (cmd_data[1:0])
+                       G_CYCLE: rm <= RM_CYCLE;
+                       G_MICRO: rm <= RM_MICRO;
+                       default: rm <= RM_INST;
+                     endcase
+                     pst <= P_WSTOP;
+                  end
+               end
+
+               OP_RUNTO: begin
+                  // 临时断点 + 自由运行；命中由异步事件上报
+                  case (cmd_data[1:0])
+                    2'd0: begin bp_addr[0] <= cmd_addr; bp_type[0] <= BP_PC;
+                                bp_en[0] <= 1'b1; bp_temp[0] <= 1'b1; end
+                    2'd1: begin bp_addr[1] <= cmd_addr; bp_type[1] <= BP_PC;
+                                bp_en[1] <= 1'b1; bp_temp[1] <= 1'b1; end
+                    2'd2: begin bp_addr[2] <= cmd_addr; bp_type[2] <= BP_PC;
+                                bp_en[2] <= 1'b1; bp_temp[2] <= 1'b1; end
+                    default: begin bp_addr[3] <= cmd_addr; bp_type[3] <= BP_PC;
+                                bp_en[3] <= 1'b1; bp_temp[3] <= 1'b1; end
+                  endcase
+                  rm          <= RM_RUN;
+                  stop_reason <= R_NONE;
+                  rm_tmo      <= 32'h0;
+                  resp_status <= ST_OK;
+                  resp_data   <= {30'h0, cmd_data[1:0]};
+                  pst         <= P_TXL;
+               end
+
+               OP_BPSET: begin
+                  // data = {保留[31:22], temp[21], 保留[20]=0, en[20? 见下], ...}
+                  //   实际编码：data[17:16]=type, data[20]=en, data[21]=temp,
+                  //   data[1:0]=slot（上面几位刻意留空，方便主机拼）
+                  case (cmd_data[1:0])
+                    2'd0: begin bp_addr[0] <= cmd_addr; bp_type[0] <= cmd_data[17:16];
+                                bp_en[0] <= cmd_data[20]; bp_temp[0] <= cmd_data[21]; end
+                    2'd1: begin bp_addr[1] <= cmd_addr; bp_type[1] <= cmd_data[17:16];
+                                bp_en[1] <= cmd_data[20]; bp_temp[1] <= cmd_data[21]; end
+                    2'd2: begin bp_addr[2] <= cmd_addr; bp_type[2] <= cmd_data[17:16];
+                                bp_en[2] <= cmd_data[20]; bp_temp[2] <= cmd_data[21]; end
+                    default: begin bp_addr[3] <= cmd_addr; bp_type[3] <= cmd_data[17:16];
+                                bp_en[3] <= cmd_data[20]; bp_temp[3] <= cmd_data[21]; end
+                  endcase
+                  resp_status <= ST_OK;
+                  resp_data   <= cmd_data;
+                  pst         <= P_TXL;
+               end
+
+               OP_BPCLR: begin
+                  case (cmd_data[1:0])
+                    2'd0: begin bp_en[0] <= 1'b0; bp_temp[0] <= 1'b0; end
+                    2'd1: begin bp_en[1] <= 1'b0; bp_temp[1] <= 1'b0; end
+                    2'd2: begin bp_en[2] <= 1'b0; bp_temp[2] <= 1'b0; end
+                    default: begin bp_en[3] <= 1'b0; bp_temp[3] <= 1'b0; end
+                  endcase
+                  resp_status <= ST_OK;
+                  resp_data   <= 32'h0;
+                  pst         <= P_TXL;
+               end
+
+               OP_BPCTL: begin
+                  resp_status <= ST_OK;
+                  case (cmd_addr[1:0])
+                    2'd0: resp_data <= {29'h0, bp_temp[0], bp_en[0], bp_type[0]};
+                    2'd1: resp_data <= {29'h0, bp_temp[1], bp_en[1], bp_type[1]};
+                    2'd2: resp_data <= {29'h0, bp_temp[2], bp_en[2], bp_type[2]};
+                    default: resp_data <= {29'h0, bp_temp[3], bp_en[3], bp_type[3]};
+                  endcase
+                  pst <= P_TXL;
+               end
+
+               OP_BPADDR: begin
+                  resp_status <= ST_OK;
+                  case (cmd_addr[1:0])
+                    2'd0: resp_data <= bp_addr[0];
+                    2'd1: resp_data <= bp_addr[1];
+                    2'd2: resp_data <= bp_addr[2];
+                    default: resp_data <= bp_addr[3];
+                  endcase
+                  pst <= P_TXL;
+               end
+
                OP_LB: begin
-                  // 地址合不合法**不在这里判** —— 做完事务看北桥的
-                  // req_nodev / req_viol（见 P_LBW / P_SBW）。这样内存和 MMIO 平等。
                   if (!debug_stop) begin
                      resp_status <= ST_NOT_HALT;
                      resp_data   <= 32'h0;
@@ -458,23 +960,17 @@ module dbg
                end
 
                OP_SB: begin
-                  // 地址合不合法**不在这里判** —— 做完事务看北桥的
-                  // req_nodev / req_viol（见 P_LBW / P_SBW）。这样内存和 MMIO 平等。
                   if (!debug_stop) begin
                      resp_status <= ST_NOT_HALT;
                      resp_data   <= 32'h0;
                      pst         <= P_TXL;
                   end else begin
-                     // hsb_ram 的第 k 道 = mem[req_addr + k]（maddr = req_addr + k,
-                     // we = req_byte_en[k]）。窗口从 req_addr 开始，所以被寻址的那个
-                     // 字节**永远在第 0 道**：不要按 addr[1:0] 去选道。
-                     // 值复制填满 4 道，这样不管选哪一道值都对。
                      b_we        <= 1'b1;
                      b_addr      <= cmd_addr;
                      b_wdata     <= {4{cmd_data[7:0]}};
                      b_byte_en   <= 4'b0001;
                      b_start     <= 1'b1;
-                     pst         <= P_SBW;
+                     pst         <= P_SB_S;
                   end
                end
 
@@ -498,32 +994,107 @@ module dbg
                   end
                end
 
-               default: begin                    // 防呆：known_op 与上面分支一一对应
+               OP_BR: begin
+                  if (!debug_stop) begin
+                     resp_status <= ST_NOT_HALT;
+                     resp_data   <= 32'h0;
+                     pst         <= P_TXL;
+                  end else if (cmd_data == 32'h0) begin
+                     resp_status <= ST_BAD_ADDR;
+                     resp_data   <= 32'h0;
+                     pst         <= P_TXL;
+                  end else begin
+                     s_isreg  <= 1'b0;
+                     s_addr   <= cmd_addr;
+                     s_left   <= cmd_data;
+                     s_sum    <= 8'h0;
+                     s_status <= ST_OK;
+                     s_stream <= 1'b1;
+                     resp_status <= ST_OK;
+                     resp_data   <= {16'h0, cmd_data[15:0]};
+                     pst         <= P_TXL;
+                  end
+               end
+
+               OP_REGDMP: begin
+                  if (cmd_data == 32'h0) begin
+                     resp_status <= ST_BAD_ADDR;
+                     resp_data   <= 32'h0;
+                     pst         <= P_TXL;
+                  end else if ((cmd_addr + cmd_data) > 32'h20) begin
+                     // 状态窗口只有 0x00-0x1F，**整段**必须落在里面（精确边界检查）
+                     resp_status <= ST_BAD_ADDR;
+                     resp_data   <= 32'h0;
+                     pst         <= P_TXL;
+                  end else begin
+                     s_isreg  <= 1'b1;
+                     s_widx   <= cmd_addr[7:0];
+                     s_boff   <= 2'h0;
+                     s_left   <= {cmd_data[29:0], 2'b00};   // 字数 → 字节数
+                     s_sum    <= 8'h0;
+                     s_status <= ST_OK;
+                     s_stream <= 1'b1;
+                     resp_status <= ST_OK;
+                     resp_data   <= {16'h0, cmd_data[13:0], 2'b00};
+                     pst         <= P_TXL;
+                  end
+               end
+
+               default: begin
                   resp_status <= ST_BAD_OP;
                   resp_data   <= 32'h0;
                   pst         <= P_TXL;
                end
-            endcase
+             endcase
+          end
+
+          P_RREG: begin
+             resp_status <= ST_OK;
+             resp_data   <= dbg_state;   // dbg_idx 上一拍已设好，组合值已稳定
+             pst         <= P_TXL;
+          end
+
+          P_WRW: begin
+             // 写脉冲已经在 P_EXEC 那一拍发出去，这一拍撤掉并回读
+             //   dbg_idx 仍是同一个索引，所以 dbg_state 就是刚写进去的值
+             resp_status <= ST_OK;
+             resp_data   <= dbg_state;
+             pst         <= P_TXL;
+          end
+
+          P_SETP: begin
+             // dbg_pc_we / dbg_mcrst 已经在 P_EXEC 那一拍发出去，这里撤掉
+             resp_status <= ST_OK;
+             resp_data   <= 32'h0;
+             pst         <= P_TXL;
+          end
+
+          P_WSTOP: begin
+             if (rm == RM_STOP) begin
+                resp_status <= ST_OK;
+                resp_data   <= {16'h0, stop_code, stop_reason};
+                evt_pending <= 1'b0;    // 已经阻塞式回报了，不要再发异步帧
+                pst         <= P_TXL;
+             end
           end
 
           P_LBW: if (b_done) begin
-             b_start     <= 1'b0;
-             // 窗口从 req_addr 开始，被寻址的字节在第 0 道，直接取低 8 位
+             b_start <= 1'b0;
              if (b_nodev) begin
-                resp_status <= ST_BAD_ADDR;   // 这个地址没有设备
+                resp_status <= ST_BAD_ADDR;
                 resp_data   <= 32'h0;
              end else if (b_viol) begin
-                resp_status <= ST_OWN;        // 设备在，但归 DMA 独占
+                resp_status <= ST_OWN;
                 resp_data   <= 32'h0;
              end else begin
                 resp_status <= ST_OK;
                 resp_data   <= {24'h0, b_rdata[7:0]};
              end
-             pst         <= P_TXL;
+             pst <= P_TXL;
           end
 
-          P_SBW: if (b_done) begin
-             b_start     <= 1'b0;
+          P_SB_S: if (b_done) begin
+             b_start <= 1'b0;
              if (b_nodev) begin
                 resp_status <= ST_BAD_ADDR;
                 resp_data   <= 32'h0;
@@ -534,18 +1105,17 @@ module dbg
                 resp_status <= ST_OK;
                 resp_data   <= {24'h0, cmd_data[7:0]};
              end
-             pst         <= P_TXL;
+             pst <= P_TXL;
           end
 
           P_RXL: begin
              if (tmo_hit) begin
-                // 主机在等响应，超时不能静默：回**已写成功**的字节数和收到的校验和
                 resp_status <= ST_TMO;
                 resp_data   <= {bgood[15:0], bsum};
                 pst         <= P_TXL;
              end else if (rx_valid) begin
                 b_we      <= 1'b1;
-                b_addr    <= cmd_addr + bcnt;      // 地址自增
+                b_addr    <= cmd_addr + bcnt;
                 b_wdata   <= {4{rx_data}};
                 b_byte_en <= 4'b0001;
                 b_start   <= 1'b1;
@@ -554,21 +1124,15 @@ module dbg
              end
           end
 
-          // 逐字节写。⚠ 遇到坏地址**不中止**，只记下来、不写、继续收完 len 个字节 ——
-          // 提前回响应会让主机还在发的剩余载荷落到 P_WAIT 之后被当成新帧开头。
-          // 组合出"算上本拍"的值，免得为一个拍差多开一套中间态。
           P_RXW: if (b_done) begin
              b_start <= 1'b0;
              b_bad   <= b_bad | b_nodev | b_viol;
              b_badst <= b_nodev ? ST_BAD_ADDR : (b_viol ? ST_OWN : b_badst);
-             if (b_nodev || b_viol) bgood <= bgood;            // 这一个没写进去
+             if (b_nodev || b_viol) bgood <= bgood;
              else                   bgood <= bgood + 32'd1;
              bcnt <= bcnt_next[31:0];
              if (bcnt_next[31:0] == burst_len) begin
                 if (b_bad | b_nodev | b_viol) begin
-                   // 有坏地址：报出来，count 是**真的落下去**的字节数。
-                   // ⚠ 落下去的那部分不回滚 —— BURST_W 打到 MMIO 上出错，可能留下
-                   //   一个"配了一半"的外设。主机必须自己当心。
                    resp_status <= b_nodev ? ST_BAD_ADDR
                                           : (b_viol ? ST_OWN : b_badst);
                 end else
@@ -578,6 +1142,75 @@ module dbg
              end else
                 pst <= P_RXL;
           end
+
+          //---------------- 流式读（BURST_R / REGDMP 共用）----------------
+          P_STRM: begin
+             if (s_left == 32'h0) begin
+                pst <= P_STRT0;
+             end else if (s_isreg) begin
+                dbg_idx <= s_widx;      // 状态字：先换索引，下一拍取值
+                pst     <= P_STRMR;
+             end else begin
+                b_we      <= 1'b0;
+                b_addr    <= s_addr;
+                b_byte_en <= 4'hF;
+                b_start   <= 1'b1;
+                pst       <= P_STRMD;
+             end
+          end
+
+          P_STRMR: begin
+             // dbg_state 这一拍已经稳定
+             s_cur    <= byte_sel(dbg_state, s_boff);
+             tx_data  <= byte_sel(dbg_state, s_boff);
+             tx_start <= 1'b1;
+             pst      <= P_STRMT;
+          end
+
+          P_STRMD: if (b_done) begin
+             b_start <= 1'b0;
+             if (b_nodev || b_viol) begin
+                // 中途遇到坏地址：这一字节记 0 并置粘滞状态，全部发完再在尾字节报
+                s_status <= b_nodev ? ST_BAD_ADDR : ST_OWN;
+                s_cur    <= 8'h00;
+                tx_data  <= 8'h00;
+             end else begin
+                s_cur   <= b_rdata[7:0];
+                tx_data <= b_rdata[7:0];
+             end
+             tx_start <= 1'b1;
+             pst      <= P_STRMT;
+          end
+
+          P_STRMT: if (tx_done) begin
+             s_sum  <= s_sum + s_cur;
+             s_left <= s_left - 32'd1;
+             if (s_isreg) begin
+                // 字内字节走完换下一个字
+                s_addr <= s_addr + 32'd1;
+                if (s_boff == 2'd3) begin
+                   s_boff <= 2'd0;
+                   s_widx <= s_widx + 8'd1;
+                end else
+                   s_boff <= s_boff + 2'd1;
+             end else
+                s_addr <= s_addr + 32'd1;
+             pst <= P_STRM;
+          end
+
+          P_STRT0: begin
+             tx_data  <= s_status;
+             tx_start <= 1'b1;
+             pst      <= P_STRT1;
+          end
+
+          P_STRT1: if (tx_done) begin
+             tx_data  <= s_sum;
+             tx_start <= 1'b1;
+             pst      <= P_STRT2;
+          end
+
+          P_STRT2: if (tx_done) pst <= P_DONE;
 
           P_RSTW: begin
              if (rst_cnt == 8'h0) begin
@@ -590,8 +1223,6 @@ module dbg
           end
 
           P_TXL: begin
-             // 一次把 6 个响应字节按发送次序装好（小端：先发的在低下标）
-             // resp_* 是在进入 P_TXL 的那一拍写好的，所以这拍读到的已经是本帧的值
              txbuf[0] <= resp_status;
              txbuf[1] <= resp_data[7:0];
              txbuf[2] <= resp_data[15:8];
@@ -603,7 +1234,7 @@ module dbg
           end
 
           P_TXD: if (!tx_busy) begin
-             tx_data  <= txbuf[tcnt];        // 装字节并抬起 start（只这一拍）
+             tx_data  <= txbuf[tcnt];
              tx_start <= 1'b1;
              pst      <= P_TXW;
           end
@@ -612,10 +1243,13 @@ module dbg
 
           P_TXN: begin
              tcnt <= tcnt + 4'h1;
-             pst  <= (tcnt == 4'd5) ? P_DONE : P_TXD;
+             if (tcnt == 4'd5)
+                pst <= s_stream ? P_STRM : P_DONE;
+             else
+                pst <= P_TXD;
           end
 
-          P_DONE: pst <= P_WAIT;
+          P_DONE: begin s_stream <= 1'b0; pst <= P_WAIT; end
 
           default: pst <= P_WAIT;
         endcase
