@@ -36,11 +36,18 @@ module regf#
    reg [data_msb_pos:0]	 regs [1:regA_msb_pos];  // 寄存器1到15，r0为硬连线0
 
    // 写操作。
-   // ⚠ 时钟沿：本模块的 clk 端口从前接的是 cpu 的**取反时钟**（`.clk(~clk)`），
-   //   所以 `posedge` 就是真实时钟的**下降沿**。P3 换成时钟使能之后端口直接吃
-   //   自由时钟，于是这里从 `posedge` 改成 `negedge` —— 沿完全一样，
-   //   行为逐拍不变（这也是 P3.0 那一步能被 IPC 表逐位对上的前提）。
-   always @(negedge clk) 
+   // ⚠ 时钟沿（**实验改动，见 git diff**）：
+   //   本来这里写的是 `always @(negedge clk)` —— 理由是：本模块的 clk 端口以前
+   //   接的是 cpu 的**取反时钟**（`.clk(~clk)`），所以 `posedge` 就是真实时钟的
+   //   **下降沿**；P3 换成时钟使能之后端口直接吃自由时钟，于是把 `posedge` 改成
+   //   `negedge` 来保持"沿完全一样、行为逐拍不变"（P3.0 的 IPC 表逐位对得上就
+   //   靠这个）。
+   //   但**负沿写**会让 yosys 把 regs 推成 BSRAM 之后必须在时钟路上插一个 LUT
+   //   反相器（Gowin 的 BSRAM 只有正沿时钟脚）—— 那支时钟因此上不了专用时钟
+   //   树，nextpnr 报 `Failed to route net 'cpu_clk' ... using dedicated routing`，
+   //   并且多出一个 3ns 偏斜的"第二时钟域"。这次实验就是把写口改回**正沿**，
+   //   看 CPU 在仿真里还对不对（若能过，就能把 LUT 从时钟路上拿掉）。
+   always @(posedge clk) 
      if (ce && we && wa != 0)regs[wa] = wd;
         // 注意：写入 rwa0 == 0 时，忽略写操作
 `ifdef test
