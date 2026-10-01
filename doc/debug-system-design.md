@@ -398,7 +398,7 @@ assign dbg_trap = (wait_sig_num == wtype_dbg);
 | `north_bridge_v2.v` | 也不用改：DM 是挂在**它的主机侧**，从机侧（含片选）不受影响 | ✅ 果然没改 |
 | `Makefile` | 新增 `dbg-sim` 与 `dbg_srcs`（= `tops/dbg/dbg.v` + `devices/std-uart/*`，**不进公共 `rtl_srcs`**）；新增 `board_extra_srcs` 给板卡挂额外源文件 | ✅ 已实现 |
 | **新增** `tops/dbg/pico_dbg_top.v` + `dbg.cst` + `Makefile` | 板级顶层与约束：`clk 4 / rst 88 / dbg_rx 70 / dbg_tx 69 / gpio[7:0] 79/86/49/55/48/51/54/56 / uart1_rx 74 / uart1_tx 73`；Makefile 用 `board_extra_srcs = $(dbg_srcs)` 把 DM 并进源文件清单，`extra_flags := -D DBG $(user_flags)` 固定开调试 | ✅ 已实现 |
-| **新增** `tops/dbg/dbg_host.py` + `prog/blink_2x.s`、`prog/blink_half.s` | 主机侧**一个**脚本，两个角色：① 验收自检（链路 / 停机互斥 / RAM 的 byte_en 隔离与越界 / 整笔重传）；② 分时换程序 —— 每支都是 `HALT → BURST_W → 逐字节回读 → RESET → 跑 N 秒`。默认两支 blink 变体与 `gpio_blink.s` **只差两处延时立即数**（偏移 18/38），所以 LED 节奏的变化只可能来自那一笔下载。另有 `--dark` 判定测试（全 0 → LED 停闪 → 自动恢复）与 `--restore` | ✅ 已实现并在板上跑通（18 项，0 次重传） |
+| **新增** `tops/dbg/dbg_host.py` + `prog/blink_2x.s`、`prog/blink_half.s` | 主机侧**一个**脚本，两个角色：① 验收自检（链路 / 停机互斥 / RAM 的 byte_en 隔离与越界 / 整笔重传）；② 分时换程序 —— 每支都是 `HALT → BURST_W → 逐字节回读 → RESET → 跑 N 秒`。默认那两支里 **`blink_2x.s` 与 `gpio_blink.s` 只差 2 个字节**（偏移 10/30 的延时立即数，两份都 44 字节），所以 LED 节奏的变化只可能来自那一笔下载（`blink_half.s` 是另一回事：48 字节、延时改成用 jal/jalr 调子程序）。另有 `--dark` 判定测试（全 0 → LED 停闪 → 自动恢复）与 `--restore` | ✅ 已实现并在板上跑通（18 项，0 次重传） |
 
 **待做**：
 

@@ -24,8 +24,9 @@
 #   4. 产物名前缀换成 pico_dbg，免得和 blinky 的产物在 /tmp 下混在一起。
 #
 # 程序镜像：prog 指定的 hex 会在综合前拷到 /tmp/main.hex，作为**上电缺省镜像**
-# （wide_ram.v 的 $readmemh("/tmp/main_words.hex")，需 -D RAM_INIT）。默认复用 blinky 的 gpio_blink.s
-# —— 它写 0x0001_0800 的 bit0，正好是 pin 15 上的 LED0，下载完一眼能看出跑没跑。
+# （wide_ram.v 的 $readmemh("/tmp/main_words.hex")，需 -D RAM_INIT）。默认复用 blinky 的
+# gpio_blink.s —— 它往 0xFFFF_F800（偏移 -0x800）写 ODR 的 bit0，而 ODR[3:0] 被镜像到
+# led[3:0] = pin 15..18，所以上电就能看到 LED0 在闪（另外三颗常亮），一眼看出跑没跑。
 # 注意：这里的镜像**不是**唯一的程序来源，日常迭代走主机下载（HALT → BURST_W → RESET），
 # 下载只是把 RAM 覆盖掉。
 #
