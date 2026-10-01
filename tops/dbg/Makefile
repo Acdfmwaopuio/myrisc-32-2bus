@@ -32,9 +32,10 @@
 #   4. 产物名前缀换成 pico_dbg，免得和 blinky 的产物在 /tmp 下混在一起。
 #
 # 程序镜像：prog 指定的 hex 会在综合前拷到 /tmp/main.hex，作为**上电缺省镜像**
-# （wide_ram.v 的 $readmemh("/tmp/main_words.hex")，需 -D RAM_INIT）。默认复用 blinky 的
-# gpio_blink.s —— 它往 0xFFFF_F800（偏移 -0x800）写 ODR 的 bit0，而 ODR[3:0] 被镜像到
-# led[3:0] = pin 15..18，所以上电就能看到 LED0 在闪（另外三颗常亮），一眼看出跑没跑。
+# （wide_ram.v 的 $readmemh("/tmp/main_words.hex")，需 -D RAM_INIT）。默认是
+# `tops/dbg/prog/led_flow.s`（流水灯）—— 它往 0xFFFF_F800（偏移 -0x800）写 ODR[3:0]，
+# 而 ODR[3:0] 被镜像到 led[3:0] = pin 15..18，所以上电就能看到 4 颗 LED 依次流动、
+# 首尾相接，一眼看出跑没跑（见下面的 board_asm）。
 # 注意：这里的镜像**不是**唯一的程序来源，日常迭代走主机下载（HALT → BURST_W → RESET），
 # 下载只是把 RAM 覆盖掉。
 #
@@ -53,6 +54,11 @@ out_tag := pico_dbg
 # 立即展开会拿到空值。
 board_extra_srcs = $(dbg_srcs)
 
+# ⚠ 指**源码**，不是 `build/flow.hex` 那种落盘的产物：后者是 build/ 下的中间产物
+#   （.gitignore 掉了），拿它当默认程序会踩"改了源码却跑旧二进制"的老坑。先前那份
+#   flow.hex 与 led_flow.s 的汇编结果**逐字节相同**，所以换成源码不改变上电行为。
+board_asm := $(ROOT)/tops/dbg/prog/led_flow.s
+
 # -D DBG 固定加上；其它开关用 user_flags 传，**不要直接覆盖 extra_flags** ——
 # 那样会把 -D DBG 冲掉，DM 会被整块裁掉，现象是"串口完全没反应"，很难查。
 #
@@ -61,7 +67,5 @@ board_extra_srcs = $(dbg_srcs)
 # （历史：门控结果不推 BUFG 会让 nextpnr 直接报 hold 违约出不了比特流，
 #   clk-skew -1.96ns。那条记录留在 doc/debug-system-design.md §7.3。）
 extra_flags := -D DBG $(user_flags)
-
-board_asm := $(ROOT)/tops/blinky/gpio_blink.s
 
 include $(ROOT)/Makefile
