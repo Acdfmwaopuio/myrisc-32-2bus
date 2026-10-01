@@ -193,13 +193,14 @@ tb.v 实例化了虚拟 USART 终端，连接到 SoC 的 USART1：
 virt_term #(.OUT_FN("output_pipe"), .IN_FN("input_pipe")) vt(
   .clk(vt_clk),
   .rst(rst),
-  .rxd(soc.usart1_tx),   // 接收 SoC 发出的 TX
-  .txd(soc.usart1_rx)    // 向 SoC 发送 RX
+  .rxd(soc.uart1_tx),   // 接收 SoC 发出的 TX
+  .txd(soc.uart1_rx)    // 向 SoC 发送 RX
 );
 ```
 
-虚拟终端直接用 `usart1_clkout` 当位时钟（`uart_dev` 的 `baud_clk`，周期 = 位周期）。
-（旧 usart 那个 `usart1_clkin` 输入已经随实现一起删掉了。）
+虚拟终端用 `uart_dev` 的 `baud_clk`（周期 = 位周期）当位时钟，直接层次引用
+`soc.uc1.baud_clk` —— SoC **没有**为它开端口（旧的 `usart1_clkout` 已彻底删除）。
+（旧 usart 那个 `usart1_clkin` 输入也已经随实现一起删掉了。）
 
 ## 自动重连
 

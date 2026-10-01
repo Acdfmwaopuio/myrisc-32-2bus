@@ -251,8 +251,11 @@ vpi:
 
 fifos=$(SIM_DIR)/debugger.fifo $(SIM_DIR)/virt_term_in $(SIM_DIR)/virt_term_out
 # VPI 非阻塞模式（推荐）—— 编译 + 运行一步到位
+# ⚠ 必须带 -D USE_USART：这个 tb 的 virt_term 直接层次引用 soc.uc1.baud_clk 取位时钟
+#   （SoC 不再为位时钟开端口），而 soc.uc1 只在 USE_USART 下存在。
+#   不开这个宏，virt_term 的位时钟是常量，终端本来就是死的。
 cputb-dbgr-v2-vpi:
-	iverilog $(rtl_inc) -D test -D sim -g 2012 -s cputb_dbgr \
+	iverilog $(rtl_inc) -D test -D sim -D USE_USART -g 2012 -s cputb_dbgr \
 	-o $(SIM_DIR)/dbgr_v2.vvp $(srcs) tbs/debugger-v2/tb.v
 	@echo "编译成功：$(SIM_DIR)/dbgr_v2.vvp"
 	rm -f $(fifos)

@@ -10,19 +10,15 @@ module myrisc32_soc#
    )
    (
     input	clk,rst,
-    //片上串口（-D USE_USART 才接出来，否则 tx/clkout 是安全电平）。
-    //clkout 现在是 uart_dev 的 baud_clk（周期 = 位周期 = DIV+1 拍），
-    //给"一个时钟一位"的串口模型当位时钟用（如 virt_term）。
-    //⚠ 旧 usart 还有第四个端口 usart1_clkin（拿外部时钟当串口时钟源，同步模式
-    //  用）。新实现直接从 clk 分频（DIV 寄存器），那个端口**已经删掉**；
-    //  原来把 clkout 接回 clkin 的 tb 也一并删了那根线。板级 cst 里本来就没有
-    //  它的管脚约束，所以删除不影响约束文件。
-    output	usart1_tx, usart1_clkout,
-    input	usart1_rx,
+    output	uart1_tx,
+    input	uart1_rx,
     input [4:0]	exti,
     inout [7:0]	gpio, //8 位准双向 GPIO（设备 7）：+0x00 ODR（写 0 强拉低 / 写 1 释放）
                           //                    +0x04 IDR（引脚真实电平）
                           //基址 0xFFFF_F800（偏移 -0x800），弱上拉在板级 .cst 里
+    //GPIO 的 ODR 镜像（组合输出，**不是**引脚电平）：板级拿它去驱动 LED 之类，
+    // 不必走"读引脚"那条会被准双向高阻态搅乱的路。不用就地悬空。
+    output [7:0] gpio_odr,
     //调试链路（板载 USB-UART：pin 70 -> dbg_rx, pin 69 <- dbg_tx）。
     //不定义 DBG 时整块调试逻辑被裁掉，dbg_tx 恒为 1（串口空闲高）、dbg_rx 不用；
     //所以现有的 tb / pico_top 不改一行也不受影响。
@@ -377,12 +373,14 @@ module myrisc32_soc#
 		.req_ready(uc1_ready),
 		.req_done(uc1_done),
 		// 串口引脚
-		.tx(usart1_tx), .rx(usart1_rx),
+		.tx(uart1_tx), .rx(uart1_rx),
 		// 中断 / DMA 流控（北桥汇总成 irq_lines，见文件末尾）
 		.rx_req(uc1_rx_req),
-		.tx_ready(uc1_tx_ready),
-		// 位时钟：周期 = 位周期，给"一个时钟一位"的串口模型用
-		.baud_clk(usart1_clkout)
+		.tx_ready(uc1_tx_ready)
+		// baud_clk（位时钟）**不再引出到 soc 端口**：它是 uart_dev 内部
+		// 的分频结果，只有"一个时钟一位"的仿真模型 virt_term 要它。
+		// 仿真 tb 直接用层次引用 soc.uc1.baud_clk 取，别为它多开一个
+		// 时钟输出端口（也没必要为它占一个管脚）。
 		);
 `else
    //条件禁用片上串口：用常量顶替，便于综合整体裁掉
@@ -391,9 +389,8 @@ module myrisc32_soc#
    assign uc1_rdata = 32'h0;
    assign uc1_ready = 1'b1;
    assign uc1_done  = 1'b1;
-   //串口被裁掉时把引脚置为安全电平（tx 空闲高、clk_out 低）
-   assign usart1_tx     = 1'b1;
-   assign usart1_clkout = 1'b0;
+   //串口被裁掉时把引脚置为安全电平（tx 空闲高）
+   assign uart1_tx     = 1'b1;
 `endif
 
    // ---- 设备 7：8 位准双向 GPIO ----
@@ -410,7 +407,8 @@ module myrisc32_soc#
 	     .req_rdata(gpio_rdata),
 	     .req_ready(gpio_ready),
 	     .req_done(gpio_done),
-	     .gpio(gpio)
+	     .gpio(gpio),
+	     .odr_out(gpio_odr)
 	     );
 
    // ---- 设备 9：总线控制寄存器（OWN / PERR）----

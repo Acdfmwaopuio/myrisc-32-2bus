@@ -1,29 +1,9 @@
-// Tang Nano 20K 引脚约束 —— 带硬件调试模块（DM）的 CPU
-//
-//   clk     = pin 4    27 MHz 晶振
-//   rst     = pin 88   KEY, 板上有下拉, 按下为高
-//   dbg_rx  = pin 70   调试器 UART 通道 -> FPGA   (已实测连通)
-//   dbg_tx  = pin 69   FPGA -> 调试器 UART 通道   (已实测连通)
-//   gpio[7:0]= 8 位准双向 GPIO, 引脚见下面（全部在排针/外设脚上，
-//              板载 LED0 不再被本顶层占用）
-//   mclk    = pin 16   送给 CPU 的时钟测试点, 方便示波器看
-//
-// 串口与复位引脚与 tops/uart-mem/uart_mem.cst、tops/uart-test/uart_test.cst
-// 完全一致（那两份都在板上跑通过）。
-//
-// 注意 rst 为什么是 88 而不是 87:
-//   tops/blinky/pico.cst 写的是 87, 但那份只在仿真里算过周期、没上板验证;
-//   官方 uart 例程用的是 88, 且已在板上跑通。上板实测用 87 时外壳会被反复
-//   复位（串口持续收到 banner），所以这里跟官方一致用 88。
-//
-// rst 不写 PULL_MODE: 板上有外部下拉, 官方那份也没写。
-// dbg_rx 给 PULL_MODE=UP: 调试器未接/未上电时保持空闲高, 避免悬空起假起始位。
-
 IO_LOC  "clk"      4;
 IO_PORT "clk"      PULL_MODE=NONE IO_TYPE=LVCMOS33;
 
 IO_LOC  "rst"      88;
 IO_PORT "rst"      IO_TYPE=LVCMOS33;
+
 
 IO_LOC  "dbg_rx"   70;
 IO_PORT "dbg_rx"   PULL_MODE=UP IO_TYPE=LVCMOS33;
@@ -31,45 +11,47 @@ IO_PORT "dbg_rx"   PULL_MODE=UP IO_TYPE=LVCMOS33;
 IO_LOC  "dbg_tx"   69;
 IO_PORT "dbg_tx"   PULL_MODE=NONE IO_TYPE=LVCMOS33;
 
-// ---- 8 位准双向 GPIO ----
-// 引脚是**引出位置顺序**（用户指定），gpio[0] 是 LSB：
-//   gpio[0]=79 板载 WS2812 的 DIN（驱动它 = RGB 灯会看到乱数据，无害；
-//              写 1 释放时它看到的是弱上拉 = 复位态，灯不亮）
-//   gpio[1]=86 排针
-//   gpio[2]=49 排针
-//   gpio[3]=55 MAX98357A 的 I2S_WS
-//   gpio[4]=48 LCD_DEN
-//   gpio[5]=51 排针
-//   gpio[6]=54 MAX98357A 的 I2S_DIN
-//   gpio[7]=56 MAX98357A 的 I2S_BCLK
-//
-// ⚠ PULL_MODE=UP 是**功能的一部分**，不是可选的优化：
-//   准双端口"写 1 = 输出级释放"，高电平全靠这根弱上拉给。
-//   去掉它，写 1 的位会悬空，IDR 读到 x/随机值 —— 整套读回能力就废了。
-//   （弱上拉拉不动负载、上升沿也慢，所以这几根当高速输出不行。）
+
 IO_LOC  "gpio[0]"  79;
-IO_PORT "gpio[0]"  PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+IO_PORT "gpio[0]"  PULL_MODE=NONE IO_TYPE=LVCMOS33;
 
 IO_LOC  "gpio[1]"  86;
-IO_PORT "gpio[1]"  PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+IO_PORT "gpio[1]"  PULL_MODE=NONE IO_TYPE=LVCMOS33;
 
 IO_LOC  "gpio[2]"  49;
-IO_PORT "gpio[2]"  PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+IO_PORT "gpio[2]"  PULL_MODE=NONE IO_TYPE=LVCMOS33;
 
 IO_LOC  "gpio[3]"  55;
-IO_PORT "gpio[3]"  PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+IO_PORT "gpio[3]"  PULL_MODE=NONE IO_TYPE=LVCMOS33;
 
 IO_LOC  "gpio[4]"  48;
-IO_PORT "gpio[4]"  PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+IO_PORT "gpio[4]"  PULL_MODE=NONE IO_TYPE=LVCMOS33;
 
 IO_LOC  "gpio[5]"  51;
-IO_PORT "gpio[5]"  PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+IO_PORT "gpio[5]"  PULL_MODE=NONE IO_TYPE=LVCMOS33;
 
 IO_LOC  "gpio[6]"  54;
-IO_PORT "gpio[6]"  PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+IO_PORT "gpio[6]"  PULL_MODE=NONE IO_TYPE=LVCMOS33;
 
 IO_LOC  "gpio[7]"  56;
-IO_PORT "gpio[7]"  PULL_MODE=UP DRIVE=8 IO_TYPE=LVCMOS33;
+IO_PORT "gpio[7]"  PULL_MODE=NONE IO_TYPE=LVCMOS33;
 
-IO_LOC  "mclk"     16;
-IO_PORT "mclk"     PULL_MODE=NONE IO_TYPE=LVCMOS33;
+
+IO_LOC  "uart1_rx"     74;
+IO_PORT "uart1_rx"     PULL_MODE=NONE IO_TYPE=LVCMOS33;
+
+IO_LOC  "uart1_tx"     73;
+IO_PORT "uart1_tx"     PULL_MODE=NONE IO_TYPE=LVCMOS33;
+
+// LED0..LED3（低电平点亮），镜像 gpio[3:0] 的 ODR
+IO_LOC  "led[0]"  15;
+IO_PORT "led[0]"  PULL_MODE=NONE IO_TYPE=LVCMOS33;
+
+IO_LOC  "led[1]"  16;
+IO_PORT "led[1]"  PULL_MODE=NONE IO_TYPE=LVCMOS33;
+
+IO_LOC  "led[2]"  17;
+IO_PORT "led[2]"  PULL_MODE=NONE IO_TYPE=LVCMOS33;
+
+IO_LOC  "led[3]"  18;
+IO_PORT "led[3]"  PULL_MODE=NONE IO_TYPE=LVCMOS33;

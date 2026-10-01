@@ -52,8 +52,8 @@ module dma_vs_cpu_tb;
 
    myrisc32_soc soc (
       .clk(clk), .rst(rst),
-      .usart1_tx(), .usart1_clkout(),
-      .usart1_rx(1'b1),
+      .uart1_tx(),
+      .uart1_rx(1'b1),
       .exti(5'b0), .gpio(gpio));
 
    //========================================================================

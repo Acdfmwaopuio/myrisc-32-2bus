@@ -11,8 +11,8 @@ module cputb();
 		   .exti(5'b0)
 		   );
 
-   wire loopback = soc.usart1_tx;
-   assign soc.usart1_rx = loopback;
+   wire loopback = soc.uart1_tx;
+   assign soc.uart1_rx = loopback;
 
    // 收到一个字节就往 stdout 吐。⚠ 层次路径随设备替换改过：旧 usart_ctrl 里是
    // `uc1.urx.req_ready` + `data_buffer`，现在 uart_dev 里的 urx 是

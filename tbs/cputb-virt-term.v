@@ -13,10 +13,10 @@ module cputb();
 		   );
    
    //虚拟终端实例化(作为从机)
-   virt_term vt(.clk(soc.usart1_clkout),
+   virt_term vt(.clk(soc.uc1.baud_clk),
 		.rst(rst),
-		.tx(soc.usart1_tx),
-		.rx(soc.usart1_rx)
+		.tx(soc.uart1_tx),
+		.rx(soc.uart1_rx)
 		);
    
   

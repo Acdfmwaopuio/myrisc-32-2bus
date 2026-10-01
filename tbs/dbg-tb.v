@@ -77,8 +77,8 @@ module dbg_tb;
      (
       .clk(clk), .rst(rst),
       // 本测试只用 GPIO 观察 CPU 是否真的跑起来，片上 usart 不打开
-      .usart1_tx(), .usart1_clkout(),
-      .usart1_rx(1'b1),
+      .uart1_tx(),
+      .uart1_rx(1'b1),
       .exti(5'b0), .gpio(gpio),
       .dbg_rx(host_tx), .dbg_tx(dut_tx)
       );

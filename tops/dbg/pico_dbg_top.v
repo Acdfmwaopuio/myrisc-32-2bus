@@ -13,7 +13,9 @@
 //   gpio[7:0]= 8 位准双向口（引脚见 dbg.cst）。CPU 写 0xFFFF_F800 的 ODR、
 //             读 0xFFFF_F804 的 IDR：写 0 = 强拉低，写 1 = 释放 + 弱上拉
 //             （板载 LED 是低电平点亮，但本板卡的 gpio 已经全部改到排针上）
-//   mclk    = pin 16   送给 CPU 的时钟测试点
+//   uart1_rx= pin 74   片上 usart RX（只有 -D USE_USART 才真的编进去）
+//   uart1_tx= pin 73   片上 usart TX（不定义 USE_USART 时恒为 1 = 空闲高）
+//  （没有 mclk 这种时钟测试点了：不需要为它占一个管脚。）
 //
 // 时钟：默认把输入时钟二分频（13.5 MHz）后送给 CPU，**分频结果过 BUFG**
 //   （原因见下面 `else` 分支里的注释：不过全局缓冲会产生 ~0.85ns 的跨列偏斜，
@@ -37,8 +39,12 @@ module pico_dbg_top
    input  rst,
    input  dbg_rx,
    output dbg_tx,
+   //片上串口（只有 -D USE_USART 才真的编进去；不定义时 uart1_tx 恒 1、uart1_rx 不用）
+   input  uart1_rx,
+   output uart1_tx,
    inout  [7:0] gpio,
-   output mclk
+   //gpio[3:0] 的 ODR 镜像 -> 板载 LED0..LED3（低电平点亮：ODR=0 亮）
+   output [3:0] led
    );
 
 `ifdef CLK_27M
@@ -65,7 +71,6 @@ module pico_dbg_top
    wire cpu_clk = clk_div;          // 二分频 -> 13.5MHz
    localparam [15:0] DBG_RELOAD = 16'd116;   // 13.5MHz -> 115200（+0.16%）
 `endif
-   assign mclk = cpu_clk;           // 时钟测试点
 
    //上电复位：约 256 拍后释放；按键 rst 也可复位（高有效）
    reg [7:0] rst_cnt = 8'hFF;
@@ -73,20 +78,23 @@ module pico_dbg_top
      if(rst_cnt != 8'h00) rst_cnt <= rst_cnt - 8'h1;
    wire rst_n = rst | (rst_cnt != 8'h00);
 
+   wire [7:0] gpio_odr;
+
    myrisc32_soc #(.dbg_reload(DBG_RELOAD)) soc
      (
       .clk(cpu_clk),
       .rst(rst_n),
       .exti(5'b0),
       .gpio(gpio),
+      .gpio_odr(gpio_odr),
       //调试链路
       .dbg_rx(dbg_rx),
       .dbg_tx(dbg_tx),
-      //片上 usart 默认不打开（-D USE_USART 才开），引脚也没引出来：
-      //rx 给空闲高，两个输出不管（soc 内部会被裁掉或置安全电平）
-      .usart1_rx(1'b1),
-      .usart1_tx(),
-      .usart1_clkout()
+      .uart1_rx(uart1_rx),
+      .uart1_tx(uart1_tx)
       );
+
+   //面板指示：ODR 是确定的 0/1（推挽输出），LED 低电平点亮
+   assign led = gpio_odr[3:0];
 
 endmodule

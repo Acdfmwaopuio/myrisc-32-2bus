@@ -94,9 +94,15 @@ nextpnr 报的 fmax……），写死在 parameter 里换个时钟就得重出�
 
 ### `baud_clk` 输出
 
-`usart1_clkout` 接的是 `uart_dev.baud_clk`，周期 = 位周期。它是给"一个时钟一位"
-那种串口模型当**位时钟**用的（`devices/virt-usart-term/virt_term_*.v`），
-`tbs/cputb-virt-term*.v`、`tbs/debugger-v2/tb.v` 都靠它。
+`uart_dev.baud_clk` 的周期 = 位周期。它是给"一个时钟一位"那种串口模型当**位时钟**
+用的（`devices/virt-usart-term/virt_term_*.v`）。
+
+> ⚠ 它**没有**引出到 `myrisc32_soc` 的端口。曾经有过一个 `usart1_clkout` 专为它开
+> 端口，**已经彻底删掉**：一个派生时钟不该为了仿真模型占一个顶层端口，更不该占管脚。
+> 要位时钟的 tb 直接层次引用 `soc.uc1.baud_clk`（`soc.uc1` 只在 `-D USE_USART` 下
+> 存在，而需要位时钟的 tb 本来就必须开这个宏才有意义）。
+> 受影响的 tb：`tbs/cputb-virt-term*.v`、`tbs/cputb-vterm-debug.v`、
+> `tbs/debugger-v2/tb.v`。
 
 > 旧 usart 还有第四个端口 `usart1_clkin`（同步模式下拿外部时钟当串口时钟源），
 > 那些 tb 原来都写着 `assign soc.usart1_clkin = soc.usart1_clkout;`。

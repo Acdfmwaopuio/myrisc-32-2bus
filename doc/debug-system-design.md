@@ -85,7 +85,7 @@
 - 板级前提（**已解决**）：`tops/uart-mem/uart_mem.cst` 已经实测打通 —— 板载调试器的 UART 通道对应
   **`dbg_rx` = pin 70 / `dbg_tx` = pin 69**，和 `tops/uart-test` 用的是同一对脚。
   顶层的活也已经做掉：`tops/dbg/pico_dbg_top.v` + `dbg.cst`，接线是
-  `clk 4 / rst 88 / dbg_rx 70 / dbg_tx 69 / gpio 15 / mclk 16`。
+  `clk 4 / rst 88 / dbg_rx 70 / dbg_tx 69 / gpio[7:0] 79/86/49/55/48/51/54/56 / uart1_rx 74 / uart1_tx 73`。
   顺带记一条踩过的：`tops/blinky/pico.cst` 里的 `rst = pin 87` 是错的（`tops/uart-test/uart_test.cst`
   注释里写了"外壳被反复复位"），官方验证过的是 **88**，新顶层要用 88。
 - 波特率要按**真实的 `cpu_clk`** 算。`tops/uart-mem` 没有 CPU、时钟是 27MHz 直连，所以
@@ -365,7 +365,7 @@ assign dbg_trap = (wait_sig_num == wtype_dbg);
 | `virt_sram.v` / `handshake_bus_ram_64K.v` | **不用改**（DM 走总线访问） | ✅ 果然没改 |
 | `north_bridge_v2.v` | 也不用改：DM 是挂在**它的主机侧**，从机侧（含片选）不受影响 | ✅ 果然没改 |
 | `Makefile` | 新增 `dbg-sim` 与 `dbg_srcs`（= `tops/dbg/dbg.v` + `devices/std-uart/*`，**不进公共 `rtl_srcs`**）；新增 `board_extra_srcs` 给板卡挂额外源文件 | ✅ 已实现 |
-| **新增** `tops/dbg/pico_dbg_top.v` + `dbg.cst` + `Makefile` | 板级顶层与约束：`clk 4 / rst 88 / dbg_rx 70 / dbg_tx 69 / gpio 15 / mclk 16`；Makefile 用 `board_extra_srcs = $(dbg_srcs)` 把 DM 并进源文件清单，`extra_flags := -D DBG $(user_flags)` 固定开调试 | ✅ 已实现 |
+| **新增** `tops/dbg/pico_dbg_top.v` + `dbg.cst` + `Makefile` | 板级顶层与约束：`clk 4 / rst 88 / dbg_rx 70 / dbg_tx 69 / gpio[7:0] 79/86/49/55/48/51/54/56 / uart1_rx 74 / uart1_tx 73`；Makefile 用 `board_extra_srcs = $(dbg_srcs)` 把 DM 并进源文件清单，`extra_flags := -D DBG $(user_flags)` 固定开调试 | ✅ 已实现 |
 | **新增** `tops/dbg/dbg_host.py` + `prog/blink_2x.s`、`prog/blink_half.s` | 主机侧**一个**脚本，两个角色：① 验收自检（链路 / 停机互斥 / RAM 的 byte_en 隔离与越界 / 整笔重传）；② 分时换程序 —— 每支都是 `HALT → BURST_W → 逐字节回读 → RESET → 跑 N 秒`。默认两支 blink 变体与 `gpio_blink.s` **只差两处延时立即数**（偏移 18/38），所以 LED 节奏的变化只可能来自那一笔下载。另有 `--dark` 判定测试（全 0 → LED 停闪 → 自动恢复）与 `--restore` | ✅ 已实现并在板上跑通（18 项，0 次重传） |
 
 **待做**：
@@ -490,7 +490,7 @@ P0–P2 是"能用"（P0/P2 已通，P1 只差状态导出），P3–P4 是核�
    的跨域路径（最长 18.92 ns，`posedge clk_div -> negedge soc.cpu_clk`）——
    也就是说"门控只加在 cpu 上"这个约束是被工具实际看着的，不是我们自己在心里保证。
 9. **上电微码问题**（P4 相关）。若按 §3.3 去掉 `$readmemh`，板子单独上电时微码是空的。必须让 DM 报 `mcode_loaded`，未加载时拒绝 RUN，否则表现为"上电就死"且难查。
-10. **板级引脚**（已解决）。`tops/dbg/dbg.cst`：`clk 4 / rst 88 / dbg_rx 70 / dbg_tx 69 / gpio 15 / mclk 16`。
+10. **板级引脚**（已解决）。`tops/dbg/dbg.cst`：`clk 4 / rst 88 / dbg_rx 70 / dbg_tx 69 / gpio[7:0] 79/86/49/55/48/51/54/56 / uart1_rx 74 / uart1_tx 73`。
     两处踩过的都记在 cst 注释里：`pico.cst` 的 `rst = 87` 是错的（官方验证过的是 88）；
     调试串口用 70/69（`tops/uart-mem` 实测）。不引 LED 是为了让引脚表跟 blinky 只差一个 rst ——
     `gpio` 本身就是 LED0，够当「下载的程序跑起来没有」的观察点。
