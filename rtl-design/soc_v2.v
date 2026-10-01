@@ -62,7 +62,7 @@ module myrisc32_soc#
    // 不再有"一根公共 s_addr 广播"：两个主机可能同拍访问**不同**设备，各有各的
    // 地址，所以地址必须每设备一份。（这是相对单主机版本最大的结构差异。）
    //   位号：0 block0 / 1-4 data1-4 / 5 intr_ctrl / 6 usart1 / 7 gpio
-   //         8 dma_ctrl / 9 bus_ctrl_reg
+   //         8 dma_ctrl / 9 bus_ctrl_reg / 10 timers（两个通道一个端口）
    wire        b0_valid,   b0_we,   b0_ready,   b0_done;
    wire [31:0] b0_addr,    b0_wdata, b0_rdata;
    wire [3:0]  b0_byte_en;
@@ -102,6 +102,12 @@ module myrisc32_soc#
    wire        bc_valid,   bc_we,   bc_ready,   bc_done;
    wire [31:0] bc_addr,    bc_wdata, bc_rdata;
    wire [3:0]  bc_byte_en;
+
+   // 设备 10：定时器 / 计数器（**两个通道共用一个端口**，基址 0xFFFF_EC00）
+   wire        tp_valid,   tp_we,   tp_ready,   tp_done;
+   wire [31:0] tp_addr,    tp_wdata, tp_rdata;
+   wire [3:0]  tp_byte_en;
+   wire        timer_irq0, timer_irq1, timer_tick0, timer_tick1;
 
    // DMA 的状态/中断（irq 走 nb_irq_lines[7]，见文件末尾）
    // dma_busy 目前**只连不读**：留作将来"冻结 DMA"（§7.6 的 Q6）和调试观察用。
@@ -311,7 +317,12 @@ module myrisc32_soc#
 		   // ---- 设备 9：总线控制寄存器（OWN / PERR）----
 		   .d9_valid(bc_valid), .d9_we(bc_we), .d9_byte_en(bc_byte_en),
 		   .d9_addr(bc_addr),   .d9_wdata(bc_wdata),
-		   .d9_ready(bc_ready), .d9_done(bc_done), .d9_rdata(bc_rdata)
+		   .d9_ready(bc_ready), .d9_done(bc_done), .d9_rdata(bc_rdata),
+
+		   // ---- 设备 10：定时器 / 计数器（两通道一个端口）----
+		   .d10_valid(tp_valid), .d10_we(tp_we), .d10_byte_en(tp_byte_en),
+		   .d10_addr(tp_addr),   .d10_wdata(tp_wdata),
+		   .d10_ready(tp_ready), .d10_done(tp_done), .d10_rdata(tp_rdata)
 		   );
 
    // ---- 从机 0-4：内存，分 5 块独立 RAM（新内存图，见 north_bridge_v2.v 头部）----
@@ -523,11 +534,52 @@ module myrisc32_soc#
 		.busy(dma_busy)
 		);
 
+   // ---- 设备 10：定时器 / 计数器（两个通道共用一个总线口）----
+   // 基址 0xFFFF_EC00：+0x00..+0x0C 通道 0、+0x10..+0x1C 通道 1（+0x20 以上空槽）。
+   // 为什么两个通道一个端口：北桥的设备端口是**结构性资源**（端口列表写死、
+   // 还要同时改 N_DEV/own_eff/拼接，见 north_bridge_v2.v 的 N_DEV 注释），
+   // 而一个通道只是 ~70 FF —— 详见 devices/timers/ 的文件头。
+   //
+   // ⚠ 计数器模式的外部事件输入 cnt_in0/1 **暂时接 0**：SoC 这一层没有空闲引脚
+   //   （gpio 那 8 根都归板级用，exti 是中断输入）。要用起来得先在板级定下两根
+   //   脚：把 cnt_in0/1 提到 soc 端口上，再在 tops/*.v 与 .cst 里分配。在那之前
+   //   计数器模式在这个 SoC 里数不到东西（**定时器模式完全不受影响**）。
+   //
+   // tick0/1 目前没人用（留给将来的 DMA 触发 / 示波器测试点）。接成命名线而不是
+   //   直接悬空，是为了让 tb 能用 soc.timer_tick0 直接看到它；综合会按未使用裁掉。
+   hsbus_timer_pair tp(.clk(clk),
+		       .rst(rst),
+		       .req_valid(tp_valid),
+		       .req_we(tp_we),
+		       .req_addr(tp_addr),
+		       .req_wdata(tp_wdata),
+		       .req_rdata(tp_rdata),
+		       .req_ready(tp_ready),
+		       .req_done(tp_done),
+		       .cnt_in0(1'b0),
+		       .cnt_in1(1'b0),
+		       .irq0(timer_irq0), .irq1(timer_irq1),
+		       .tick0(timer_tick0), .tick1(timer_tick1)
+		       );
+
    // ---- 中断聚合 ----
-   // {dma_irq, uc1_tx_ready, uc1_rx_req, exti} 是 8 位（exti 是 5 位），
-   // 所以 irq[7] 是唯一的空位，正好给 DMA。**DMA 的中断号就是 7**，
-   // ISR 入口表项在 intr_ctrl 偏移 0x20+4*7 = 0x3C → 绝对地址 0xFFFF_F03C。
+   // 位号 = intr_ctrl 的 irq_lines 位 = 中断号：
+   //   0 : exti[0] | timer_irq0      ← 定时器通道 0 并到 irq0
+   //   1 : exti[1] | timer_irq1      ← 定时器通道 1 并到 irq1
+   //   2..4 : exti[2..4]             （外部中断输入，原样）
+   //   5 : uc1_rx_req   6 : uc1_tx_ready   7 : dma_irq
+   // {dma_irq, uc1_tx_ready, uc1_rx_req, exti} 本来是 8 位（exti 是 5 位），
+   // 刚好占满，所以定时器只能借 0/1。**DMA 的中断号是 7**，ISR 入口表项在
+   // intr_ctrl 偏移 0x20+4*7 = 0x3C → 绝对地址 0xFFFF_F03C。
+   //
+   // ⚠ 0/1 是**线与（OR）**不是独占：exti[0]/exti[1] 原来的用途（板级/MCU 拉高
+   //   制造确定性中断，见 test-instr/autotest/intr_cpu_tb.v）没有丢，定时器只是
+   //   并到同一条线上。代价是**这两个中断号不再能区分来源** —— ISR 要么读
+   //   intr_ctrl 的挂起位、要么读定时器的 STATUS 才能分辨是谁。定时器没使能时
+   //   irq 恒 0，所以不碰定时器的老程序行为一字不变。
    assign nb_irq_lines = {dma_irq, uc1_tx_ready,
-			  uc1_rx_req, exti}; //cpu中断接口
+			  uc1_rx_req, exti[4:2],
+			  exti[1] | timer_irq1,
+			  exti[0] | timer_irq0};
    
 endmodule

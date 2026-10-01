@@ -1,4 +1,4 @@
-// 北桥：M 主 N 从的互连 —— 「两个主机口 + 十个设备端口 + 每端口 2:1 所有权 mux」。
+// 北桥：M 主 N 从的互连 —— 「两个主机口 + 十一个设备端口 + 每端口 2:1 所有权 mux」。
 //
 // 设计依据：doc/dma-design.md §2（为什么不需要仲裁器）、§5.4（本文件的改造）、
 // §7.2（own 中途变更）、§7.3（违规绝不拉停）。
@@ -10,7 +10,7 @@
 //   每个设备又是独立的物理 RAM / 独立的从机，所以：
 //     * 没有任何时刻"两个主机抢同一笔事务" → 不需要 grant/优先级/锁存那一套；
 //     * 北桥里**没有状态机**，只有组合 mux。唯一的新增时序是每设备一个 owner
-//       锁存位（§7.2），总计 10 个 FF。
+//       锁存位（§7.2），总计 11 个 FF。
 //
 //   前提是多块**真** RAM（§2.3）：block0 归 CPU、data1-4 可归 DMA，CPU 取指与
 //   DMA 搬运落在不同的 BSRAM 上才互不拖慢。外设侧本来就不占 RAM 口。
@@ -30,11 +30,12 @@
 //   7 gpio        0xFFFF_F800                    own[7]
 //   8 dma_ctrl    0xFFFF_FC00                    ❌ 恒 CPU（DMA 不能改自己）
 //   9 bus_ctrl_reg 0xFFFF_FC20                   ❌ 恒 CPU（DMA 不能改所有权）
+//  10 timers      0xFFFF_EC00（2 通道）          ❌ 恒 CPU（DMA 不该碰时基）
 //
 //   内存和外设在这张表里**完全平等** —— 这就是"允许 DMA 控制外设"在硬件上的
 //   全部含义：外设只是多几个可以写 1 的 own 位，走的是同一段 mux 代码。
 //
-//   四个"恒 CPU"不靠 bus_ctrl_reg 的掩码兜底，而是这里**硬连线 own=0**
+//   五个"恒 CPU"（0/5/8/9/10）不靠 bus_ctrl_reg 的掩码兜底，而是这里**硬连线 own=0**
 //   （见 own_eff）：掩码管"哪些位可写"，硬连线管"就算位被置 1 也不认"。
 //
 //=============================================================================
@@ -210,32 +211,44 @@ module north_bridge_v2 #
      output wire [data_digits - 1:0] d9_wdata,
      input wire			     d9_ready,
      input wire			     d9_done,
-     input wire [data_digits - 1:0]  d9_rdata
+     input wire [data_digits - 1:0]  d9_rdata,
+
+    // d10：定时器 / 计数器（devices/timers/hsbus_timer_pair.v —— **两个通道
+    //      共用这一个端口**，地址 0xFFFF_EC00）
+     output wire		     d10_valid,
+     output wire		     d10_we,
+     output wire [data_bytes - 1:0]  d10_byte_en,
+     output wire [data_digits - 1:0] d10_addr,
+     output wire [data_digits - 1:0] d10_wdata,
+     input wire			     d10_ready,
+     input wire			     d10_done,
+     input wire [data_digits - 1:0]  d10_rdata
    );
 
    //========================================================================
    // 设备号（只用于可读性；位号就是它）
    //========================================================================
    // 设备端口个数。
-   // **只能是 localparam，不能是 parameter**：下面的端口列表（d0_* .. d9_*）
+   // **只能是 localparam，不能是 parameter**：下面的端口列表（d0_* .. d10_*）
    // 是逐个写死的，Verilog-2001 没有"数组端口"，所以个数是**结构性**的、
    // 不可配置。做成 parameter 会给人"能改"的错觉 —— 改了以后循环会漏掉后面
    // 的设备，属于最坏的那种假参数。
    // 它的价值是：内部所有宽度与循环边界只有一个来源，不用满文件找那个 10。
    //
-   // ⚠ 真要改这个数，必须同时改四处：端口列表、N_DEV、own_eff、两处拼接列表。
-   //    漏了会怎样（都实测过）：
-   //      * iverilog 报 "out of bounds array access dev_addr[9]" —— 10 套
-   //        autotest 和板级 `make check` 都会拦下来；
+   // ⚠ 真要改这个数，必须同时改这些地方：端口列表、N_DEV（+设备号 localparam）、
+   //    own_eff、端口↔数组的六条拼接，以及 **owner_tb.v**（它自己摆了 11 个端口
+   //    的桩设备）。漏了会怎样（都实测过）：
+   //      * iverilog 报 "out of bounds array access dev_addr[10]" —— autotest 和
+   //        板级 `make check` 都会拦下来；
    //      * yosys **不报**：宽度不匹配它静默截断、越界数组访问静默当 x
    //        （`$error` 也不支持，做不了 elaboration 断言）。
    //    所以改完 N_DEV 之后一定要跑一次测试或 `make check`，别直接 make bit。
-   localparam N_DEV = 10;
+   localparam N_DEV = 11;
 
    localparam [3:0] D_BLOCK0 = 4'd0, D_DATA1 = 4'd1, D_DATA2 = 4'd2,
                     D_DATA3  = 4'd3, D_DATA4 = 4'd4, D_INTR  = 4'd5,
                     D_USART  = 4'd6, D_GPIO  = 4'd7, D_DMA   = 4'd8,
-                    D_BCTL   = 4'd9;
+                    D_BCTL   = 4'd9, D_TIMER = 4'd10;
 
    // MMIO 槽号 = addr[14:10]（5 位 32 槽正好覆盖 32K）。
    // ⚠ **不能只用 addr[13:10]**：那会丢掉 addr[14]，让 0xFFFF_B000 和
@@ -243,7 +256,8 @@ module north_bridge_v2 #
    localparam [4:0] MS_INTR  = 5'd28,	// 0xFFFF_F000  偏移 -0x1000
                     MS_USART = 5'd29,	// 0xFFFF_F400  偏移 -0x0C00
                     MS_GPIO  = 5'd30,	// 0xFFFF_F800  偏移 -0x0800
-                    MS_CTL   = 5'd31;	// 0xFFFF_FC00(_FC20) 偏移 -0x0400
+                    MS_CTL   = 5'd31,	// 0xFFFF_FC00(_FC20) 偏移 -0x0400
+                    MS_TIMER = 5'd27;	// 0xFFFF_EC00  偏移 -0x1400
 
    //========================================================================
    // 地址译码：**写一次，两个主机各调一次**
@@ -281,6 +295,7 @@ module north_bridge_v2 #
              MS_USART: sel[D_USART] = 1'b1;
              MS_GPIO:  sel[D_GPIO]  = 1'b1;
              MS_CTL:   sel[a[5] ? D_BCTL : D_DMA] = 1'b1;
+             MS_TIMER: sel[D_TIMER] = 1'b1;
              default:  sel = {N_DEV{1'b0}};
            endcase
          // 其余（含 0x0000_8000-0xFFFF_7FFF 空洞）不译码 → 走"错误事务"分支
@@ -295,16 +310,18 @@ module north_bridge_v2 #
    //========================================================================
    // 所有权：能归 DMA 的取 own，恒 CPU 的硬连线 0
    //========================================================================
-   //   位号：9 bus_ctrl / 8 dma_ctrl / 7 gpio / 6 usart1 / 5 intr_ctrl /
+   //   位号：10 timers / 9 bus_ctrl / 8 dma_ctrl / 7 gpio / 6 usart1 / 5 intr_ctrl /
    //         4..1 data4..data1 / 0 block0
-   wire [N_DEV-1:0] own_eff = {1'b0, 1'b0, own[7], own[6], 1'b0,
+   //   ⚠ timers（10）与 0/5/8/9 一样**硬连线 0**：定时器是 CPU 的时基，
+   //     让 DMA 把它拿走（或让 DMA 改 COUNT/CTRL）是能搞乱整个系统的越权。
+   wire [N_DEV-1:0] own_eff = {1'b0, 1'b0, 1'b0, own[7], own[6], 1'b0,
                          own[4], own[3], own[2], own[1], 1'b0};
 
    //------------------------------------------------------------------------
    // owner 锁存（§7.2）：端口 mux 是组合的，如果 CPU 在 DMA 有事务在飞时写
    // OWN，被切走的主机会突然拿到另一个设备的应答，事务当场撕裂。
    // 修法：每个设备端口在**事务期间**用锁存值，空闲时才跟随 own_eff。
-   // 代价每设备 1 个 FF，共 10 个 —— 比"写 OWN 时忙就丢弃"好，因为静默丢弃
+   // 代价每设备 1 个 FF，共 11 个 —— 比"写 OWN 时忙就丢弃"好，因为静默丢弃
    // 是最坏的行为。
    //------------------------------------------------------------------------
    wire [N_DEV-1:0] dev_valid;
@@ -373,36 +390,38 @@ module north_bridge_v2 #
    // 必须与上面的端口声明顺序一致 —— 这是全文件唯一需要小心的地方，
    // 所以集中写在这里、只写一次；改端口顺序也要改这里，只改一处。
    //========================================================================
-   assign {d9_valid, d8_valid, d7_valid, d6_valid, d5_valid,
+   assign {d10_valid, d9_valid, d8_valid, d7_valid, d6_valid, d5_valid,
            d4_valid, d3_valid, d2_valid, d1_valid, d0_valid} = dev_valid;
 
-   assign {d9_we, d8_we, d7_we, d6_we, d5_we,
+   assign {d10_we, d9_we, d8_we, d7_we, d6_we, d5_we,
            d4_we, d3_we, d2_we, d1_we, d0_we} = dev_we;
 
-   assign {d9_byte_en, d8_byte_en, d7_byte_en, d6_byte_en, d5_byte_en,
+   assign {d10_byte_en, d9_byte_en, d8_byte_en, d7_byte_en, d6_byte_en, d5_byte_en,
            d4_byte_en, d3_byte_en, d2_byte_en, d1_byte_en, d0_byte_en}
-        = {dev_byte_en[9], dev_byte_en[8], dev_byte_en[7], dev_byte_en[6],
-           dev_byte_en[5], dev_byte_en[4], dev_byte_en[3], dev_byte_en[2],
-           dev_byte_en[1], dev_byte_en[0]};
+        = {dev_byte_en[10], dev_byte_en[9], dev_byte_en[8], dev_byte_en[7],
+           dev_byte_en[6], dev_byte_en[5], dev_byte_en[4], dev_byte_en[3],
+           dev_byte_en[2], dev_byte_en[1], dev_byte_en[0]};
 
-   assign {d9_addr, d8_addr, d7_addr, d6_addr, d5_addr,
+   assign {d10_addr, d9_addr, d8_addr, d7_addr, d6_addr, d5_addr,
            d4_addr, d3_addr, d2_addr, d1_addr, d0_addr}
-        = {dev_addr[9], dev_addr[8], dev_addr[7], dev_addr[6], dev_addr[5],
-           dev_addr[4], dev_addr[3], dev_addr[2], dev_addr[1], dev_addr[0]};
+        = {dev_addr[10], dev_addr[9], dev_addr[8], dev_addr[7], dev_addr[6],
+           dev_addr[5], dev_addr[4], dev_addr[3], dev_addr[2], dev_addr[1],
+           dev_addr[0]};
 
-   assign {d9_wdata, d8_wdata, d7_wdata, d6_wdata, d5_wdata,
+   assign {d10_wdata, d9_wdata, d8_wdata, d7_wdata, d6_wdata, d5_wdata,
            d4_wdata, d3_wdata, d2_wdata, d1_wdata, d0_wdata}
-        = {dev_wdata[9], dev_wdata[8], dev_wdata[7], dev_wdata[6], dev_wdata[5],
-           dev_wdata[4], dev_wdata[3], dev_wdata[2], dev_wdata[1], dev_wdata[0]};
+        = {dev_wdata[10], dev_wdata[9], dev_wdata[8], dev_wdata[7], dev_wdata[6],
+           dev_wdata[5], dev_wdata[4], dev_wdata[3], dev_wdata[2], dev_wdata[1],
+           dev_wdata[0]};
 
-   // 回读侧：同一条拼接，顺序仍是 9→0（必须与端口声明一致）。
+   // 回读侧：同一条拼接，顺序仍是 10→0（必须与端口声明一致）。
    // rdata 是唯一还要被回读循环按下标索引的，所以留扁平向量；
-   // 宽度按参数算，不写死 320。
-   wire [N_DEV*data_digits-1:0] dev_rdata = {d9_rdata, d8_rdata, d7_rdata, d6_rdata, d5_rdata,
+   // 宽度按参数算，不写死 352。
+   wire [N_DEV*data_digits-1:0] dev_rdata = {d10_rdata, d9_rdata, d8_rdata, d7_rdata, d6_rdata, d5_rdata,
                              d4_rdata, d3_rdata, d2_rdata, d1_rdata, d0_rdata};
-   wire [N_DEV-1:0]	dev_ready = {d9_ready, d8_ready, d7_ready, d6_ready, d5_ready,
+   wire [N_DEV-1:0]	dev_ready = {d10_ready, d9_ready, d8_ready, d7_ready, d6_ready, d5_ready,
                             d4_ready, d3_ready, d2_ready, d1_ready, d0_ready};
-   wire [N_DEV-1:0]	dev_done  = {d9_done,  d8_done,  d7_done,  d6_done,  d5_done,
+   wire [N_DEV-1:0]	dev_done  = {d10_done,  d9_done,  d8_done,  d7_done,  d6_done,  d5_done,
                             d4_done,  d3_done,  d2_done,  d1_done,  d0_done};
 
    //========================================================================

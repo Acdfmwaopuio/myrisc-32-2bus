@@ -7,7 +7,7 @@
 # 编译并运行 dma_tb：
 #   * 被测：rtl-design/dma_ctrl.v
 #   * 真实从机：rtl-design/wide_ram.v + ram_win_adapter.v（内存，窗口语义）
-#               rtl-design/gpio_reg.v（虚拟 GPIO 的真设备，只有 bit0）
+#               devices/gpio_reg.v（虚拟 GPIO 的真设备）
 #   * 不需要 CPU / 微码 / 汇编器，也不碰 soc_v2 / 北桥 / 内存图
 #
 # -D sim 是给 wide_ram 的：它在 initial 里清零，否则没写过的字读到 x。
@@ -29,7 +29,7 @@ if ! TMPDIR="$BUILD" iverilog -g2012 -D sim -I "$RTL_DIR" \
         -s dma_tb -o "$BUILD/dma.vvp" \
         "$DIR/dma_tb.v" \
         "$RTL_DIR/dma_ctrl.v" "$RTL_DIR/wide_ram.v" \
-        "$RTL_DIR/ram_win_adapter.v" "$RTL_DIR/gpio_reg.v"; then
+        "$RTL_DIR/ram_win_adapter.v" "$ROOT/devices/gpio_reg.v"; then
     echo "DMA RESULT: FAIL (compile error)"
     exit 1
 fi

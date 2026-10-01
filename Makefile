@@ -3,7 +3,7 @@
         cputb-remote test_intr commit test_hscb_ram build_asm test_c_language \
         usart_ctrl_tb full_c_compile fifo vpi cputb-dbgr-v2-vpi \
         cputb-dbgr-v2-vpi-run usart1_tty_use dbg-sim jal-tb intr_ctrl_tb \
-        timer_tb timer_pair_tb hex2words
+        timer_tb timer_pair_tb timer_cpu hex2words
 
 # 仓库根相对当前 Makefile 的位置。
 # 板卡目录（如 tops/blinky/）在 include 本文件之前把它覆盖为 ../..，
@@ -17,6 +17,9 @@ ROOT ?= .
 # RTL 源文件目录（mctrl_signal_bitmap_v2.vh 等 include 文件也在这里）
 RTL_DIR = $(ROOT)/rtl-design
 DEVS = $(ROOT)/devices
+# ⚠ 定义在 rtl_srcs **之前**：rtl_srcs 会出现在板级 Makefile 的依赖列表里，
+#   那是解析时展开的（见文件里 board_srcs 那段注释），后定义会展开成空串。
+TIMERS_DIR = $(DEVS)/timers
 # 公共 RTL：综合与仿真共用；不含板级顶层，也不含 testbench
 # 板卡目录可在 include 之前用 `rtl_srcs := ...` 整份覆盖（如不例化 CPU 的
 # 原型），下面 board_srcs 是递归变量，会跟着用上覆盖后的值。
@@ -27,6 +30,7 @@ rtl_srcs ?= \
   $(addprefix $(DEVS)/std-uart/, uart_rx_std_impl.v uart_tx_std_impl.v uart_dev.v) \
   $(addprefix $(DEVS)/fifo/, fifo_ctrl.v dual_port_mem.v) \
   $(addprefix $(DEVS)/, gpio_reg.v) \
+  $(addprefix $(TIMERS_DIR)/, hsbus_timer.v hsbus_timer_pair.v) \
 
 # 调试子系统（DM 本体 + 它自己的 UART）自成一套，源文件放在 tops/dbg/ 下 ——
 # 与 tops/uart-mem 把 uart_mem_core.v 放在本目录是同一个组织方式。
@@ -144,11 +148,12 @@ intr_ctrl_tb:
 # 定时器/计数器单元测试（设备在 devices/timers/ 下，**不跑 CPU**）：
 #   timer_tb      —— 单通道 hsbus_timer（24 项：定时语义 + 计数器模式）
 #   timer_pair_tb —— 两通道共用一个总线口的 hsbus_timer_pair（12 项：通道隔离）
-# 只编译 devices/timers/ 下的文件，所以**不受 rtl_srcs 里任何改动影响**
-#（rtl_srcs 坏了这两个目标照样能跑，反之亦然）。
+#   timer_cpu     —— **CPU 级端到端**（跑整个 SoC + 微码 + 汇编器）：验 MMIO 地址
+#                    （0xFFFF_EC00/+0x10）与 irq0/irq1 的接线，8 项
+# 前两个只编译 devices/timers/ 下的文件，所以**不受 rtl_srcs 里任何改动影响**
+#（rtl_srcs 坏了这两个目标照样能跑，反之亦然）；timer_cpu 走的是整机，会被
+# rtl_srcs 影响。
 # 结论行在 $(SIM_DIR)/<name>.log，退出码 0/1。
-TIMERS_DIR = $(DEVS)/timers
-
 timer_tb:
 	iverilog -g 2012 -s hsbus_timer_tb \
 	    -o "$(SIM_DIR)/hsbus_timer_tb.vvp" \
@@ -169,6 +174,11 @@ timer_pair_tb:
 	@grep -q "^TIMERPAIR RESULT: PASS" "$(SIM_DIR)/hsbus_timer_pair.log" \
 	    && echo "==> timer_pair_tb: PASS" \
 	    || { echo "==> timer_pair_tb: FAIL"; exit 1; }
+
+# CPU 级端到端：走完整的 SoC + 微码 + 汇编器（脚本见 test-instr/autotest/）。
+# 这条**能测到地址译码和 irq 接线**，前两条不能。
+timer_cpu:
+	bash "$(ROOT)/test-instr/autotest/run_timer_cpu.sh"
 
 commit:
 	git add .

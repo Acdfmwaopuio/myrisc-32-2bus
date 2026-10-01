@@ -14,6 +14,7 @@ bash test-instr/autotest/run_mem.sh      # lui / lw / lb / sw / sb，单独跑
 bash test-instr/autotest/run_jmp.sh      # jal / jalr，单独跑
 bash test-instr/autotest/run_br.sh       # 6 条条件分支 × 2 方向，单独跑
 bash test-instr/autotest/run_intr_cpu.sh # 中断（CPU 级：iret 返回地址等），单独跑
+bash test-instr/autotest/run_timer_cpu.sh # 定时器（CPU 级：MMIO 地址 + irq0/irq1 接线）
 bash test-instr/autotest/run_ramwin.sh   # 宽 RAM + 窗口适配器对拍旧 hsb_ram
 bash test-instr/autotest/run_dma.sh      # DMA 控制器（组件级，自带内存+虚拟 GPIO）
 bash test-instr/autotest/run_dma_vs_cpu.sh # CPU 搬 RAM->GPIO 的拍数基线（DMA 对照组）
@@ -38,7 +39,7 @@ AUTOTEST RESULT: PASS          # 或 FAIL (...)
 
 判据就一行：`grep '^AUTOTEST RESULT: PASS' build/autotest.log`。
 
-十三套测试的结论行互不重名（**唯一例外**见下表脚注），脚本各自 `grep` 自己那一行：
+十四套测试的结论行互不重名（**唯一例外**见下表脚注），脚本各自 `grep` 自己那一行：
 
 | 套件 | 结论行 | 日志 | 波形 |
 |------|--------|------|------|
@@ -48,6 +49,7 @@ AUTOTEST RESULT: PASS          # 或 FAIL (...)
 | `run_jmp.sh` | `JMP RESULT: PASS` | `build/jmp.log` | `build/jmp.vcd` |
 | `run_br.sh` | `BR RESULT: PASS` | `build/br.log` | `build/br.vcd` |
 | `run_intr_cpu.sh` | `INTR_CPU RESULT: PASS` | `build/intr_cpu.log` | `build/intr_cpu.vcd` |
+| `run_timer_cpu.sh` | `TIMER_CPU RESULT: PASS` | `build/timer_cpu.log` | `build/timer_cpu.vcd` |
 | `run_ramwin.sh` | `RAMWIN RESULT: PASS` | `build/ram_win.log` | — |
 | `run_dma.sh` | `DMA RESULT: PASS` | `build/dma.log` | — |
 | `run_dma_vs_cpu.sh` | `DMA_VS_CPU RESULT: PASS` | `build/dma_vs_cpu.log` | — |
@@ -181,12 +183,13 @@ C 版实测 **19398 拍**（汇编版 12560 拍）—— 慢在运行时代码�
 > 拍数是**仿真值**（零延迟模型）。上机后要按 `doc/dma-design.md` §9.5 / P5
 > 用**同一份 `.asm`** 在真板上再量一次，才能验证时序余量和判据 B（CPU 零停摆）。
 
-### 中断相关的测试分三类，别混
+### 中断/定时器相关的测试分四类，别混
 
 | 类别 | 文件 | 跑什么 | 结论行 |
 |------|------|--------|--------|
 | **组件测试** | `intr_ctrl_tb.v`（`make intr_ctrl_tb`） | 只例化 `intr_ctrl`，直接打 `req_*` 握手口；不碰 CPU / 微码 / 汇编 | `INTRCTRL RESULT` |
 | **CPU 级测试** | `intr_cpu.asm` + `intr_cpu_tb.v` + `run_intr_cpu.sh` | 整个 SoC + 微码；tb 驱动 `exti`，验中断入口 / `iret_addr` 返回地址 / `isr_running` | `INTR_CPU RESULT` |
+| **定时器 CPU 级** | `timer_cpu.asm` + `timer_cpu_tb.v` + `run_timer_cpu.sh` | 整个 SoC + 微码；tb **不驱动 exti**，只让定时器到期，验 MMIO 地址（0xFFFF_EC00/+0x10）、`irq0`/`irq1` 接线、ISR 进入与 `iret` | `TIMER_CPU RESULT` |
 | 手动轨迹 | `tbs/cputb-exti.v` + `test-instr/test-intr.asm`（`make test_intr`） | 整个 SoC，`exti` 常高，只打逐拍 PC / 指令，无断言 | 无 |
 
 分界很清楚：**组件测试里根本没有 CPU** —— `iret` 返回地址、中断入口那句硬布线
@@ -421,8 +424,7 @@ flag1 + ISR1 证据字。它是唯一能抓住"重跑 `sw`"的判据。
 > 结论行 `INTRCTRL RESULT: PASS/FAIL`，退出码 0/1）。
 > 它直接驱动 `intr_ctrl` 的 `req_*` 握手口，覆盖寄存器回环、使能门控、
 > 优先级编码、向量表对齐、电平触发、上跳沿触发、软件触发(0x10) 与清除(0x0c)，
-> 共 17 项。当前结果：**14/17**，`edge-latch` / `swtrig-latch` / `swtrig-clear` 三项失败
-> （详见 `intr_ctrl_tb.v` 顶部说明）。
+> 共 20 项。当前结果：**20/20 PASS**（曾经差 3 项，`intr_ctrl.v` 修好之后已全绿）。
 
 ### 用变更测试验证过这套判据
 
@@ -435,6 +437,29 @@ flag1 + ISR1 证据字。它是唯一能抓住"重跑 `sw`"的判据。
 | 中断入口去掉 `pc_branch_en`（`32'h00002003 -> 32'h00000003`） | 5/7 FAIL（含 `intr-taken` / `intr-entry`） |
 | `iret_pending` 恒为假（`isr_running` 永不清零） | 3/7 FAIL（含 `intr2-taken`） |
 
+## 定时器（CPU 级）单独测试（`run_timer_cpu.sh`）
+
+定时器是**两个通道共用一个设备端口**（`devices/timers/hsbus_timer_pair.v`，
+基址 `0xFFFF_EC00`，通道 1 在 `+0x10`），所以这套要同时证明两件事：**地址选通道
+对不对**、以及**两个通道的 irq 是不是分别接到了机器的 `irq0` / `irq1`**。
+
+- 程序 `timer_cpu.asm`：配好 `intr_ctrl` 的 `isr_addr[0]/[1]`，把两个通道都设成
+  "单次 + 允许中断"（`LOAD0=20`、`LOAD1=120`，通道 1 明显晚一些），然后等两个 ISR。
+  ISR 里**两步 ack 都不能少**，顺序也不能反：先清定时器的到期标志（W1C，把电平
+  撤下去），再清 `intr_ctrl` 的挂起位（写 `0x0C`）。少第二步就会 `iret` 之后立刻
+  重入同一个中断 —— 第一次写这个用例就是这么红的（现象是 `ic.irqs` 一直挂着、
+  CPU 在 ISR 里打转）。
+- tb **故意不驱动 `exti`（恒 0）**：`irq0/irq1` 在 `soc_v2.v` 里是
+  `exti[0] | timer_irq0` 那样**或**上去的，不驱动 `exti` 还能收到中断，才说明
+  定时器那一侧真的接上了（否则可能只是 exti 那条老路在起作用）。
+- 8 项判据：两个通道的 `LOAD` 读回（证明 `0xFFFF_EC04` / `0xFFFF_EC14` 分别落到
+  通道 0/1，即 `addr[4]` 的通道选择位对）、两个 ISR 的证据字、`nb_irq_lines[0]` /
+  `[1]` 曾经拉高、单次到期后 `EN` 自动清零且 W1C 生效、以及 `r15` marker
+  （两个中断都进入并且 `iret` 正确返回）。
+
+定时器**本身的语义**（周期、单次、W1C、计数器模式、两通道隔离）不在这里测，
+在设备旁边：`make timer_tb`（24 项）与 `make timer_pair_tb`（12 项）。
+
 ## 当前结果
 
 | 测试 | 结果 |
@@ -445,10 +470,11 @@ flag1 + ISR1 证据字。它是唯一能抓住"重跑 `sw`"的判据。
 | `run_jmp.sh`（jal/jalr） | **9/9 PASS** |
 | `run_br.sh`（6 条条件分支 × 2 方向） | **12/12 PASS** |
 | `run_intr_cpu.sh`（中断进入 + iret 返回） | **7/7 PASS** |
+| `run_timer_cpu.sh`（定时器 MMIO + irq0/irq1 接线，整机级） | **8/8 PASS** |
 | `run_ramwin.sh`（宽 RAM + 适配器 vs 旧 hsb_ram） | **339/339 PASS** |
 | `run_dma.sh`（DMA 控制器组件级） | **54/54 PASS** |
 | `run_dma_vs_cpu.sh`（CPU 搬 RAM->GPIO 拍数基线） | **4/4 PASS**（54.00 拍/样本，DMA 6.00 → **9.00x**） |
-| `run_owner.sh`（北桥所有权 + 违规通道） | **35/35 PASS** |
+| `run_owner.sh`（北桥所有权 + 违规通道，11 个设备端口） | **36/36 PASS** |
 | `run_dma_e2e.sh`（CPU 程序真的用 DMA，整机级，汇编版） | **20/20 PASS** |
 | `run_dma_c.sh`（同上，**C 版**；结果字与汇编版逐项一致） | **20/20 PASS** |
 

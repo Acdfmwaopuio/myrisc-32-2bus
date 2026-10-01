@@ -3,11 +3,11 @@
 //
 // 测什么（doc/dma-design.md §5.4 / §7.2 / §7.3）
 // ---------------------------------------------
-//   北桥现在是「两个主机口 + 十个设备端口 + 每端口 2:1 所有权 mux」。
+//   北桥现在是「两个主机口 + 十一个设备端口 + 每端口 2:1 所有权 mux」。
 //   本 tb **绕开 CPU**，直接以两个总线主机的身份驱动 h0 / h1，所以能精确
 //   指定"谁在什么时候访问哪个设备"，做 CPU 级联测做不到的用例：
 //
-//     * OWN 的复位值、可写位掩码、以及"恒 CPU"的四个设备真的钉死
+//     * OWN 的复位值、可写位掩码、以及"恒 CPU"的五个设备真的钉死
 //     * CPU 撞 DMA 的设备 / DMA 撞 CPU 的设备 —— 两条违规路径
 //     * **违规绝不能拉停**：被拒的主机必须拿到 done=1/rdata=0，而不是干等
 //     * 被违规拒绝时，设备端口**不发 valid**（设备没被碰过）
@@ -109,6 +109,10 @@ module owner_tb;
    wire [3:0]  d9_be;
    wire [31:0] d9_addr, d9_wdata, d9_rdata;
 
+   wire        d10_valid, d10_we, d10_ready, d10_done;
+   wire [3:0]  d10_be;
+   wire [31:0] d10_addr, d10_wdata, d10_rdata;
+
    //========================================================================
    // 所有权 / 违规
    //========================================================================
@@ -174,7 +178,11 @@ module owner_tb;
 
       .d9_valid(d9_valid), .d9_we(d9_we), .d9_byte_en(d9_be),
       .d9_addr(d9_addr), .d9_wdata(d9_wdata),
-      .d9_ready(d9_ready), .d9_done(d9_done), .d9_rdata(d9_rdata)
+      .d9_ready(d9_ready), .d9_done(d9_done), .d9_rdata(d9_rdata),
+
+      .d10_valid(d10_valid), .d10_we(d10_we), .d10_byte_en(d10_be),
+      .d10_addr(d10_addr), .d10_wdata(d10_wdata),
+      .d10_ready(d10_ready), .d10_done(d10_done), .d10_rdata(d10_rdata)
    );
 
    //========================================================================
@@ -225,6 +233,10 @@ module owner_tb;
    dev_stub st8(.clk(clk), .valid(d8_valid), .we(d8_we), .byte_en(d8_be),
                 .addr(d8_addr), .wdata(d8_wdata),
                 .rdata(d8_rdata), .done(d8_done), .ready(d8_ready));
+   // d10 = 定时器端口（这里只是桩：定时器本身由 devices/timers/ 的 tb 测）
+   dev_stub st10(.clk(clk), .valid(d10_valid), .we(d10_we), .byte_en(d10_be),
+                 .addr(d10_addr), .wdata(d10_wdata),
+                 .rdata(d10_rdata), .done(d10_done), .ready(d10_ready));
 
    //========================================================================
    // 记分
@@ -358,7 +370,7 @@ module owner_tb;
       $display("-- TC1 复位值 = 全归 CPU --");
       h0_rd(A_OWN);
       chk("reset.own", rd_val[15:0] === 16'h0000, "复位后 OWN = 0（全 CPU）");
-      chk("reset.latch", nb.own_lat === 10'h000, "owner 锁存也全 0");
+      chk("reset.latch", nb.own_lat === 11'h000, "owner 锁存也全 0");
 
       //--------------------------------------------------------------------
       $display("-- TC2 可写位掩码 = 0x00DE --");
@@ -431,13 +443,14 @@ module owner_tb;
       chk("perr.w1c.dev", rd_val[3:0] === 4'h0, "设备号也一并清零");
 
       //--------------------------------------------------------------------
-      $display("-- TC8 恒 CPU 的四个设备真的钉死 --");
+      $display("-- TC8 恒 CPU 的五个设备真的钉死 --");
       h0_wr(A_OWN, 32'h0000_FFFF);
       h0_rd(A_OWN);
       chk("fixed.block0", rd_val[0] === 1'b0, "block0(bit0) 永远读回 0");
       chk("fixed.intr", rd_val[5] === 1'b0, "intr_ctrl(bit5) 永远读回 0");
       chk("fixed.dma", rd_val[8] === 1'b0, "dma_ctrl(bit8) 永远读回 0");
       chk("fixed.bctl", rd_val[9] === 1'b0, "bus_ctrl(bit9) 永远读回 0");
+      chk("fixed.timer", rd_val[10] === 1'b0, "timers(bit10) 永远读回 0");
       chk("fixed.others", rd_val[1] === 1'b1 && rd_val[4] === 1'b1 && rd_val[6] === 1'b1
           && rd_val[7] === 1'b1, "可归 DMA 的位正常置 1");
 

@@ -256,7 +256,8 @@ li  r5, -0x800          ; li 展开成 addi r, r0, imm16，±32K 直接可用
 localparam [4:0] MS_INTR  = 5'd28,   // 0xFFFF_F000
                  MS_USART = 5'd29,   // 0xFFFF_F400
                  MS_GPIO  = 5'd30,   // 0xFFFF_F800
-                 MS_CTL   = 5'd31;   // 0xFFFF_FC00 / 0xFFFF_FC20
+                 MS_CTL   = 5'd31,   // 0xFFFF_FC00 / 0xFFFF_FC20
+                 MS_TIMER = 5'd27;   // 0xFFFF_EC00（timers，2 通道）
 
 wire mmio_sel = (req_addr[31:16] == 16'hFFFF) && req_addr[15];
 wire [4:0] mslot = req_addr[14:10];
@@ -479,9 +480,16 @@ tbs/cputb-remote.v   tbs/dbg-tb.v   tbs/debugger-v2/tb.v
 | 7 | **`gpio`** | `0xFFFF_F800` | ✅ `own[7]` |
 | 8 | `dma_ctrl` | `0xFFFF_FC00` | ❌（DMA 不能改自己） |
 | 9 | `bus_ctrl_reg` | `0xFFFF_FC20` | ❌（DMA 不能改所有权） |
+| 10 | **`timers`**（2 通道，一个端口） | `0xFFFF_EC00` | ❌（DMA 不该碰 CPU 的时基） |
 
 **内存和外设在这里是同一张表**——这就是"外设可以被 DMA 控制"的全部含义。
 `perr_dev` 是 4 位，够到 15 个设备。
+
+> ⚠ 设备 10（timers）是**后加的**，也因此暴露过一处结构性代价：北桥的端口
+> 列表是写死的 `d0_*..d10_*`，加一个设备要同时改端口列表 / `N_DEV` / `own_eff` /
+> 端口↔数组的六条拼接 / `owner_tb.v`。所以"要两个定时器"没有做成两个设备，
+> 而是做成**一个设备里两个通道**（下一行那两个地址在同一个端口后面）。
+> 详见 `devices/timers/hsbus_timer_pair.v` 的文件头。
 
 ### 5.2 新增 `rtl-design/bus_ctrl_reg.v`
 
@@ -706,7 +714,7 @@ input [31:0]      dev0_rdata;
 ```
 cpu (主机口 0) ──┐
                  ├─ dbg_stop mux（现有，:86-90）──► h0 ──┐
-dm  (主机口 0) ──┘                                      ├─ 北桥 ── 10 个设备端口
+dm  (主机口 0) ──┘                                      ├─ 北桥 ── 11 个设备端口
 dma_ctrl (主机口 1) ────────────────────────────────────┘
 ```
 
@@ -718,10 +726,22 @@ dma_ctrl (主机口 1) ───────────────────
 - `intr_ctrl` 的地址由北桥译码后从**每设备自己的地址线**给出，掩码是
   `{22'h0, ic_addr[9:0]}`（不再是公共 `s_addr`）。新基址 `0xFFFF_F000` 下窗口
   `0xFFFF_F000-0xFFFF_F3FF` 仍然对得上。
-- 中断线（**已落地**）：`assign nb_irq_lines = {dma_irq, uc1_tx_ready, uc1_rx_req, exti};`
-  那个 `{...}` 是 **8 位**（`exti` 是 5 位），所以 `irq[7]` 是唯一的空位，正好给
-  DMA。**DMA 的中断号是 7**，ISR 入口表项在 `intr_ctrl` 偏移
+- 中断线（**已落地**）：8 位本来是 `{dma_irq, uc1_tx_ready, uc1_rx_req, exti}`
+  （`exti` 是 5 位），刚好占满，所以 `irq[7]` 是唯一的空位、正好给 DMA。
+  **DMA 的中断号是 7**，ISR 入口表项在 `intr_ctrl` 偏移
   `0x20 + 4*7 = 0x3C` → 绝对地址 **`0xFFFF_F03C`**。
+  加定时器之后（**已落地**）：
+
+  ```verilog
+  assign nb_irq_lines = {dma_irq, uc1_tx_ready,
+                         uc1_rx_req, exti[4:2],
+                         exti[1] | timer_irq1,   // 定时器通道 1 并到 irq1
+                         exti[0] | timer_irq0};  // 定时器通道 0 并到 irq0
+  ```
+
+  即定时器的两个通道**借用了 exti[0]/exti[1] 这两条线**（线与，不是独占）。
+  代价：中断号 0/1 不再能区分来源，ISR 要读 `intr_ctrl` 的挂起位或定时器的
+  STATUS；好处是不占新中断号、exti 那条老路原样保留（定时器不使能时 irq 恒 0）。
 - **流控请求的 mux（Q7）—— ⬜ 还没做**（属 P3）。做法是把 `soc_v2.v` 里的
   `uc1_rx_req` / `uc1_tx_ready`（`usart_ctrl` 已经在输出，目前只接到中断线上）
   按 `DREQ` 寄存器选一个送给 `dma_ctrl.dreq`。⚠ 但 `dma_ctrl.v` 目前**根本没有

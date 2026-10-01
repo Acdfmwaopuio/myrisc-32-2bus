@@ -5,7 +5,7 @@
 #   bash test-instr/autotest/run_owner.sh
 #
 # 编译并运行 owner_tb：
-#   * 被测：rtl-design/north_bridge_v2.v（2 主机口 + 10 设备端口 + owner mux）
+#   * 被测：rtl-design/north_bridge_v2.v（2 主机口 + 11 设备端口 + owner mux）
 #           rtl-design/bus_ctrl_reg.v （OWN / PERR）
 #   * 真实设备：wide_ram + ram_win_adapter（d0 block0 / d1 data1，
 #               有真实访问延迟 —— 锁存用例要靠它制造"事务在飞"的窗口）

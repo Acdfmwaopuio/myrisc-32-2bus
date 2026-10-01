@@ -35,12 +35,6 @@ make -s -C "$ROOT/tools/assembler" >/dev/null || {
 
 RTL_DIR="$ROOT/rtl-design"
 
-# 与根 Makefile 的 rtl_srcs 保持一致（不含板级顶层/测试台）
-RTL_FILES="instruction_decoder.v pcptr.v cpu_2bus_ver.v instr_reg.v regf.v \
-           mcode_ctrl_v2.v soc_v2.v intr_ctrl.v north_bridge_v2.v gpio_reg.v \
-           bus_ctrl_reg.v dma_ctrl.v \
-           alu.v div32.v mul32.v wide_ram.v ram_win_adapter.v"
-
 echo "== [1/3] 汇编 dma_e2e.asm =="
 if ! "$AS" -i "$DIR/dma_e2e.asm" -o "$BUILD/dma_e2e.hex" -f hex; then
     echo "DMA_E2E RESULT: FAIL (assemble error)"
@@ -48,11 +42,10 @@ if ! "$AS" -i "$DIR/dma_e2e.asm" -o "$BUILD/dma_e2e.hex" -f hex; then
 fi
 
 echo "== [2/3] 编译仿真 =="
-srcs=()
-for f in $RTL_FILES; do srcs+=("$RTL_DIR/$f"); done
+. "$DIR/rtl_srcs.sh"          # RTL 源文件清单（唯一一份，见该文件头）
 if ! TMPDIR="$BUILD" iverilog -g2012 -D test -D sim -I "$RTL_DIR" \
         -s dma_e2e_tb -o "$BUILD/dma_e2e.vvp" \
-        "$DIR/dma_e2e_tb.v" "${srcs[@]}"; then
+        "$DIR/dma_e2e_tb.v" "${RTL_SRCS[@]}"; then
     echo "DMA_E2E RESULT: FAIL (compile error)"
     exit 1
 fi
