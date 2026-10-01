@@ -45,11 +45,13 @@
     halt                        掐停 CPU（状态保留）
     cont / c                    放开 CPU，原地继续
     reset / rs                  复位 CPU 并从 PC=0 跑起来（⚠ 不复位从机）
-    dump mem ADDR [CNT] / d m   十六进制 + ASCII 转储（默认 64 字节，带缓存）
+    dump mem ADDR [CNT] / d m   十六进制 + ASCII 转储（默认 64 字节；
+                                RAM 带缓存，**MMIO 一律现读**）
     dis ADDR [CNT]              读指令内存并**本地反汇编**（默认 64 字节）
     load FILE / l               汇编/编译并流式下载（.s / .c / .hex）
-    write mem ADDR VAL / w m    写**一个字节**（SB）。RAM 直接写，
-                                **落进 MMIO 会先拦下来问一次**（--yes 可跳过）
+    write mem ADDR VAL / w m    写**一个字节**（SB）。RAM 直接写；
+                                **落进 MMIO 会先拦下来问一次**（**默认开**，
+                                要关掉给命令行 `--no-mmio-confirm`）
 
 协议里没有、但保留名字并明确报错的命令（保住肌肉记忆，也把能力缺口写在脸上）：
     d r（读寄存器） n / s（单步） b（断点） j（改 PC） wv（VCD）
@@ -184,11 +186,13 @@ class Target:
       你按了板上复位键，本进程是不知道的。`stat` 会用 LB(0) 重新探一次。
     """
 
-    def __init__(self, d, port, out=print, assume_yes=False):
+    def __init__(self, d, port, out=print, mmio_confirm=True):
         self.d = d
         self.port = port
         self.out = out
-        self.assume_yes = assume_yes  # --yes：写 MMIO 不再追问
+        # 写 MMIO 前的确认开关。**默认开**（True）—— 写外设的副作用和写 RAM
+        # 不是一个量级，所以默认要人点头，关掉得显式给 --no-mmio-confirm。
+        self.mmio_confirm = mmio_confirm
         self.cache = {}          # addr -> byte，纯读缓存
         self.halted = None       # None=未知 / True / False
         self.auto_halted = False  # 本次停机是不是我们自动做的
@@ -246,7 +250,7 @@ class Target:
 
     # ------------------------------------------------------------ 读写
     def read(self, addr, n, progress=True):
-        """逐字节 LB 读（带缓存）。这里是全部慢的来源。"""
+        """逐字节 LB 读。RAM 走缓存，**MMIO 一律现读**（这里是全部慢的来源）。"""
         if addr < 0 or addr + n > 0x1_0000_0000:
             raise DbgError("地址超出 32 位空间：0x%X..0x%X" % (addr, addr + n - 1))
         # ⚠ 不再自己判"越界"：能不能访问由北桥的译码表当场决定，DM 会回
@@ -258,7 +262,21 @@ class Target:
                      % MMIO_BASE)
         self.ensure_halt()
 
-        todo = [a for a in range(addr, addr + n) if a not in self.cache]
+        # MMIO **不进缓存、也不从缓存取**。两个理由：
+        #   1) 同一个寄存器在它的**字节偏移上是别名**的 —— 读 0xFFFF_F801 和读
+        #      0xFFFF_F800 拿到的是同一个 8 位 ODR。所以"写一个字节只失效那一个
+        #      地址"根本不够，别的偏移会留旧值。
+        #      （实测踩过：写 ODR=0 之后 `d m 0xFFFF_F800 4` 回 `00 0f 0f 0f`，
+        #        后三个 0f 就是上一条 d m 的残留；新进程里同一读是 00 00 00 00。）
+        #   2) 更根本的是 MMIO **本来就不可重复读**：状态位自己会变（uart 的
+        #      rx_req、IDR 反映引脚电平、中断挂起位），有些读还有副作用
+        #      （uart DATA 会弹 RX FIFO）。缓存等于把一份陈旧快照当现状给用户。
+        # RAM 照旧缓存 —— 那才是真正可重复读的。
+        def cacheable(a):
+            return a < MMIO_BASE
+
+        todo = [a for a in range(addr, addr + n)
+                if (not cacheable(a)) or a not in self.cache]
         if todo and progress and n > 256:
             self.out("  读取 %d 字节（其中 %d 字节要走串口，约 %s）…"
                      % (n, len(todo), fmt_eta(len(todo))))
@@ -267,13 +285,14 @@ class Target:
         done = 0
         for i in range(n):
             a = addr + i
-            v = self.cache.get(a)
+            v = self.cache.get(a) if cacheable(a) else None
             if v is None:
                 st, dat, _ = self.d.lb(a)
                 if st != ST_OK:
                     raise DbgError("读 0x%04X 失败：%s" % (a, ST_NAME.get(st, st)))
                 v = dat & 0xFF
-                self.cache[a] = v
+                if cacheable(a):
+                    self.cache[a] = v
                 done += 1
                 if progress and n > 256 and done % 256 == 0 and sys.stdout.isatty():
                     self.out("    … %d/%d" % (done, len(todo)))
@@ -287,7 +306,10 @@ class Target:
           把 LED 点亮。所以落进 MMIO 时要单独确认一次，而不是无脑写下去。
           RAM 不确认（那是下载程序的地盘，写错大不了重下）。
 
-        要不要确认只看 `self.assume_yes`（--yes）—— **不要再加一个同名参数**：
+        **默认就是确认（`mmio_confirm=True`）**，要关掉得显式给
+        `--no-mmio-confirm`（别名 `--yes` / `-y`）。
+
+        要不要确认只看 `self.mmio_confirm` —— **不要再加一个同名参数**：
         曾经加过 `assume_yes=False`，而调用方没传，于是 --yes 静默失效。
         """
         if addr < 0 or addr > 0xFFFF_FFFF:
@@ -295,10 +317,11 @@ class Target:
         # 能不能访问不自己判（交给北桥，理由同 read()）；但副作用必须确认
         if addr >= MMIO_BASE:
             self.out("⚠ 0x%08X 是 MMIO：%s" % (addr, mmio_desc(addr)))
-            if not self.assume_yes:
+            if self.mmio_confirm:
                 if not sys.stdin.isatty():
                     raise DbgError(
-                        "拒绝在非交互模式下写 MMIO。确认无误就加 --yes 重跑，"
+                        "拒绝在非交互模式下写 MMIO（确认默认开启）。"
+                        "确认无误就加 --no-mmio-confirm 重跑，"
                         "或者把这一句写进脚本时自己承担后果")
                 ans = input("    真的写吗？（写 yes 继续）").strip().lower()
                 if ans not in ("yes", "y"):
@@ -310,10 +333,6 @@ class Target:
             raise DbgError("写 0x%04X 失败：%s" % (addr, ST_NAME.get(st, st)))
         self.cache.pop(addr, None)     # 缓存里的旧值立刻失效
         self.out("0x%08X <- 0x%02X" % (addr, val & 0xFF))
-
-    # `w m`（写内存，SB）有意留到下一版：协议支持，但不在这次的最小清单里。
-    # 加的时候照 `read()` 的路子写 —— 越界拦截、`ensure_halt()`、`cache.pop(a, None)`
-    # 三件事，语义都已经被验证过了。
 
     # ------------------------------------------------------------ 命令
     def cmd_ping(self, args):
@@ -828,10 +847,16 @@ def main():
     ap.add_argument("--script", metavar="FILE",
                     help="从文件逐行读命令（非交互；失败即停并置退出码 1）")
     ap.add_argument("-v", "--verbose", action="store_true", help="打印每笔原始字节")
-    ap.add_argument("-y", "--yes", action="store_true",
-                    help="写 MMIO 时不再逐个确认。默认会拦下来问一次 —— "
+    # 确认**默认开**，所以只提供"关掉"的开关。`--yes` / `-y` 是别名，
+    # 留给"我就是要一把梭"的脚本场景；两个名字都写出来是为了自解释：
+    # `--no-mmio-confirm` 说的是"关掉什么"，`--yes` 说的是"我确认了"。
+    ap.add_argument("--no-mmio-confirm", "--yes", "-y",
+                    dest="no_mmio_confirm", action="store_true",
+                    help="关闭「写 MMIO 前确认」——**默认是开的**。"
                          "写外设可能触发中断 / 改所有权 / 直接点亮 LED，"
-                         "一次地址笔误的代价和写 RAM 不是一个量级")
+                         "一次地址笔误的代价和写 RAM 不是一个量级；"
+                         "非交互（脚本 / 管道）模式下默认会直接拒绝，"
+                         "要用脚本写 MMIO 就必须显式给这个开关")
     ap.add_argument("--no-connect", action="store_true",
                     help="离线模式：不连板子，起一个只会报错的替身目标。"
                          "界面 / Tab 补全 / help 可用，碰总线的一律报错。"
@@ -840,10 +865,11 @@ def main():
 
     if args.no_connect:
         print("--no-connect：离线模式，不连板子（界面可用；碰总线的一律报错）")
-        tgt = Target(OfflineDbg(), "(离线)", assume_yes=args.yes)
+        tgt = Target(OfflineDbg(), "(离线)",
+                     mmio_confirm=not args.no_mmio_confirm)
     else:
         d, port = connect(args.port, args.baud, args.tries, args.verbose)
-        tgt = Target(d, port, assume_yes=args.yes)
+        tgt = Target(d, port, mmio_confirm=not args.no_mmio_confirm)
 
     if args.script:
         with open(args.script) as f:
