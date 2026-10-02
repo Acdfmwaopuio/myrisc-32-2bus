@@ -199,7 +199,7 @@ module cpu #
 
    // 取指最后一拍锁存本指令地址：此刻 pc_pointing 尚未自增，正是该指令的地址
    reg [31:0] past_pc;
-   always@(negedge clk)
+   always@(posedge clk)
      if(rst) past_pc <= 0;
      else if (ce) begin
        if(mc_mpc == 3) past_pc <= pc_pointing;

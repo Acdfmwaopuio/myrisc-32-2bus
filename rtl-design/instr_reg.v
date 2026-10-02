@@ -13,7 +13,7 @@ module instr_reg#
    );
 
    // rst 放在 ce 外面：复位必须无条件生效（见 pcptr.v 的同款说明）
-   always @(negedge clk) begin
+   always @(posedge clk) begin
       if(rst)instruct_out <= 0;
       else if (ce && we) instruct_out <= din; 
    end
