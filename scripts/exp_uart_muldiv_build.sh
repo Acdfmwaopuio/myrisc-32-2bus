@@ -34,17 +34,32 @@
 #         muliu/diviu 满程 45 拍（run.sh 的 IPC 表）。
 #       * mul32.v / div32.v 本来就在 rtl_srcs 里，同样不用改清单。
 #
+#       ⚠ 顺带查出来的**既有**缺陷（不是本次改动引入）：mul32 的移位加里
+#         `{prod_hi + multiplicand, prod_lo}` 是 **32 位加法**，高半部分的进位
+#         被丢掉，所以 **product_high（= OP_MULH）对大数是错的**（低位永远是对的）。
+#         已用黄金模型逐位复现，旧版/新版一模一样。目前**打不到**：汇编器
+#         （tools/assembler/src/instruct_def.c）只有 muliu/mulu，**没有 mulh
+#         助记符**，所以 OP_MULH 没有入口；但将来谁把 64 位乘法接上就会踩到。
+#         修法很小（product 加宽 1 位让进位有地方放），但要单独提交。
+#
 #  二、⚠ 时序预警（这次的重点，跑完必须先看这个）
 # ----------------------------------------------------------------------------
-#    mul32.v:87 和 div32.v:91 仍然是 `always@(negedge clk)`。
-#    上一轮把 CPU 核和 intr_ctrl 单沿化，整板 fmax 才从 28.60 提到 40.55 MHz，
-#    跨沿（cross-edge）关键路径被消掉。**一开 USE_MULDIV，这两个 negedge
-#    触发器就活了，cross-edge 路径会重新出现** —— fmax 大概率掉回 25~30 MHz
-#    区间，甚至可能低于板上的 27 MHz。
+#    背景（已实测）：mul32.v / div32.v 原来是**两相流水** ——
+#      posedge 算加法/减法存进流水寄存器，negedge 再收进 product/rem_quot_temp。
+#    上一轮把 CPU 核和 intr_ctrl 单沿化，整板 fmax 才从 28.60 提到 40.55 MHz；
+#    一开 USE_MULDIV，这两个 negedge 触发器就活了，cross-edge 路径重新出现：
+#      cpu_clk fmax 40.55 -> 27.28 MHz，关键路径回到 posedge -> negedge，
+#      终点 soc.cu.au.mtpl_unit.product_high_DFFNRE_Q_26.CE，
+#      18.33 ns = 7.18 logic + 11.15 routing（半周期预算）。
+#    板上 27MHz 只剩 1% 余量 —— 这次综合要看的正是**它有没有被修掉**。
 #
-#    如果掉到 27 MHz 以下：这块板子的 27MHz 晶振是**直连**的（没有 PLL），
-#    时序分析不收敛就等于上板不稳。正确出路是**把 mul32/div32 也单沿化**
-#    （和 intr_ctrl 一样的做法），不是蒙混上板。
+#    修法（已落地，见 rtl-design/mul32.v / div32.v 的文件头）：把两相合成
+#    **一个 posedge 块**，流水寄存器退化成纯组合中间量（省掉 64+128 个 DFF），
+#    模块里不再有 negedge。期望：关键路径的边沿关系回到 posedge -> posedge，
+#    fmax 回到 40 MHz 量级（具体以 PnR 为准，还要和 UART/乘除新增的逻辑一起看）。
+#
+#    如果 fmax 仍然低于 27 MHz：这块板子的 27MHz 晶振是**直连**的（没有 PLL），
+#    时序分析不收敛就等于上板不稳 —— 把 log 贴回来接着查，别蒙混上板。
 #
 #  三、⚠ make 不会因为 user_flags 变了而重编
 # ----------------------------------------------------------------------------
