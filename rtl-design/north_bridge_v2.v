@@ -434,10 +434,44 @@ module north_bridge_v2 #
    //     症状是"设备侧的 done 已经拉高、主机侧的 done 恒 0"—— 很难查。
    //   全做成参数之后 @(*) 自动完整，不需要手维护敏感表（手维护就会漏）。
    //
-   //   sel 是 one-hot，所以循环里"最后一个命中的"就是唯一的那个。
+   //   sel 是 one-hot（decode_addr 每个分支只置一位）。这条不变量必须**显式**告诉
+   //   综合器，否则它只能按"优先级"实现。拿这个 task 的等价小模型单独实测（yosys 0.59）：
+   //     `for` + `if`（等价写法）          → proc 后 69 个 $mux，串联的优先级链
+   //     `(* parallel_case *) case (1'b1)` → proc 后 3 个 $pmux（并行 mux）
+   //     （`(* parallel_case *)` 挂在 `if` 上**无效**，实测仍是 69 个 $mux；
+   //      `(* full_case *)` 有效但语义变成"不匹配即 don't-care"，不能用。
+   //      `unique case` 是 SystemVerilog，本仓库的 read_verilog 不带 -sv 用不了，
+   //      而且 iverilog 明说不实现它的运行时断言 —— "Case unique qualities are ignored"。）
+   //
+   //   ⚠ 代价：case 项必须是**常量**，没法用 for 生成，所以 N_DEV = 11 被**写死**在下面，
+   //     N_DEV 因此多了**第四处**要同步改的地方（见上面 240-245 行的提醒）。
+   //   ⚠ `(* parallel_case *)` 是"这些分支互斥"的**语义承诺**，不是让工具闭嘴的开关：
+   //     若 sel 真出现多位置 1，仿真按"第一个命中"、综合按"或"，两边会**静默不一致**。
+   //     改 decode_addr 时务必保住 one-hot —— autotest 与 make check 都**盖不到**这一条。
+   //     （这次改动的等价性是用 /tmp 下一支专门比对四种写法的 tb 验的，没有进仓库。）
+   //
    //   未译码 / 违规 → 错误事务 ready=1, done=1, rdata=0（§7.3，绝不拉停）：
    //   本设计没有总线异常通道，"不给响应"等于主机永远等下去。
    //========================================================================
+   // 取第 idx 个设备口的应答。抽成 task 是为了让 decide_resp 的 11 个分支
+   // 各只有一行调用，而不是把同一组赋值抄 11 遍（perr 那边的 assign_perr 同理）。
+   // ⚠ 所有入参都走形参，不读任何模块级信号 —— 否则会踩 iverilog `always @(*)`
+   //   追不进子程序内部读的那种坑（见上面 decide_resp 的说明）。
+   task resp_at;
+      input  [3:0]			     idx;
+      input  [N_DEV - 1:0]		     rdy;
+      input  [N_DEV - 1:0]		     don;
+      input  [N_DEV * data_digits - 1:0]     dat;
+      output reg			     ry;
+      output reg			     dn;
+      output reg [data_digits - 1:0]	     rd;
+      begin
+         ry = rdy[idx];
+         dn = don[idx];
+         rd = dat[idx*data_digits +: data_digits];
+      end
+   endtask
+
    task decide_resp;
       input  [N_DEV - 1:0]		     sel;
       input  [N_DEV - 1:0]		     viol;
@@ -447,22 +481,27 @@ module north_bridge_v2 #
       output reg			     ry;
       output reg			     dn;
       output reg [data_digits - 1:0]	     rd;
-      integer				     k;
       begin
          if ((sel == {N_DEV{1'b0}}) || (|viol)) begin
             ry = 1'b1;				// 未译码或违规：给错误事务
             dn = 1'b1;
             rd = {data_digits{1'b0}};
          end else begin
-            ry = 1'b0;
-            dn = 1'b0;
-            rd = {data_digits{1'b0}};
-            for (k = 0; k < N_DEV; k = k + 1)
-              if (sel[k]) begin
-                 ry = d_ready[k];
-                 dn = d_done[k];
-                 rd = d_rdata[k*data_digits +: data_digits];
-              end
+            // 11 个分支互斥（sel one-hot）→ $pmux。写成 for+if 会退化成优先级链。
+            (* parallel_case *) case (1'b1)
+              sel[0]:  resp_at(4'd0,  d_ready, d_done, d_rdata, ry, dn, rd);
+              sel[1]:  resp_at(4'd1,  d_ready, d_done, d_rdata, ry, dn, rd);
+              sel[2]:  resp_at(4'd2,  d_ready, d_done, d_rdata, ry, dn, rd);
+              sel[3]:  resp_at(4'd3,  d_ready, d_done, d_rdata, ry, dn, rd);
+              sel[4]:  resp_at(4'd4,  d_ready, d_done, d_rdata, ry, dn, rd);
+              sel[5]:  resp_at(4'd5,  d_ready, d_done, d_rdata, ry, dn, rd);
+              sel[6]:  resp_at(4'd6,  d_ready, d_done, d_rdata, ry, dn, rd);
+              sel[7]:  resp_at(4'd7,  d_ready, d_done, d_rdata, ry, dn, rd);
+              sel[8]:  resp_at(4'd8,  d_ready, d_done, d_rdata, ry, dn, rd);
+              sel[9]:  resp_at(4'd9,  d_ready, d_done, d_rdata, ry, dn, rd);
+              sel[10]: resp_at(4'd10, d_ready, d_done, d_rdata, ry, dn, rd);
+              default: begin ry = 1'b0; dn = 1'b0; rd = {data_digits{1'b0}}; end
+            endcase
          end
       end
    endtask
@@ -479,28 +518,65 @@ module north_bridge_v2 #
    //   DMA 违规优先：它必须立刻中止，比"CPU 撞了 DMA 的设备"更紧急。
    //   同一设备不可能两个主机同时违规（设备要么归 CPU 要么归 DMA），
    //   但不同设备可能同拍各违一次，所以这里要定优先级。
+   //
+   //   ⚠ 两个层次别混了：
+   //     * 同一根 viol 向量内部**至多一位**（viol_h*[gi] 都带 h*_sel[gi]，而 sel 是
+   //       one-hot）→ 每个 case 的 11 个分支互斥，可以用 parallel_case 变成 $pmux；
+   //     * h1 与 h0 **之间**是真的优先级（两个向量可以同拍各违一次）→ 外面那个
+   //       `if (!perr_set)` 必须保留，不能一起摊平。
    //========================================================================
-   integer si;
+
+   // "记一笔违规"只在这一处定义。原来 N_DEV 条分支各自抄三行，
+   // 真正的语义（违规方是 DMA 还是 CPU、设备号是多少）被 11 份重复埋掉，改一处漏一处。
+   // ⚠ 它不读任何模块级信号（只吃自己的入参、只写 perr_*），所以不会踩 iverilog
+   //   `always @(*)` 追不进子程序内部读的那种坑（见上面 decide_resp 的说明）。
+   task assign_perr;
+      input        is_dma;      // 1 = DMA 违规，0 = CPU 违规
+      input [3:0]  dev;         // 违规设备号
+      begin
+         perr_set    = 1'b1;
+         perr_is_dma = is_dma;
+         perr_is_cpu = ~is_dma;
+         perr_dev    = dev;
+      end
+   endtask
 
    always @(*) begin
       perr_set    = 1'b0;
       perr_dev    = 4'h0;
       perr_is_dma = 1'b0;
       perr_is_cpu = 1'b0;
-      // DMA 违规优先
-      for (si = 0; si < N_DEV; si = si + 1)
-        if (viol_h1[si]) begin
-           perr_set    = 1'b1;
-           perr_is_dma = 1'b1;
-           perr_dev    = si[3:0];
-        end
+      // DMA 违规优先（viol_h1 内部至多一位 → $pmux）
+      (* parallel_case *) case (1'b1)
+        viol_h1[0]:  assign_perr(1'b1, 4'd0);
+        viol_h1[1]:  assign_perr(1'b1, 4'd1);
+        viol_h1[2]:  assign_perr(1'b1, 4'd2);
+        viol_h1[3]:  assign_perr(1'b1, 4'd3);
+        viol_h1[4]:  assign_perr(1'b1, 4'd4);
+        viol_h1[5]:  assign_perr(1'b1, 4'd5);
+        viol_h1[6]:  assign_perr(1'b1, 4'd6);
+        viol_h1[7]:  assign_perr(1'b1, 4'd7);
+        viol_h1[8]:  assign_perr(1'b1, 4'd8);
+        viol_h1[9]:  assign_perr(1'b1, 4'd9);
+        viol_h1[10]: assign_perr(1'b1, 4'd10);
+        default: ;   // 没命中就保持上面的初值（perr_set=0）
+      endcase
+      // ⚠ 这一层优先级必须留着：h0 与 h1 可以同拍各违一次
       if (!perr_set)
-        for (si = 0; si < N_DEV; si = si + 1)
-          if (viol_h0[si]) begin
-             perr_set    = 1'b1;
-             perr_is_cpu = 1'b1;
-             perr_dev    = si[3:0];
-          end
+        (* parallel_case *) case (1'b1)
+          viol_h0[0]:  assign_perr(1'b0, 4'd0);
+          viol_h0[1]:  assign_perr(1'b0, 4'd1);
+          viol_h0[2]:  assign_perr(1'b0, 4'd2);
+          viol_h0[3]:  assign_perr(1'b0, 4'd3);
+          viol_h0[4]:  assign_perr(1'b0, 4'd4);
+          viol_h0[5]:  assign_perr(1'b0, 4'd5);
+          viol_h0[6]:  assign_perr(1'b0, 4'd6);
+          viol_h0[7]:  assign_perr(1'b0, 4'd7);
+          viol_h0[8]:  assign_perr(1'b0, 4'd8);
+          viol_h0[9]:  assign_perr(1'b0, 4'd9);
+          viol_h0[10]: assign_perr(1'b0, 4'd10);
+          default: ;
+        endcase
    end
 
 endmodule
