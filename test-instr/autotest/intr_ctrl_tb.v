@@ -25,11 +25,19 @@
 //   clr_irqs() 就是第 3 条（写 0x0c = 0xFF 全清），用例开头几乎都会调它。
 //
 // ── 握手时序（从 intr_ctrl.v 读出来的，必须照它来）─────────────────────────
-//   * 数据更新逻辑是 `always@(negedge clk)` 且只在 `status==st_ready` 时干活
-//     —— req_* 必须在 posedge clk 之后变化，等紧接的那个 negedge 才被采样。
+//   * 数据更新逻辑是 `always@(posedge clk)` 且只在 `status==st_ready` 时干活。
+//     ★ 2026-10-02 单沿化改动：原来是 `always@(negedge clk)`，为了消掉
+//       "negedge 触发器 → posedge 触发器" 的半周期（cross-edge）关键路径，
+//       整个数据块已挪到 posedge（见 intr_ctrl.v 文件头）。于是：
+//       - 写：posedge 拉 valid，**同一拍的 posedge** 就把数据写进去；
+//       - 读：**同一拍的 posedge** 锁存 req_rdata，比原先晚半个周期；
+//         但按 agent/握手总线协议.md §读操作，契约是"req_done=1 期间
+//         req_rdata 稳定"，此改动不违约 —— 违约的是本 tb 原来在**同一个
+//         posedge 的 active region** 里就读 req_rdata（NBA 还没落地）。
+//         所以 bus_rd 在读之前加 `#1`，等这一拍的 NBA 落地。
 //   * status 在 posedge clk 更新：st_ready→st_done 只要 req_valid。
-//   一次事务 3 拍：posedge 拉 valid → negedge 数据落地 → posedge 见 req_done
-//   并撤 valid → posedge status 回 st_ready。bus_wr / bus_rd 就是这个节奏；
+//   一次事务仍是 3 拍：posedge 拉 valid → 同一拍 posedge 数据落地 + 见 req_done
+//   → 撤 valid → posedge status 回 st_ready。bus_wr / bus_rd 就是这个节奏；
 //   按"组合握手"的直觉去驱动的话，数据逻辑会在 st_done 档空转，一个寄存器
 //   都写不进去。
 //
@@ -87,14 +95,14 @@ module intr_ctrl_tb;
          (req_write === 1'b1) && (req_addr === 32'h10))
        mon_wr10 = mon_wr10 + 1;
 
-   // ---- 一次总线写：posedge 拉 valid，下一个 negedge 落地，再 posedge 收尾 ----
+   // ---- 一次总线写：posedge 拉 valid，同一拍 posedge 落地，再 posedge 收尾 ----
    task bus_wr;
       input [31:0] a;
       input [31:0] d;
       begin
          @(posedge clk);
          req_valid <= 1'b1; req_write <= 1'b1; req_addr <= a; req_wdata <= d;
-         @(posedge clk);                 // 前一个 negedge 已写进去
+         @(posedge clk);                 // 本拍 posedge 已写进去（NBA）
          req_valid <= 1'b0;
          @(posedge clk);                 // status 回 st_ready
          #1;
@@ -108,7 +116,8 @@ module intr_ctrl_tb;
       begin
          @(posedge clk);
          req_valid <= 1'b1; req_write <= 1'b0; req_addr <= a;
-         @(posedge clk);                 // req_rdata 已在前一个 negedge 锁存
+         @(posedge clk);                 // 本拍 posedge 锁存 req_rdata（NBA）
+         #1;                             // 等这一拍的 NBA 落地，才读得到新值
          d = req_rdata;
          req_valid <= 1'b0;
          @(posedge clk);
@@ -358,8 +367,9 @@ module intr_ctrl_tb;
       repeat (3) @(posedge clk);
       @(posedge clk);
       req_valid <= 1'b1; req_write <= 1'b1; req_addr <= 32'h10; req_wdata <= 32'h1;
-      @(posedge clk);                   // 前一个 negedge 已置 irqs[0]
+      @(posedge clk);                   // 本拍 posedge 置 irqs[0]（NBA）
       req_valid <= 1'b0;
+      #1;                               // 等 NBA 落地，下面第一拍就能数到 intr
       sw_ticks = 0;
       for (i = 0; i < 12; i = i + 1) begin
          if (intr === 1'b1) sw_ticks = sw_ticks + 1;

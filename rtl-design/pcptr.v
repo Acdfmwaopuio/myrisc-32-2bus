@@ -29,7 +29,7 @@ module pcptr #
    // rst 放在 ce 外面是**有意的**：复位必须无条件生效，否则"停机状态下复位"
    //   会因为没有使能而复位不掉（DM 的 RESET 会把 debug_stop 撤掉，
    //   所以正常情况下 ce 也是 1；这条是双保险）。
-   always @ (negedge clk) begin
+   always @ (posedge clk) begin
       if (rst)
 	data = 0;
       else if (ce_pc) begin

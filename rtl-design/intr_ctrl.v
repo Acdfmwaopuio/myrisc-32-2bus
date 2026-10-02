@@ -1,3 +1,25 @@
+//=============================================================================
+// intr_ctrl.v -- 中断控制器（触发脉冲 + 挂起标志），挂 0xFFFF_F000
+//
+// 时序约定（单沿化，2026-10-02）
+// ---------------------------------------------------------------------------
+//   本模块原来把"数据更新逻辑"放在 `always@(negedge clk)`，这是为了做
+//   **同拍返回读数据**（主机在拉高 req_valid 的那个 posedge 之后半个周期就能
+//   读到 req_rdata）。代价是模块里同时有 negedge 与 posedge 触发器，而它的
+//   输出（irqs/intr_id/isr_entry）要进 CPU 核 —— 综合后出现
+//   `soc.ic.irqs_DFFNRE_Q*.Q (negedge) → soc.cu.rf.regs (posedge)` 这种
+//   cross-edge 路径，fmax 只能按**半个周期**算。
+//
+//   现在整个数据块都挪到 posedge：读出数据比原来晚半个周期，但按
+//   agent/握手总线协议.md §读操作 的契约（"req_done=1 期间 req_rdata 稳定"）
+//   并不违约 —— 因为 status 也是在同一个 posedge 从 st_ready 跳到 st_done，
+//   数据与 req_done 是**同拍**成立的，主机在 done 那一拍锁存即可。
+//   本文件不再有任何 negedge 触发器。
+//
+//   另外把 status 的复位收进状态机本身：单沿化之前两个 always 块分别在不同
+//   边沿写 status（复位在 negedge 块），挪到同一沿后就成了同拍竞争，所以这里
+//   只留**一个**驱动者。
+//=============================================================================
 module intr_ctrl#(
     parameter 
         N_IRQ = 8,               // 支持的中断源数量
@@ -65,22 +87,23 @@ else `assign_irqid(7);
    // 宏定义 - 简化零扩展语法
 `define ZEXT(val)  {{(32-N_IRQ){1'b0}}, (val)}
 
-   //状态更新逻辑 pedge clk
+   //状态更新逻辑 posedge clk（复位也在这里做 —— status 只能有一个驱动者，
+   //单沿化后如果还让数据块写 status 就会变成同拍竞争）
    always@(posedge clk)
-     case(status)
+     if(rst) status <= st_ready;
+     else case(status)
        st_ready: if(req_valid)  status <= st_done;
        st_done:  if(!req_valid) status <= st_ready;
-       default:status <= st_ready;
+       default:  status <= st_ready;
      endcase
    
-   //数据更新逻辑 nedge clk
+   //数据更新逻辑 posedge clk（原为 negedge，见文件头时序约定）
    integer j, k, l;
-   always@(negedge clk)//读写逻辑状态机
+   always@(posedge clk)
      begin
 	past_irq_line_stat <= irq_lines;//锁存当前状态
 	if(rst)begin //复位逻辑
 	   req_rdata <=0;
-	   status <= 0;
 	   for(j = 0; j < N_IRQ; j = j + 1)
 	     isr_addr[j] <= 0;
 	   isr_en <= 0;
