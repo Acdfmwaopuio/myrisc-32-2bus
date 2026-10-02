@@ -48,7 +48,7 @@ module regf#
    //   并且多出一个 3ns 偏斜的"第二时钟域"。这次实验就是把写口改回**正沿**，
    //   看 CPU 在仿真里还对不对（若能过，就能把 LUT 从时钟路上拿掉）。
    always @(posedge clk) 
-     if (ce && we && wa != 0)regs[wa] = wd;
+     if (ce && we && wa != 0)regs[wa] <= wd;
         // 注意：写入 rwa0 == 0 时，忽略写操作
 `ifdef test
    //通过rst同步清空寄存器
