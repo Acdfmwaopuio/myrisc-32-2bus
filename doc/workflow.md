@@ -212,7 +212,7 @@ template: "mv $r(rd), $r(rs)" → "addi rd, rs, 0"
 | `li rd, imm` | `addi rd, r0, imm` |
 | `ret` | `jalr r0, r1, 0` |
 | `jr rs` | `jalr r0, rs, 0` |
-| `call target` | `jalr r1, r0, @target` |
+| `call target` | `jal r1, r0, @target`（PC 相对） |
 | `beqz rs, label` | `beq rs, r0, @label` |
 | `bnez rs, label` | `bneq rs, r0, @label` |
 | `push rs` | `addi r2, r2, -4` + `sw rs, r2, 0` |

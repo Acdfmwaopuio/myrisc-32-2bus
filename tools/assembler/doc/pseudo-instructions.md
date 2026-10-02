@@ -68,7 +68,7 @@ if (tok->lexeme[0] != 'r') {
 | `li rd, imm` | `addi rd, zero, imm` | 1 reg + 1 imm |
 | `ret` | `jalr zero, ra, 0` | 0 |
 | `jr rs` | `jalr zero, rs, 0` | 1 reg |
-| `call target` | `jalr ra, zero, @target` | 1 label |
+| `call target` | `jal ra, zero, @target` | 1 label |
 | `beqz rs, label` | `beq rs, zero, @label` | 1 reg + 1 label |
 | `bnez rs, label` | `bneq rs, zero, @label` | 1 reg + 1 label |
 | `push rs` | `addi sp, sp, -4` + `sw rs, 0(sp)` | 1 reg |
@@ -88,7 +88,7 @@ if (tok->lexeme[0] != 'r') {
 | `li r1, 42` | 展开为 `addi r1, r0, 42` |
 | `ret` | 展开为 `jalr r0, r1, 0` |
 | `push ra` | 展开两行：`addi r2, r2, -4` `sw r1, 0(r2)` |
-| `call func` | 展开为 `jalr r1, r0, @func` |
+| `call func` | 展开为 `jal r1, r0, @func`（**PC 相对**；`@label` 是 S−P，只有 `jal` 语义匹配） |
 | ABI 名直接使用 | `addi ra, sp, -16` 汇编通过 |
 
 ## 改动文件清单

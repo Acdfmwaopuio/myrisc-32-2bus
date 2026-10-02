@@ -152,7 +152,19 @@ static const PseudoEntry pseudo_table[] = {
     {"li",    "addi $r, r0, $i"},
     {"ret",   "jalr r0, r1, 0"},
     {"jr",    "jalr r0, $r, 0"},
-    {"call",  "jalr r1, r0, @$l"},
+    // ⚠ `call` 必须展开成 **PC 相对** 的 `jal`，不能是 `jalr ra, r0, @target`。
+    //   起因：`@label` 的重定位是 REL_PCREL16（值 = S − P，见 ldcore.c
+    //   apply_relocations），而 `jalr rd, rs1, imm` 的语义是 `PC = rs1 + imm`
+    //   —— 基址是**寄存器**，不是 PC。两者拼在一起就退化成
+    //       PC = r0 + (target − 本条地址) = target − 本条地址
+    //   于是只要调用点不在地址 0 就必然跳错。实测：`call` 在 0x44、子程序在
+    //   0x80 时编码成 `jalr r1, r0, 60`，PC 跳到 0x3C；而子程序在 0x80 前一条
+    //   恰好是空指令时，它会"顺着掉进"子程序，看起来像是对的 —— 这种错最难查。
+    //   `jal` 才是 `PC = PC + imm`，@label 本来就是为它和陈旧的分支指令准备的。
+    //   （想要 32 位任意地址可达的调用得上 lui+addi+jalr 三条并占用一个临时
+    //     寄存器；jal 的 ±32K 由链接器硬报错兜底，不会静默跑飞，够用。）
+    //   注：C 工具链（QBE 的 myrisc32 后端 emit.c）一直发的就是 `jal ra, r0, @sym`。
+    {"call",  "jal r1, r0, @$l"},
     {"beqz",  "beq $r, r0, @$l"},
     {"bnez",  "bneq $r, r0, @$l"},
     {"push",  "addi r2, r2, -4\nsw $r, r2, 0"},

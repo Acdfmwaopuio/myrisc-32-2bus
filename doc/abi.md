@@ -155,7 +155,9 @@ frame = (frame + 3) & ~3;    // 4 字节对齐
     sw   sp, t0, 0    ; arg5 (e) 在 sp+0
     sw   sp, t1, 4    ; arg6 (f) 在 sp+4
 
-    jalr ra, func, 0  ; 调用 func
+    jal  ra, x0, @func ; 调用 func（**PC 相对**：PC = PC + (func - 本条地址)）
+                       ; ⚠ 别写 `jalr ra, x0, @func`：jalr 的基址是**寄存器**，
+                       ;   那样 PC 会变成 "func - 本条地址"，调用点不在 0 就跳错
 
     subi sp, sp, -8   ; 释放参数区 (SP += 8)
 ```

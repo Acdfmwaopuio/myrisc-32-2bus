@@ -169,6 +169,7 @@ sw t0, -4(sp)           ; mem[sp - 4] = t0（栈操作）
 
 | 助记符 | 格式 | 说明 | 类型 |
 |--------|------|------|------|
+| `jal`  | `jal rd, rs1, offset` | rd = pc + 4, **pc += offset**（PC 相对，rs1 不用） | I-type |
 | `jalr` | `jalr rd, rs1, offset` | rd = pc + 4, pc = rs1 + sext(offset) | I-type |
 | `beq`  | `beq rs1, rs2, offset` | if (rs1 == rs2) pc += offset | SW-type |
 | `bneq` | `bneq rs1, rs2, offset` | if (rs1 != rs2) pc += offset | SW-type |
@@ -180,10 +181,19 @@ sw t0, -4(sp)           ; mem[sp - 4] = t0（栈操作）
 
 **示例**：
 ```asm
-jalr ra, zero, @func    ; 调用 func（ra = 返回地址）
+jal  ra, zero, @func    ; 调用 func（ra = 返回地址）—— **PC 相对，用它**
+jalr ra, t0, 0          ; 间接调用：跳到 t0 里的地址（jalr 的基址是**寄存器**）
+jalr zero, ra, 0        ; 返回（= 伪指令 `ret`）
 beq  a0, zero, @exit    ; if (a0 == 0) goto exit
 bneq t0, zero, @loop    ; if (t0 != 0) goto loop
 ```
+
+> ⚠ `jalr` 的 `@label` 是**陷阱**：`@label` 回填的是 PC 相对偏移 `S − P`，
+> 而 `jalr` 的语义是 `PC = rs1 + imm`（基址是寄存器）。写 `jalr ra, zero, @func`
+> 得到的是 `PC = 0 + (func − 本条地址)`，**调用点不在地址 0 时必然跳错**。
+> 要跳 `@label` 就用 `jal`（PC 相对），要间接跳转就先把地址装进寄存器。
+> 历史：`call` 伪指令 2026-10-02 之前正是这么展开的（见
+> `tools/assembler/src/preprocessor.c` 里 `call` 那条的说明）。
 
 ### 特殊指令
 
@@ -218,7 +228,7 @@ not a0, t0           →  nor a0, t0, r0
 |--------|------|----------|
 | `ret`  | `ret` | `jalr zero, ra, 0` |
 | `jr`   | `jr rs` | `jalr zero, rs, 0` |
-| `call` | `call target` | `jalr ra, zero, @target` |
+| `call` | `call target` | `jal ra, zero, @target` |
 | `beqz` | `beqz rs, label` | `beq rs, zero, @label` |
 | `bnez` | `bnez rs, label` | `bneq rs, zero, @label` |
 
@@ -226,7 +236,7 @@ not a0, t0           →  nor a0, t0, r0
 ```asm
 ret                   →  jalr zero, ra, 0
 jr  t0                →  jalr zero, t0, 0
-call func             →  jalr ra, zero, @func
+call func             →  jal ra, zero, @func
 beqz a0, exit         →  beq a0, zero, @exit
 bnez t0, loop         →  bneq t0, zero, @loop
 ```
@@ -320,10 +330,12 @@ sw   a0, data(zero)     ; mem[data 的绝对地址] = a0
 
 计算相对于当前 PC 的偏移量：`offset = label_addr - pc`
 
-**适用指令**：`addi`, `lw`, `sw`, `beq`, `bneq`, `bgt`, `bge`, `blt`, `ble`, `jalr`
+**适用指令**：`addi`, `lw`, `sw`, `beq`, `bneq`, `bgt`, `bge`, `blt`, `ble`, `jal`
+
+（**不含 `jalr`**：它的基址是寄存器，`@label` 的 PC 相对偏移在它身上没有意义。）
 
 ```asm
-call target             ; 伪指令：jalr ra, zero, @target
+call target             ; 伪指令：jal ra, zero, @target
 beq  a0, zero, @end     ; if (a0 == 0) goto end
 lw   a0, @data(zero)    ; a0 = mem[pc + 4 + (data - (pc + 4))]
 ```

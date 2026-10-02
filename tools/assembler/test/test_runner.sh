@@ -244,6 +244,40 @@ test_pseudo_instructions() {
     fi
     echo 'shr r1, r0, r2' > ${asm_test_prefix}/_pseudo_shr.asm
     expect_ok "shr" -i ${asm_test_prefix}/_pseudo_shr.asm -o ${asm_test_prefix}/_pseudo_shr.hex -f hex
+
+    # call 伪指令：必须展开成 **PC 相对** 的 `jal`，且 @label 解析出的目标要对。
+    #   历史：它曾经是 `jalr r1, r0, @label`。@label 回填的是 PC 相对偏移 S−P
+    #   （见 src/../ldcore.c apply_relocations），而 jalr 的基址是**寄存器**
+    #   （PC = rs1 + imm）—— 于是 PC 变成 `label − 本条地址`，调用点不在地址 0
+    #   就必然跳错；子程序前面恰好是空指令时还会"顺着掉进去"，看着像是对的。
+    #   2026-10-02 改成 `jal r1, r0, @label`。这里做**汇编期**的廉价拦截；
+    #   真跑起来的回归是仓库根的 `make jal-tb`（tops/dbg/prog/jal_call.s
+    #   用的就是 call/ret 伪指令）。
+    cat > ${asm_test_prefix}/_pseudo_call.asm <<'EOF'
+        .org 0x00
+        call foo
+        .org 0x40
+foo:
+        nop
+EOF
+    if expect_ok "call" -i ${asm_test_prefix}/_pseudo_call.asm \
+                      -o ${asm_test_prefix}/_pseudo_call.hex -f hex; then
+        local call_dis
+        call_dis=$("$AS_BIN" -d ${asm_test_prefix}/_pseudo_call.hex 2>/dev/null)
+        if echo "$call_dis" | grep -qE '^[[:space:]]+jal ra,'; then
+            ok "call → jal ra（PC 相对）"
+        else
+            fail "call 没展开成 jal ra（跳转目标会算成 label − 本条地址）"
+            echo "$call_dis" | head -4
+        fi
+        # 0x00 处的 call foo、foo 在 0x40 -> 反汇编应当解析出目标 @0040
+        if echo "$call_dis" | grep -q '@0040'; then
+            ok "call 的目标解析到 @0040"
+        else
+            fail "call 的目标不是 @0040（@label 被当成偏移而不是目标地址）"
+            echo "$call_dis" | head -4
+        fi
+    fi
 }
 
 test_error_handling() {
@@ -345,7 +379,7 @@ done:
        grep -q 'sw r1, r2, 0' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null && \
        grep -q 'lw r11, r2, 0' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null && \
        grep -q 'jalr r0, r1, 0' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null && \
-       grep -q 'jalr r1, r0, @done' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null && \
+       grep -q 'jal r1, r0, @done' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null && \
        grep -q 'beq r5, r0, @done' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null && \
        grep -q 'bneq r5, r0, @done' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null; then
         ok "伪指令 PP 展开"
@@ -363,7 +397,7 @@ end:
     expect_ok "伪指令 (rN 格式)" -i ${asm_test_prefix}/_test_pseudo_rn.asm -o ${asm_test_prefix}/_test_pseudo_rn.hex -f hex
     
     # 指令名作标签 (如 add:)
-    echo '    jalr ra, zero, @add
+    echo '    jal ra, zero, @add
     nop
 add:
     nop' > ${asm_test_prefix}/_test_insn_label.asm
