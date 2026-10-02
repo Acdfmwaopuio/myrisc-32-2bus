@@ -11,12 +11,12 @@
 //                                 +--> hsb_ram
 //
 // ---------------------------------------------------------------------------
-// TX/RX 都用 devices/std-uart 里的标准实现, 不用 devices/uart/*
-//   （devices/uart/ 那份是另一套实验实现, 本原型不依赖它, 也不改动它。）
-//   RX: devices/uart/uart-rx.v 是"单次触发 + 电平检测": 每收一个字节都要重新
+// TX/RX 都用 devices/std-uart 里的标准实现, 不用 legacy/uart/*
+//   （legacy/uart/ 那份是另一套实验实现, 本原型不依赖它, 也不改动它。）
+//   RX: legacy/uart/uart-rx.v 是"单次触发 + 电平检测": 每收一个字节都要重新
 //       武装, 而武装动作本身有延迟, 该偏移会逐字节累积, 所以背靠背的多字节帧
 //       结构上就收不了。见 devices/std-uart/uart_rx_std_impl.v 顶部的说明。
-//   TX: devices/uart/uart-tx.v 的输出是组合的 `assign tx = data_buf[status]`,
+//   TX: legacy/uart/uart-tx.v 的输出是组合的 `assign tx = data_buf[status]`,
 //       status 是 4 位计数器。它在空闲线上从 10(1010) 回到 0(0000) 时多位同时
 //       翻转, 中间态会瞬时选中 data_buf[8] 或 data_buf[2] —— 两者都等于上一个
 //       字节的 data[0]。上一位 data[0] 是 0 时线上就冒出一个窄低脉冲, PC 侧

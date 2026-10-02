@@ -11,11 +11,11 @@
 // 这样在 make just_run 之前就能排掉外壳自身的逻辑错误, 上板只暴露真实的
 // 电气/接线/波特率偏差问题。
 //
-// 依赖: uart_test_top.v + devices/uart/uart-tx.v + devices/uart/uart-rx.v
+// 依赖: uart_test_top.v + legacy/uart/uart-tx.v + legacy/uart/uart-rx.v
 //
 // 编译运行 (在 tops/uart-test 目录, 或 make sim):
 //   iverilog -o /tmp/board_sim.vvp board_sim.v uart_test_top.v \
-//            ../../devices/uart/uart-tx.v ../../devices/uart/uart-rx.v && vvp /tmp/board_sim.vvp
+//            ../../legacy/uart/uart-tx.v ../../legacy/uart/uart-rx.v && vvp /tmp/board_sim.vvp
 //
 // 注意: Verilog-2001 没有 `\r` 转义符, 字符串里写 "\r" 只会得到字母 r。
 //       所以 banner 的期望值用拼接 {..., 8'h0D, 8'h0A} 构造, 不要用转义。

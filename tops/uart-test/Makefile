@@ -1,4 +1,4 @@
-# Tang Nano 20K —— devices/uart 上板验证外壳
+# Tang Nano 20K —— legacy/uart 上板验证外壳
 #
 #   cd tops/uart-test && make          综合+布局布线+打包 (产物默认在 /tmp)
 #   cd tops/uart-test && make build_save=1    同上, 但产物落 build/ 留档
@@ -12,7 +12,7 @@
 # 为什么本文件自带规则、而不 include 根 Makefile
 # ----------------------------------------------
 #   根 Makefile 是 board_srcs = $(rtl_srcs) $(top_src), 而 rtl_srcs 里没有
-#   devices/uart/。rtl_srcs 又是无条件赋值; 更麻烦的是
+#   legacy/uart/。rtl_srcs 又是无条件赋值; 更麻烦的是
 #       $(synth_file): $(board_srcs) $(prog)
 #   这个依赖列表在**解析时**就展开了, 所以在 include 之后覆盖 board_srcs 只会
 #   改到配方里的那一份、改不到依赖, 会留下"改了 uart-tx.v 却不重建"的坑。
@@ -36,7 +36,7 @@ burner      ?= openFPGALoader
 top        := uart_test_top
 top_src    := uart_test_top.v
 cst        := uart_test.cst
-uart_srcs  := $(ROOT)/devices/uart/uart-tx.v $(ROOT)/devices/uart/uart-rx.v
+uart_srcs  := $(ROOT)/legacy/uart/uart-tx.v $(ROOT)/legacy/uart/uart-rx.v
 srcs       := $(top_src) $(uart_srcs)
 
 extra_flags ?=

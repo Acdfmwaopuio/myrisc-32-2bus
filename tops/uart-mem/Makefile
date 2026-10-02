@@ -13,7 +13,7 @@
 # 相对路径以「执行 make 的目录」为基准, 故须在本目录内执行。
 #
 # 与 tops/blinky 的差异只有四处:
-#   1. rtl_srcs 整份换掉: 只要"本原型 + devices/uart/uart-tx + 内存", 不要 CPU。
+#   1. rtl_srcs 整份换掉: 只要"本原型 + legacy/uart/uart-tx + 内存", 不要 CPU。
 #      根 Makefile 里 rtl_srcs 是可覆盖的(?=), 且在 include 之前赋值, 综合规则的
 #      依赖列表(board_srcs)就会用上这一份 —— 不需要在本目录重复一遍综合配方。
 #   2. prog: virt_sram.v 把镜像路径硬编码成 $readmemh("/tmp/main.hex"), 综合配方

@@ -69,7 +69,7 @@
 - 复用你已有的 handshake 总线协议（`agent/握手总线协议.md`），寄存器块天然能当从机挂在 `north_bridge` 后面；
 - 关键是**把"寄存器访问"和"批量流式"分成两条路**：寄存器访问走命令寄存器（几字节一次），批量 dump/load 走 TX/RX FIFO（连续读数，零地址开销）。
 
-> 注意：MCU 的 SPI SCK 与 FPGA 的 27MHz 主时钟**异步**。不要用 SCK 当时钟去驱动逻辑，用你已有的过采样思路（`devices/uart/uart-rx.v` 里 16× 过采样就是同一套技术）：用 FPGA 主时钟去采 SCK 边沿，要求 `f_clk ≥ 4~8 × f_sck`。27MHz / 4 ≈ 6MHz 最稳，27/8 ≈ 3.4MHz 更保守。想跑到 25MHz 就得先把 FPGA 主时钟提高或改用同步并行口。
+> 注意：MCU 的 SPI SCK 与 FPGA 的 27MHz 主时钟**异步**。不要用 SCK 当时钟去驱动逻辑，用你已有的过采样思路（`legacy/uart/uart-rx.v` 里 16× 过采样就是同一套技术）：用 FPGA 主时钟去采 SCK 边沿，要求 `f_clk ≥ 4~8 × f_sck`。27MHz / 4 ≈ 6MHz 最稳，27/8 ≈ 3.4MHz 更保守。想跑到 25MHz 就得先把 FPGA 主时钟提高或改用同步并行口。
 
 ---
 

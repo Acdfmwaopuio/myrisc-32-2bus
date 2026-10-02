@@ -1,6 +1,6 @@
 `timescale 1ns/1ps
 //=============================================================================
-// proto-tb.v -- devices/uart 总线握手协议 + 收发功能验证
+// proto-tb.v -- legacy/uart 总线握手协议 + 收发功能验证
 //
 // 为什么需要这个 tb
 // -----------------
@@ -23,8 +23,8 @@
 //
 // 编译运行 (本文件与同目录其他 *-tb.v 都叫 module tb, 必须单独编译)
 // ------------------------------------------------------------------
-//   iverilog -o /tmp/proto.vvp devices/uart/proto-tb.v \
-//            devices/uart/uart-tx.v devices/uart/uart-rx.v && vvp /tmp/proto.vvp
+//   iverilog -o /tmp/proto.vvp legacy/uart/proto-tb.v \
+//            legacy/uart/uart-tx.v legacy/uart/uart-rx.v && vvp /tmp/proto.vvp
 //
 // 退出码: 全部通过为 0, 有失败为 1 (便于脚本判断)
 //=============================================================================

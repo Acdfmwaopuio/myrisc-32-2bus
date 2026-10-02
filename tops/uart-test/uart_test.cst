@@ -1,4 +1,4 @@
-// Tang Nano 20K 引脚约束 —— devices/uart 上板验证外壳
+// Tang Nano 20K 引脚约束 —— legacy/uart 上板验证外壳
 //
 // 与官方 Sipeed 例程 (t20k-uart-oss/top.cst) 一致:
 //   clk     = pin 4    27 MHz 晶振

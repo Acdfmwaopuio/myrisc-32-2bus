@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""devices/uart 上板测试 —— PC 侧校验（加强版）
+"""legacy/uart 上板测试 —— PC 侧校验（加强版）
 
 配合 tops/uart-test/uart_test_top.v 使用。板上外壳的行为:
 
@@ -22,7 +22,7 @@
 
 为什么必须"发一个等一个"
 ------------------------
-  板上 devices/uart 的 RX 是**单次触发**: 每收一个字节都要重写 addr1=1 重新武装
+  板上 legacy/uart 的 RX 是**单次触发**: 每收一个字节都要重写 addr1=1 重新武装
   (uart-rx.v 状态 0 --req_addr=1--> 状态 1), 而重新武装发生在回显之后。所以连发
   的第二个字节必然被丢 —— E/F 不是在"等它出错", 而是把这个窗口量出来。
 
@@ -484,7 +484,7 @@ def sec_longrun(ser, R, args):
 
 # ===========================================================================
 def main():
-    ap = argparse.ArgumentParser(description="devices/uart 上板测试 (加强版)")
+    ap = argparse.ArgumentParser(description="legacy/uart 上板测试 (加强版)")
     ap.add_argument("--port", default="/dev/ttyUSB1",
                     help="FT2232H 的 UART 通道 (JTAG 是 ttyUSB0, UART 是 ttyUSB1)")
     ap.add_argument("--baud", type=int, default=115200)
