@@ -195,9 +195,12 @@ fixmem(Ref *pr, Fn *fn, FILE *f)
 	if (rtype(r) == RSlot) {
 		s = slot(r, fn);
 		if (s < -32768 || s > 32767) {
-			fprintf(f, "\tli t0, %"PRId64"\n", s);
-			fprintf(f, "\tadd t0, s0, t0\n");
-			*pr = TMP(T0);
+			/* 同样用 gp 当暂存：t0 是可分配的，可能正存着活值。
+			 * （这条路径要求栈偏移超出 16 位，当前程序都够不着，但
+			 *   一旦够着就是静默算错，索性一起改对。） */
+			fprintf(f, "\tli gp, %"PRId64"\n", s);
+			fprintf(f, "\tadd gp, s0, gp\n");
+			*pr = TMP(GP);
 		}
 	}
 }
@@ -247,8 +250,20 @@ emitins(Ins *i, Fn *fn, FILE *f)
 			|| i->op == Osub || i->op == Omul) {
 			con = &fn->con[i->arg[1].val];
 			assert(con->type == CBits);
-			loadcon(con, T0, i->cls, f);
-			i->arg[1] = TMP(T0);
+			/* ⚠ 常量**不能**装进 t0 当暂存。
+			 *
+			 * t0 是**可分配**的（它只在 myrisc32_rsave 里、不在 RGLOB 里），
+			 * 于是 `arg[0]` 或 `to` 完全可能就是 t0 —— 这时 "li t0, c" 会把
+			 * 操作数本身覆盖掉，再发 `xor t0, t0, t0` 结果恒为 0。
+			 * 实测踩到：QBE 把 `!(a < b)`（也就是 C 里的 `a >= b`）lower 成
+			 * `1 ^ (a<b)`，比较结果恰好分到 t0，于是**有符号 `>=` 编出来恒假**，
+			 * `while (v >= n)` 循环一次都不进 —— 除法辅助函数恒返回 0。
+			 * （无符号比较没暴露，是因为结果分到了别的寄存器。）
+			 *
+			 * 改用 gp：它在 RGLOB 里，寄存器分配器**永远不会**分配它，生成
+			 * 代码也从不使用它，所以当暂存绝对安全。 */
+			loadcon(con, GP, i->cls, f);
+			i->arg[1] = TMP(GP);
 		}
 	}
 		/* ⚠ 变量右移（Oshr 且移位量是寄存器）**这个后端不支持**，别去补。

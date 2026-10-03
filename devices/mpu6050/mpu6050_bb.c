@@ -75,6 +75,16 @@
 /* ---- 结果块（block0 里，镜像之外）---- */
 #define RES ((volatile unsigned int *)0x3000)
 
+/* 校准数据。**用固定 RAM 地址而不是全局变量**：这个 C 后端对"具名全局变量
+ * 的直接 load/store"会发汇编器不认的 `<sym>, t0`（见 emit.c 的说明），而指向
+ * 绝对地址的指针没这个问题（RES 一直是这么用的）。
+ *   +0x00..0x08  gyro 零偏（LSB，三轴）
+ *   +0x0C..0x14  accel 失调（LSB，校准时按平放 (0,0,16384) 算）
+ *   +0x18        有效标志 0xCA1 */
+#define CAL ((volatile int *)0x3040)
+#define CAL_MAGIC 0xCA1
+#define CAL_N 128			/* 采样次数（2 的幂方便，但这里用减法除法不依赖它） */
+
 /* ---- 引脚 ---- */
 #define SDA_BIT 2			/* gpio[2] = pin 49 */
 #define SCL_BIT 3			/* gpio[3] = pin 55 */
@@ -110,6 +120,7 @@
 #define ST_WHOAMI_OK 1
 #define ST_WOKE      2
 #define ST_SENSOR_OK 4
+#define ST_CAL       8
 
 /*========================================================================
  * GPIO 位操作（准双向：写 0 拉低 / 写 1 释放）
@@ -420,6 +431,131 @@ static int be16(unsigned char hi, unsigned char lo)
 	return v;
 }
 
+/*========================================================================
+ * 标定换算：全程只用移位 / 加减 / "减法除法"
+ *
+ *   * 默认构建把乘除单元裁掉了（alu.v 的 ifdef USE_MULDIV），所以一个 `*`
+ *     `/` `%` 都不能用；
+ *   * 变量的右移在这个后端也不可靠（见 emit.c 里 Oshr 的注释），所以这里
+ *     一次 `>>`（非常量）都没有。
+ *   被除数最大约 3.3e7、除数都是固定常量，最多几千次减法，27MHz 下仍是
+ *   毫秒级，完全不值得为它上除法器。
+ *========================================================================*/
+
+/* 有符号除法 v / n（n > 0），用反复减法 */
+static int div_r(int v, int n)
+{
+	int q = 0, neg = 0;
+	if (v < 0) {
+		neg = 1;
+		v = 0 - v;
+	}
+	while (v >= n) {
+		v = v - n;
+		q = q + 1;
+	}
+	return neg ? (0 - q) : q;
+}
+
+static int mul10(int v)
+{
+	return (v << 3) + (v << 1);
+}
+
+static int mul1000(int v)
+{
+	return (v << 10) - (v << 4) - (v << 3);
+}
+
+/* 打印一个"十分之一"为单位的带符号数，形如 -1.6 */
+static void uart_tenths(int d)
+{
+	int q, r, neg = 0;
+	if (d < 0) {
+		neg = 1;
+		d = 0 - d;
+	}
+	q = div_r(d, 10);
+	r = d - mul10(q);
+	if (neg)
+		uart_putc('-');
+	uart_dec(q);
+	uart_putc('.');
+	uart_dec(r);
+}
+
+/* 陀螺 LSB -> °/s（默认 ±250°/s 档，131 LSB/(°/s)） */
+static void uart_dps(int lsb)
+{
+	uart_tenths(div_r(mul10(lsb), 131));
+}
+
+/* 加速度 LSB -> mg（默认 ±2g 档，16384 LSB/g） */
+static void uart_mg(int lsb)
+{
+	uart_dec(div_r(mul1000(lsb), 16384));
+}
+
+/* 温度 raw -> °C（T = raw/340 + 36.53），打成一位小数 */
+static void uart_temp(int raw)
+{
+	uart_tenths(div_r(mul10(raw), 340) + 365);
+}
+
+/* 静止校准：陀螺仪求零偏，加速度计按"平放"求失调。1 = 成功。
+ *
+ * ⚠ 校准时必须**静止 + 水平**：加速度计那三项是按"此刻重力是 (0,0,+1g)"
+ *   推出来的。倾斜着校准，失调里就会混进姿态，之后算出来的倾角全错。
+ *   陀螺仪零偏则与姿态无关，只是会随温度漂，所以正经用法是**每次上电校一次**。 */
+static int calibrate(void)
+{
+	int i, k;
+	int gx = 0, gy = 0, gz = 0, ax = 0, ay = 0, az = 0;
+	unsigned char b[14];
+
+	uart_puts("calibrating ");
+	uart_dec(CAL_N);
+	uart_puts(" samples -- keep the board STILL and LEVEL...\r\n");
+
+	for (i = 0; i < CAL_N; i = i + 1) {
+		if (!read_sensors(b)) {
+			uart_puts("read failed (no ACK)\r\n");
+			return 0;
+		}
+		ax = ax + be16(b[0], b[1]);
+		ay = ay + be16(b[2], b[3]);
+		az = az + be16(b[4], b[5]);
+		gx = gx + be16(b[8], b[9]);
+		gy = gy + be16(b[10], b[11]);
+		gz = gz + be16(b[12], b[13]);
+		for (k = 0; k < 2000; k = k + 1) {	/* 隔开约 1ms，别重复读同一帧 */
+		}
+	}
+
+	CAL[0] = div_r(gx, CAL_N);
+	CAL[1] = div_r(gy, CAL_N);
+	CAL[2] = div_r(gz, CAL_N);
+	CAL[3] = div_r(ax, CAL_N);
+	CAL[4] = div_r(ay, CAL_N);
+	CAL[5] = div_r(az, CAL_N) - 16384;	/* 校准时重力应在 +Z */
+	CAL[6] = CAL_MAGIC;
+
+	uart_puts("gyro bias: ");
+	uart_dps(CAL[0]);
+	uart_puts(" ");
+	uart_dps(CAL[1]);
+	uart_puts(" ");
+	uart_dps(CAL[2]);
+	uart_puts(" dps\r\naccel off: ");
+	uart_dec(CAL[3]);
+	uart_puts(" ");
+	uart_dec(CAL[4]);
+	uart_puts(" ");
+	uart_dec(CAL[5]);
+	uart_puts(" LSB\r\n('a' now also prints corrected acc mg / gyr dps)\r\n");
+	return 1;
+}
+
 /* 把 14 字节原始值填进结果块并打印 */
 static void report_sensors(unsigned char *b)
 {
@@ -445,16 +581,35 @@ static void report_sensors(unsigned char *b)
 	uart_dec(az);
 	uart_puts("\r\n");
 
-	/* 温度 = raw/340 + 36.53；这里不做小数（除 340 要用除法器，能用但不必要） */
 	uart_puts("TEMP   raw=");
 	uart_dec(tp);
-	uart_puts("  GYRO x=");
+	uart_puts(" (");
+	uart_temp(tp);
+	uart_puts(" C)\r\n");
+	uart_puts("GYRO   x=");
 	uart_dec(gx);
 	uart_puts(" y=");
 	uart_dec(gy);
 	uart_puts(" z=");
 	uart_dec(gz);
 	uart_puts("\r\n");
+
+	/* 校准过的话再打一行有物理意义的：加速度 mg、角速度 °/s */
+	if (CAL[6] == CAL_MAGIC) {
+		uart_puts("CAL    acc ");
+		uart_mg(ax - CAL[3]);
+		uart_puts(" ");
+		uart_mg(ay - CAL[4]);
+		uart_puts(" ");
+		uart_mg(az - CAL[5]);
+		uart_puts(" mg   gyr ");
+		uart_dps(gx - CAL[0]);
+		uart_puts(" ");
+		uart_dps(gy - CAL[1]);
+		uart_puts(" ");
+		uart_dps(gz - CAL[2]);
+		uart_puts(" dps\r\n");
+	}
 }
 
 /*========================================================================
@@ -522,6 +677,7 @@ void main(void)
 				  "  i  read WHO_AM_I (0x75)\r\n"
 				  "  w  wake (PWR_MGMT_1=0)\r\n"
 				  "  a  read accel/temp/gyro (0x3B..0x48)\r\n"
+				  "  c  calibrate gyro bias / accel offset (keep STILL + LEVEL)\r\n"
 				  "  s  scan I2C bus\r\n"
 				  "  x  soft reset (PWR_MGMT_1=0x80)\r\n"
 				  "  p  print GPIO ODR/IDR (接线自检)\r\n"
@@ -549,6 +705,9 @@ void main(void)
 			} else {
 				uart_puts("read 0x3B: no ACK\r\n");
 			}
+		} else if (c == 'c') {
+			if (calibrate())
+				RES[I_STAT] = RES[I_STAT] | (unsigned int)ST_CAL;
 		} else if (c == 'x') {
 			if (mpu_write(R_PWR_MGMT_1, 0x80))
 				uart_puts("soft reset sent\r\n");
