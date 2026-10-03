@@ -251,6 +251,14 @@ emitins(Ins *i, Fn *fn, FILE *f)
 			i->arg[1] = TMP(T0);
 		}
 	}
+		/* ⚠ 变量右移（Oshr 且移位量是寄存器）**这个后端不支持**，别去补。
+		 * 踩过的坑：以为 R 型 `shr rd, rs1, rs2` 是右移就放它过去 —— 实测
+		 * 它是**左移**：ISA 的移向由 rs2[5] 决定（见 alu.v 的 OP_GSHL），
+		 * 汇编器给 R 型 `shr` 设的 bit21 对 R 型不起作用。后果是
+		 * `(b >> i) & 1` 在 i>0 时恒为 0 —— 一段用变量移位逐位发 I2C 地址的
+		 * C 程序，地址高 7 位全发成 0，任何从机都不 ACK，而且看起来"时序
+		 * 完全正常"。要右移就用**立即数**（`shri`，走 omap 那条），或者写
+		 * 成常量展开。这里保持"寄存器移位量走到 omap 会汇编报错"的响亮失败。 */
 	Table:
 		for (o=0;; o++) {
 			if (omap[o].op == NOp)
@@ -279,9 +287,10 @@ emitins(Ins *i, Fn *fn, FILE *f)
 				rname[addr.val],
 				rname[data.val]);
 		} else if (rtype(addr) == RSlot) {
-			/* Direct store to stack slot (no double indirection) */
+			/* Direct store to stack slot (no double indirection).
+			 * 槽位是相对**帧顶 s0** 的（见序言里 s0 的说明），不能用 sp。 */
 			int off = slot(addr, fn);
-			fprintf(f, "\t%s sp, %s, %d\n",
+			fprintf(f, "\t%s s0, %s, %d\n",
 				i->op == Ostoreb ? "sb" : "sw",
 				rname[data.val], off);
 		} else {
@@ -314,8 +323,9 @@ emitins(Ins *i, Fn *fn, FILE *f)
 				rname[i->to.val],
 				rname[addr.val]);
 		} else if (rtype(addr) == RSlot) {
+			/* 同上：槽位相对帧顶 s0。 */
 			int off = slot(addr, fn);
-			fprintf(f, "\t%s %s, sp, %d\n",
+			fprintf(f, "\t%s %s, s0, %d\n",
 				i->op == Oloadsb || i->op == Oloadub ? "lb" : "lw",
 				rname[i->to.val], off);
 		} else {
@@ -357,10 +367,16 @@ emitins(Ins *i, Fn *fn, FILE *f)
 							rname[addr.val],
 							rname[data.val]);
 					} else if (rtype(addr) == RSlot) {
+						/* 寄存器 -> 栈槽：直接存进槽里。
+						 * ⚠ 原代码是 `lw t0, sp, off; sw t0, data, 0`
+						 * —— 那是把槽内容当**地址**、再往那个地址存，
+						 * 对"槽里放的就是值"完全错。踩过的现象：一个
+						 * `stat |= 1` 的局部量，写用一条路径、读用另一条，
+						 * 更新丢失（banner 明明读到了 WHO_AM_I=0x68，
+						 * 却打印"失败"）。 */
 						int off = slot(addr, fn);
-						fprintf(f, "\tlw t0, sp, %d\n", off);
-						fprintf(f, "\tsw t0, %s, 0\n",
-							rname[data.val]);
+						fprintf(f, "\tsw s0, %s, %d\n",
+							rname[data.val], off);
 					} else {
 						Con *pc = &fn->con[addr.val];
 						if (pc->type == CAddr) {
@@ -395,7 +411,7 @@ emitins(Ins *i, Fn *fn, FILE *f)
 			 *
 			 * 宽度：myrisc32 是 32 位，字/长都发 lw；原代码转成 Oload 之后
 			 * 也是按 lw 发的，所以行为一致。 */
-			fprintf(f, "\tlw %s, sp, %d\n",
+			fprintf(f, "\tlw %s, s0, %d\n",
 				rname[i->to.val], slot(i->arg[0], fn));
 			break;
 		default:
@@ -503,11 +519,19 @@ emitins(Ins *i, Fn *fn, FILE *f)
 		emitf("mv %=, %0", i, fn, f);
 		break;
 	case Oextsb:
-		/* lb + sign extension: andi rd, rs, 0xFF */
-		emitf("andi %=, %0, 0xFF", i, fn, f);
+		/* 原样发的是 `andi rd, rs, 0xFF`，但 **ISA 里没有 andi**：
+		 *   doc/OPCODES.md 的 I 型 ALU 只有 addi / shli(roli) / subi /
+		 *   muliu / diviu / remiu。汇编器遇到 `andi` 直接报
+		 *   "未知指令 'andi'" —— 于是**任何用 char/字符串的 C 程序都编不过**
+		 *   （仓库现有的 C 程序全用 int，所以一直没暴露）。
+		 * 用 R 型 `and` + 后端自己的暂存 t0 合成（Oswap 与 fixmem 已经在
+		 * 这么用 t0）。 */
+		emitf("li t0, 0xFF", i, fn, f);
+		emitf("and %=, %0, t0", i, fn, f);
 		break;
 	case Oextub:
-		emitf("andi %=, %0, 0xFF", i, fn, f);
+		emitf("li t0, 0xFF", i, fn, f);
+		emitf("and %=, %0, t0", i, fn, f);
 		break;
 	case Oextsh:
 		/* shli rd, rs, 16 + shri rd, rd, 16 */
@@ -515,7 +539,12 @@ emitins(Ins *i, Fn *fn, FILE *f)
 		emitf("shri %=, %=, 16", i, fn, f);
 		break;
 	case Oextuh:
-		emitf("andi %=, %0, 0xFFFF", i, fn, f);
+		/* 同样没有 `andi ...,0xFFFF`。注意 `li t0, 0xFFFF` 会被 addi 按
+		 * 16 位**符号扩展**成 -1（掩码失效），所以先取 -1 再逻辑右移 16
+		 * 得到 0x0000FFFF。 */
+		emitf("li t0, -1", i, fn, f);
+		emitf("shri t0, t0, 16", i, fn, f);
+		emitf("and %=, %0, t0", i, fn, f);
 		break;
 	}
 }
@@ -613,7 +642,18 @@ myrisc32_emitfn(Fn *fn, FILE *f)
 	/* save s0 (FP) and ra */
 	fprintf(f, "\tsw sp, s0, %d\n", vsave);
 	fprintf(f, "\tsw sp, ra, %d\n", vsave + 4);
-	fprintf(f, "\taddi s0, sp, %d\n", vsave);
+	/* ⚠ s0 必须指向**帧顶**，不是帧底。
+	 *
+	 * QBE 的槽位偏移（slot()）是相对帧顶的**负数**：slot s ∈ [0,nslot)
+	 * 落在 [s0-4*nslot, s0-4]。原代码 `addi s0, sp, vsave` 把 s0 设成了
+	 * 帧底，于是**每一个溢出到栈槽的局部量都落在已分配帧之外**（比 sp 还低），
+	 * 被调函数一压栈就把它踩掉 —— 症状是"局部变量一多（要溢出）就算错"：
+	 * 实测一个三重循环 + 几个 char 的 C 程序，IDR 读成常数 0、循环下标
+	 * 打印成 2048。dma_e2e.c 那种"全 int、变量刚好都留在寄存器里"的程序
+	 * 不会溢出，所以一直没暴露。
+	 * amd64 后端的 rbp 就是帧顶（`movq %rsp,%rbp` 在 `subq $frame,%rsp` 之前）。
+	 * 变参函数帧顶另有 8 字节 a2/a3 spill 区，所以再往下让 8。 */
+	fprintf(f, "\taddi s0, sp, %d\n", frame - (fn->vararg ? 8 : 0));
 
 	/* callee-save regs */
 	for (pr = myrisc32_rclob, off = vsave + 8; *pr >= 0; pr++) {

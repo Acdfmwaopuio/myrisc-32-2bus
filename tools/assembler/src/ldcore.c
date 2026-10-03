@@ -23,8 +23,15 @@ static uint32_t align_up(uint32_t v, uint32_t a) {
 // 单段程序（现有全部程序都是）cursor 从 0 起、段内最小偏移也是 0，于是
 // base = 0 —— 与引入段之前的行为完全一致。
 static void assign_bases(ObjFile **objs, size_t nobj, const LdOpts *opts) {
+    // ⚠ cursor **必须跨段保留**：段间是 .text → .rodata → .data 连续排布。
+    //   原来 `uint32_t cursor = 0;` 在 for(si) 里面，于是每个段都从 0 开始
+    //   —— 只要程序同时有代码和 .data/.rodata（**任何用字符串字面量或全局
+    //   变量的 C 程序**），两个段就都落在地址 0，build_image 按顺序追加之后
+    //   后者把前者的字节覆盖掉，镜像里 0 处是字符串数据而不是 _start，
+    //   一复位就执行数据。单段程序（现有手写汇编都是）cursor 仍从 0 起、
+    //   base 仍是 0，行为一字不变。
+    uint32_t cursor = 0;
     for (int si = 0; si < SEC_COUNT; si++) {
-        uint32_t cursor = 0;
         if (opts && opts->base_set[si]) cursor = opts->base[si];
         for (size_t o = 0; o < nobj; o++) {
             Section *s = &objs[o]->secs[si];
