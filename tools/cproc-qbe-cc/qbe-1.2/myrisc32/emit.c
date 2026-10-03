@@ -332,9 +332,14 @@ emitins(Ins *i, Fn *fn, FILE *f)
 		} else {
 			Con *pc = &fn->con[addr.val];
 			if (pc->type == CAddr) {
-				emitaddr(pc, f);
-				fprintf(f, ", t0");
-				fprintf(f, "\n\t%s t0, %s, 0\n",
+				/* 具名全局（`static int x;` 这种）的**直接**存取。
+				 * 原来发的是 `<sym>, t0` 这种伪指令 —— 本仓库的汇编器
+				 * 并不认识它（早期直接报"未知指令"，现在会被当成别的
+				 * 东西静默放过，编出来的结果就是错的）。改成标准两步：
+				 * 先把符号地址载进 gp，再按 [gp+0] 间接存取。
+				 * gp 在 RGLOB 里，寄存器分配器永远不会分配它。 */
+				loadaddr(pc, "gp", f);
+				fprintf(f, "\t%s gp, %s, 0\n",
 					i->op == Ostoreb ? "sb" : "sw",
 					rname[data.val]);
 			} else {
@@ -367,9 +372,9 @@ emitins(Ins *i, Fn *fn, FILE *f)
 		} else {
 			Con *pc = &fn->con[addr.val];
 			if (pc->type == CAddr) {
-				emitaddr(pc, f);
-				fprintf(f, ", t0");
-				fprintf(f, "\n\t%s t0, %s, 0\n",
+				/* 同 Ostore：具名全局的直接读，先把地址载进 gp。 */
+				loadaddr(pc, "gp", f);
+				fprintf(f, "\t%s %s, gp, 0\n",
 					i->op == Oloadsb || i->op == Oloadub ? "lb" : "lw",
 					rname[i->to.val]);
 			} else {
@@ -416,9 +421,9 @@ emitins(Ins *i, Fn *fn, FILE *f)
 					} else {
 						Con *pc = &fn->con[addr.val];
 						if (pc->type == CAddr) {
-							emitaddr(pc, f);
-							fprintf(f, ", t0");
-							fprintf(f, "\n\tsw t0, %s, 0\n",
+							/* 同 Ostore：具名全局的直接存。 */
+							loadaddr(pc, "gp", f);
+							fprintf(f, "\tsw gp, %s, 0\n",
 								rname[data.val]);
 						} else {
 							die("invalid store addr");

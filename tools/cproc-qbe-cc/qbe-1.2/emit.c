@@ -12,7 +12,12 @@ emitlnk(char *n, Lnk *l, int s, FILE *f)
 	static char *sec[2][3] = {
 		[0][SecText] = ".text",
 		[0][SecData] = ".data",
-		[0][SecBss] = ".bss",
+		/* 本仓库的汇编器只有 .text/.rodata/.data 三个段，**没有 .bss**
+		 * （见 tools/assembler/src/object.h 的 SecId）。原来这里发 .bss，
+		 * 汇编器不认识就直接忽略，于是未初始化的全局量既不占空间也没有
+		 * 初值 —— 具名全局变量整个是坏的。映射到 .data，让 .fill 出来的
+		 * 0 真正进镜像。 */
+		[0][SecBss] = ".data",
 		[1][SecText] = ".abort \"unreachable\"",
 		[1][SecData] = ".section .tdata,\"awT\"",
 		[1][SecBss] = ".section .tbss,\"awT\"",
@@ -107,13 +112,24 @@ emit_str_as_bytes(FILE *f, const char *s)
 	if (col >= 0) fputc('\n', f);
 }
 
+/* 本仓库的汇编器没有 `.fill`，只有 `.byte`；把 N 个零字节摊成 N 行。
+ * 同时它也没有 `.short`/`.quad`（只支持 b/w/l），但当前用不到。 */
+static void
+emitfillz(int64_t n, FILE *f)
+{
+	int64_t i;
+
+	for (i = 0; i < n; i++)
+		fprintf(f, "\t.byte 0\n");
+}
+
 void
 emitdat(Dat *d, FILE *f)
 {
 	static char *dtoa[] = {
 		[DB] = "\t.byte",
 		[DH] = "\t.short",
-		[DW] = "\t.int",
+		[DW] = "\t.word",	/* 汇编器没有 `.int`，`.word` 就是 4 字节小端 */
 		[DL] = "\t.quad"
 	};
 	static int64_t zero;
@@ -126,20 +142,20 @@ emitdat(Dat *d, FILE *f)
 	case DEnd:
 		if (zero != -1) {
 			emitlnk(d->name, d->lnk, SecBss, f);
-			fprintf(f, "\t.fill %"PRId64",1,0\n", zero);
+			emitfillz(zero, f);
 		}
 		break;
 	case DZ:
 		if (zero != -1)
 			zero += d->u.num;
 		else
-			fprintf(f, "\t.fill %"PRId64",1,0\n", d->u.num);
+			emitfillz(d->u.num, f);
 		break;
 	default:
 		if (zero != -1) {
 			emitlnk(d->name, d->lnk, SecData, f);
 			if (zero > 0)
-				fprintf(f, "\t.fill %"PRId64",1,0\n", zero);
+				emitfillz(zero, f);
 			zero = -1;
 		}
 		if (d->isstr) {
