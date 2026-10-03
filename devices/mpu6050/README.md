@@ -1,0 +1,141 @@
+# devices/mpu6050 —— 软件位翻转 I2C 驱动 MPU6050（用户串口交互）
+
+阶段 0：不写任何 RTL，用 CPU 在 GPIO 上翻 I2C 位，先把真实从机打通，并通过
+**用户串口**（`uart_dev`，pin73/74）收发数据。
+
+## 文件
+
+| 文件 | 作用 |
+|---|---|
+| `mpu6050_bb.c` | 主程序：位翻转 I2C 主机 + 用户串口交互菜单。**这是要上板跑的那支**。 |
+| `i2c_find.c` | 排查用：打印 8 根 GPIO 的空闲电平，并遍历所有 (SCL,SDA) 引脚对扫总线。 |
+| `../../tops/dbg/i2c_probe.py` | 主机侧排查：用 DM 直接 LB/SB GPIO 寄存器位翻转（不写程序、不下载）。 |
+
+## 怎么跑
+
+```bash
+# 1) 编译并下载（走调试口 /dev/ttyUSB1，不重新综合、不烧板）
+python3 tops/dbg/dbg_host.py --port /dev/ttyUSB1 \
+    --prog devices/mpu6050/mpu6050_bb.c --secs 60
+
+# 2) 用用户串口交互（CH340；端口号会漂，用 by-id 认）
+#    usb-1a86_USB_Serial-if00-port0
+python3 - <<'PY'
+import serial, time
+s = serial.Serial("/dev/ttyUSB2", 115200, timeout=0.3)
+time.sleep(0.5); print(s.read(4096).decode('utf-8', 'replace'))
+s.write(b"s"); time.sleep(1.0); print(s.read(4096).decode('utf-8', 'replace'))
+PY
+```
+
+板子上的比特流必须是带 `-D USE_USART` 的那份（`tops/dbg/build/pnr_uart_muldiv.log`
+里记录的就是），否则用户串口被整块裁掉。
+
+### 交互命令
+
+| 键 | 作用 |
+|---|---|
+| `i` | 读 WHO_AM_I(0x75) |
+| `w` | 唤醒（PWR_MGMT_1 ← 0） |
+| `a` | 读加速度/温度/陀螺（0x3B..0x48 一次连读 14 字节） |
+| `s` | 扫总线（0x08..0x77） |
+| `x` | 软复位（PWR_MGMT_1 ← 0x80） |
+| `p` | 打印 GPIO 的 ODR/IDR（接线自检） |
+| `h`/`?` | 帮助 |
+
+另外程序把结果写进 RAM 的 `0x3000`（8 个字；必须在程序映像之外——
+映像约 5.7K，早先放 `0x0F00` 会盖住自己的代码），主机 HALT 之后可直接读回来核对，
+不依赖串口：`+00` WHO_AM_I、`+04` 是否 ACK、`+08..` 加速度/温度/陀螺、`+1C` 状态位。
+
+## 接线与电气（重要）
+
+```
+MPU6050            Tang Nano 20K (tops/dbg/dbg.cst)
+  SDA  ->  gpio[2] = FPGA pin 49
+  SCL  ->  gpio[3] = FPGA pin 55
+  VCC  ->  3.3V            ← 必须确认！
+  GND  ->  GND             ← 必须确认！
+  AD0  ->  GND（地址 0x68；接高是 0x69，程序的 's' 两个都能扫到）
+```
+
+* `.cst` 里 8 根 gpio **全部 `PULL_MODE=NONE`，板上没有内部上拉**，I2C 的上拉
+  必须来自从机模块自带（GY-521 一般有 4.7k）或外部电阻。
+* 空闲时 `p` 命令应打印 **IDR 的 bit2/bit3 = 1**（即 SDA/SCL 都被上拉到高）。
+  实测本板 2026-10-03：`IDR=0x0e`（bit1/2/3 为高），说明上拉在。
+* 8 根脚的球号/丝印对应：`gpio[0]=79, [1]=86, [2]=49, [3]=55, [4]=48,
+  [5]=51, [6]=54, [7]=56`。**排针丝印的"第几个脚"和这些编号不是一回事**，
+  接线时要按球号核。
+
+## 当前状态（2026-10-03）：**通了**
+
+板上实测（`SDA=pin49/gpio[2]`、`SCL=pin55/gpio[3]`、AD0 接地）：
+
+```
+banner: WHO_AM_I(0x75) = 0x68  OK (MPU6050)
+'p'  ODR=0xff  IDR=0xde
+'i'  WHO_AM_I = 0x68  OK
+'s'  scan: 0x68
+'a'  ACCEL x=-320 y=40 z=15160
+     TEMP raw=-2928（≈27.9C） GYRO x=-204 y=46 z=0
+结果块 0x3000: who=0x68 who_ok=1 accel_z=0x4000(=16384, 1g)
+```
+
+对调 SDA/SCL 分配则 `no ACK`（符合预期，说明扫描是有效的）。**接线一直是对的。**
+
+### 卡了半天的真正原因：变量右移被编成左移
+
+`i2c_wbyte` 原来写的是
+
+```c
+for (i = 7; i >= 0; i = i - 1)
+    i2c_wbit((int)((b >> i) & 1u));      /* ← i 是变量 */
+```
+
+而这个 C 后端把"寄存器移位量"编成了**左移**（ISA 的移向由 `rs2[5]` 决定，
+R 型 `shr` 实测不右移）。于是发出去的 I2C 地址字节**高 7 位全是 0**，
+任何从机都不会 ACK —— 现象却是"时序、电气、上拉样样正常，就是没人应答"，
+所以一直在查接线和供电。**排查思路的教训**：当"电气全对但协议无响应"时，
+先把**实际发出去的字节**打出来核对（哪怕用一个 GPIO 当调试位），
+不要只验证引脚电平。
+
+修法：`i2c_wbyte` 改成常量展开（见下面工具链那张表里 `Oshr` 一行），
+并把 `uart_hex` 也从变量移位改成常量展开——正因如此，之前 `p` 打印的
+`ODR=0x0f` 其实是 `0xff` 被 `uart_hex` 打错了，一度误判成"只存低 4 位"。
+
+## 这次的工具链修复（为了让 C 写得动这段程序）
+
+C 工具链此前只被"全 int、无字符串、变量都留在寄存器里"的程序覆盖过。写这个
+程序时连撞三个真 bug，都在 `tools/` 里修了（每个都写了"为什么"的注释）：
+
+| 位置 | 问题 | 现象 |
+|---|---|---|
+| `myrisc32/emit.c` `Oextsb/Oextub/Oextuh` | 发了 ISA 里不存在的 `andi` | 任何用 `char`/字符串的 C 程序**汇编不过** |
+| `myrisc32/emit.c` 序言/`RSlot`（`Oload`/`Ostore`） | `s0` 是帧底，而槽位偏移是相对帧顶的负数 | **溢出到栈槽的局部量落在帧外**，一调用被调函数就被踩；症状是"变量一多就算错" |
+| `myrisc32/emit.c` `Ocopy` 的栈槽路径 | ① 寄存器→槽发成了"从槽取指针、再往那个地址存"；② 另一条用 `sp` 而不是 `s0` | 同一个局部量**写用一条路、读用另一条**，更新丢失 —— 实测 `stat \|= 1` 之后判断仍为假，串口 banner 打"WHO_AM_I 失败"、同一轮 DM 读结果块却写着 `who_ok=1` |
+| `assembler/src/ldcore.c` `assign_bases` | `cursor` 被每段重置为 0 | `.text`/`.rodata`/`.data` **都落在地址 0**，数据覆盖代码，复位后执行数据 |
+
+另外**确认了一条限制**（补了注释，没去"修"）：**变量右移不支持**。
+`Oshr` 遇到寄存器移位量时，omap 会发 `shri rd, rs, reg`，汇编器把 `reg`
+当符号解析、**响亮报错**——这是刻意的，比悄悄编错好。要右移就用立即数
+（`shri`）或常量展开。
+
+修完后，既有回归仍全过：
+`bash test-instr/autotest/run.sh`（19 条 I/R）与
+`bash test-instr/autotest/run_dma_c.sh`（C 工具链端到端）都是 PASS。
+
+**仍未修**：`i2c_find.c` 里"运行期把引脚号当参数传"的路径仍不稳（扫描结果
+偏乐观），所以那份排查程序只有"空闲电平"一节可信。接线排查请以 `p` 命令 +
+DM 的 `i2c_probe.py` 为准。
+
+## 寄存器（MPU6050）
+
+| 偏移 | 名字 | 说明 |
+|---|---|---|
+| 0x19 | SMPLRT_DIV | 采样率分频 |
+| 0x1A | CONFIG | DLPF |
+| 0x1B/0x1C | GYRO_CONFIG / ACCEL_CONFIG | 量程 |
+| 0x3B..0x40 | ACCEL_XOUT_H.. | 加速度 6 字节（大端） |
+| 0x41..0x42 | TEMP_OUT | 温度 2 字节 |
+| 0x43..0x48 | GYRO_XOUT_H.. | 陀螺 6 字节 |
+| 0x6B | PWR_MGMT_1 | bit6=SLEEP，复位值 0x40（睡着的） |
+| 0x75 | WHO_AM_I | 固定 0x68 |
