@@ -1,36 +1,46 @@
 /*=============================================================================
- * i2c_find.c -- 找出 I2C 从机到底接在**哪两根** GPIO 上（v2：改写以避开栈溢出）
+ * i2c_find.c -- 用软 I2C 库遍历 (SCL,SDA) 引脚对，找出从机接在哪两根上
  *
  *   python3 tops/dbg/dbg_host.py --port /dev/ttyUSB1 \
  *       --prog devices/mpu6050/i2c_find.c --secs 30
- *
- * 输出走用户串口（CH340，115200）。
- *
- * v1 为什么坏了（值得记下）
- * ------------------------
- *   v1 把三重循环全塞在 main 里，活跃变量多到触发**栈槽溢出**，而这个 C 后端
- *   的溢出槽寻址是错的（s0 被设成帧底，槽位偏移却是相对帧顶的负数 —— 溢出量
- *   落在已分配帧之外，一调用被调函数就被踩）。症状：IDR 恒读成 0、循环下标
- *   打印成 2048。修法两条：① 把后端修对（改动面大，未做）；② **别溢出**
- *   —— 本版把每对引脚的扫描拆成独立小函数，main 里只留两个循环变量。
- *
- * 它还避开了一个坑：**变量移位**（`x >> i`，i 是变量）走的是后端新补的
- * `shr rd, rs, rs2` 路径；虽然汇编器把它编对了，但为了少依赖一条链路，
- * 这里用"循环右移 1 位"实现取某一位。
+ *   # 输出走用户串口（CH340，115200）
  *
  * 干什么
  * ------
- *   1. 8 根脚全释放，逐根打印 IDR（释放时为 1 = 有外部上拉，SDA/SCL 必在其中）；
- *   2. 遍历所有有序对 (scl,sda)，各扫 0x08..0x77，打印命中的 (引脚, 地址)。
+ *   1. 8 根脚全释放，逐根打印 IDR —— **释放时为 1 的脚就是有外部上拉的脚**；
+ *   2. 遍历所有有序对 (scl, sda)、scl≠sda，**跳过电气上不成立的对**（见下），
+ *      各扫 0x08..0x77。从机接在这 8 根里的任意两根上、且已上电，就会打印
+ *      "FOUND scl=.. sda=.. addr=.."。
+ *
+ * ⚠ 为什么必须检查"两根线在释放时都读高"
+ * ---------------------------------------
+ *   本板 .cst 里 8 根 gpio 全是 PULL_MODE=NONE。**没有上拉的脚，ODR 释放后
+ *   是悬空的、电平随机**：实测 gpio[4] 空闲时读 1、被 I2C 折腾几下之后又读 0。
+ *   而 I2C 的 ACK 判据就是"读 SDA 是否为低"，悬空脚读 0 会被当成 ACK ——
+ *   于是每一对引脚都"扫得到所有地址"，结果全是假的。
+ *   所以这里先用库的 si2c_lines_ok() 过一遍：两根线释放后都读 1 才扫。
+ *
+ * 用在哪
+ * ------
+ *   板上 .cst 里的 79/86/49/55/48/51/54/56 是 **FPGA 球号**，和排针丝印上的
+ *   位置编号不是一回事。按丝印接完线却怎么都不 ACK 时，跑这个把"到底在哪
+ *   两根"测出来。
+ *
+ *   ⚠ 它会驱动全部 8 根脚（含 WS2812 / I2S / LCD 那几根）。只适合排查接线。
+ *
+ *   ⚠⚠ 而且**乱扫会把真器件喂坏**：当 SCL/SDA 用了错的引脚时，真器件那条总线
+ *   上会出现一堆"SCL 高时 SDA 乱跳"的假 START/STOP 序列。实测跑完一轮之后
+ *   MPU6050 会一直不应答，**连总线恢复到空闲高也救不回来，必须给从机断电重上电**。
+ *   所以：① 尽量在**刚上电时先跑它**；② 跑完发现主程序报 no ACK 时，先给从机
+ *   断电重上电再判断，别急着怀疑代码。
  *===========================================================================*/
 
-#define GPIO_ODR  (*(volatile unsigned int *)(-0x800))
-#define GPIO_IDR  (*(volatile unsigned int *)(-0x7FC))
+#define SI2C_DLY 8
+#include "../soft-i2c/soft_i2c.h"
+
 #define UART_DATA (*(volatile unsigned int *)(-0xC00))
 #define UART_DIV  (*(volatile unsigned int *)(-0xBFC))
 #define UART_STAT (*(volatile unsigned int *)(-0xBF8))
-
-#define DLY 8
 
 static void putc_(int c)
 {
@@ -85,102 +95,21 @@ static void dec(int v)
 	}
 }
 
-/* 位掩码用**常量查表**：运行期移位/循环在有的路径上不稳，这里干脆展开。
- * （gpio_w 只有 8，8 个常量分支最稳。） */
-static unsigned int mask_of(int b)
-{
-	if (b == 0) return 1u;
-	if (b == 1) return 2u;
-	if (b == 2) return 4u;
-	if (b == 3) return 8u;
-	if (b == 4) return 16u;
-	if (b == 5) return 32u;
-	if (b == 6) return 64u;
-	return 128u;
-}
-
-static int get_bit(int b)
-{
-	unsigned int v = GPIO_IDR;
-	unsigned int m = mask_of(b);
-	return (v & m) != 0 ? 1 : 0;
-}
-
-static void set_bit(int b, int v)
-{
-	unsigned int m = mask_of(b);
-	unsigned int o = GPIO_ODR;
-	if (v)
-		o = o | m;
-	else
-		o = o & ~m;
-	GPIO_ODR = o;
-}
-
-static void dly(void)
-{
-	volatile unsigned int i;
-	for (i = 0; i < DLY; i = i + 1) {
-	}
-}
-
-/* ---- I2C 位级（引脚号运行期传入）---- */
-static void i2c_start(int scl, int sda)
-{
-	set_bit(sda, 1); set_bit(scl, 1); dly();
-	set_bit(sda, 0); dly();
-	set_bit(scl, 0); dly();
-}
-
-static void i2c_stop(int scl, int sda)
-{
-	set_bit(sda, 0); dly();
-	set_bit(scl, 1); dly();
-	set_bit(sda, 1); dly();
-}
-
-static void wbit(int scl, int sda, int b)
-{
-	set_bit(sda, b); dly();
-	set_bit(scl, 1); dly();
-	set_bit(scl, 0); dly();
-}
-
-static int rbit(int scl, int sda)
-{
-	int v;
-	set_bit(sda, 1); dly();
-	set_bit(scl, 1); dly();
-	v = get_bit(sda);
-	set_bit(scl, 0); dly();
-	return v;
-}
-
-static int wbyte(int scl, int sda, unsigned int b)
-{
-	/* 变量位移：方向由移位量 bit5 决定，emit.c 会补上（详见 mpu6050_bb.c） */
-	int i;
-	for (i = 7; i >= 0; i = i - 1)
-		wbit(scl, sda, (int)((b >> i) & 1u));
-	return rbit(scl, sda) == 0 ? 1 : 0;
-}
-
-static int probe(int scl, int sda, unsigned int a)
-{
-	int ok;
-	i2c_start(scl, sda);
-	ok = wbyte(scl, sda, (a << 1) | 0u);
-	i2c_stop(scl, sda);
-	return ok;
-}
-
-/* 一对引脚的整轮扫描：小函数，活跃变量只有 a / n，不溢出 */
+/* 扫一对引脚：返回命中的地址个数；电气上不成立（有脚没上拉）返回 -1。 */
 static int scan_pair(int scl, int sda)
 {
 	int a, n = 0;
-	GPIO_ODR = 0xFF;
+
+	/* 先把 8 根脚**全部**释放：上一对扫完可能把别的脚留在拉低状态，
+	 * 而真器件正好挂在其中某根上的话，会被再次拽住（甚至卡在半事务里）。 */
+	SI2C_GPIO_ODR = 0xFF;
+	si2c_config(scl, sda, SI2C_DLY);
+	si2c_init();
+	if (!si2c_lines_ok())
+		return -1;		/* 悬空脚会被误判成 ACK，直接跳过 */
+	puts_("  try scl=gpio["); dec(scl); puts_("] sda=gpio["); dec(sda); puts_("]\r\n");
 	for (a = 0x08; a < 0x78; a = a + 1) {
-		if (probe(scl, sda, (unsigned int)a)) {
+		if (si2c_probe((unsigned char)a)) {
 			puts_("  FOUND scl=gpio["); dec(scl);
 			puts_("] sda=gpio["); dec(sda);
 			puts_("] addr=0x"); hex2((unsigned int)a);
@@ -196,33 +125,43 @@ static void show_idle(void)
 	int i;
 	puts_("idle (ODR=FF) IDR per pin:\r\n");
 	for (i = 0; i < 8; i = i + 1) {
-		puts_("  gpio["); dec(i); puts_("] = "); dec(get_bit(i));
+		puts_("  gpio["); dec(i); puts_("] = ");
+		dec((int)((SI2C_GPIO_IDR >> i) & 1u));
 		puts_("\r\n");
 	}
 }
 
 void main(void)
 {
-	int i, j, n = 0;
+	int i, j, n = 0, skipped = 0, r;
 
 	UART_DIV = 233;
-	GPIO_ODR = 0xFF;
+	SI2C_GPIO_ODR = 0xFF;		/* 8 根脚全部释放 */
 
-	puts_("\r\n=== I2C pin finder v2 ===\r\n");
+	puts_("\r\n=== I2C pin finder（用 soft_i2c 库）===\r\n");
 	show_idle();
 
-	puts_("scanning all pin pairs, addr 0x08..0x77 ...\r\n");
+	puts_("scanning pin pairs with both lines pulled up, addr 0x08..0x77 ...\r\n");
+	n = scan_pair(3, 2);			/* 先单独试已知好的一对 */
+	puts_("  [only 3,2] hits="); dec(n); puts_("\r\n");
 	for (i = 0; i < 8; i = i + 1) {
 		for (j = 0; j < 8; j = j + 1) {
-			if (i != j)
-				n = n + scan_pair(i, j);
+			if (i == j)
+				continue;
+			r = scan_pair(i, j);
+			if (r < 0)
+				skipped = skipped + 1;
+			else
+				n = n + r;
 		}
 	}
 	if (n == 0)
-		puts_("  (no device on any pin pair)\r\n");
-	puts_("done, hits = "); dec(n); puts_("\r\n");
+		puts_("  (no device on any usable pin pair)\r\n");
+	puts_("done, hits = "); dec(n);
+	puts_(", skipped pairs = "); dec(skipped);
+	puts_("\r\n");
 
-	GPIO_ODR = 0xFF;
+	SI2C_GPIO_ODR = 0xFF;
 	for (;;) {
 	}
 }

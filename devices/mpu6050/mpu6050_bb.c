@@ -37,11 +37,11 @@
  *
  * 时序
  * ----
- *   一个位 = SDA 建立 -> SCL 拉高（从机在此采样）-> SCL 拉低。
- *   每个半周期由 I2C_DLY 个空转循环拖住。按仓库实测（tops/dbg/prog/
- *   led_flow_c.c 文件头）：微码约 9.5 拍/指令，一个最简单的循环约几十拍/圈。
- *   I2C_DLY 取小值即可 —— **I2C 没有最低时钟频率**，宁可慢也别超 400kHz。
- *   实测本程序在板上能正常读写 MPU6050（见 2026-10-03 的板上记录）。
+ *   位翻转的时序、开漏语义、总线恢复**都在软 I2C 库里**
+ *   （`devices/soft-i2c/soft_i2c.h`），本文件只负责 MPU6050 的寄存器语义、
+ *   标定换算和串口菜单。速度旋钮是库里的 `SI2C_DLY`（每个半周期空转圈数）——
+ *   **I2C 没有最低时钟频率**，宁可慢也别超 400kHz。
+ *   实测本程序在板上能正常读写 MPU6050（见 README 的板上记录）。
  *
  * 结果块（给主机 DM 侧核对，不依赖用户串口）
  * ------------------------------------------
@@ -87,17 +87,16 @@
 #define CAL_MAGIC 0xCA1
 #define CAL_N 128			/* 采样次数（2 的幂方便，但这里用减法除法不依赖它） */
 
-/* ---- 引脚 ---- */
-#define SDA_BIT 2			/* gpio[2] = pin 49 */
-#define SCL_BIT 3			/* gpio[3] = pin 55 */
+/* ---- 软 I2C 库（位翻转主机，定义在 devices/soft-i2c/soft_i2c.h）----
+ * 头文件形式：本仓库的 C 工具链一次只编一个 .c，所以库以 static 函数放在
+ * 头里。引脚/速度在 include **之前** 配好。 */
+#define SI2C_SCL_BIT 3			/* gpio[3] = pin 55 */
+#define SI2C_SDA_BIT 2			/* gpio[2] = pin 49 */
+#define SI2C_DLY     8			/* 每个半周期空转圈数；I2C 没有最低频率 */
+#include "../soft-i2c/soft_i2c.h"
 
 /* ---- 从机 ---- */
 #define MPU_ADDR 0x68			/* AD0 接地；接高就是 0x69 */
-
-/* 位周期旋钮：每个半周期空转 I2C_DLY 圈。改大就慢。 */
-#ifndef I2C_DLY
-#define I2C_DLY 8
-#endif
 
 /* MPU6050 寄存器 */
 #define R_SMPLRT_DIV   0x19
@@ -124,194 +123,6 @@
 #define ST_SENSOR_OK 4
 #define ST_CAL       8
 
-/*========================================================================
- * GPIO 位操作（准双向：写 0 拉低 / 写 1 释放）
- *
- * ⚠ 这里**故意不设软件影子变量**（以前有个 `static unsigned int odr_shadow`）：
- *   qbe 的 myrisc32 后端对"具名全局变量的直接 load/store"会发一条
- *   `<符号>, t0` 的伪指令（emit.c 的 emitaddr + ", t0"），而本仓库的汇编器
- *   不认这种写法（报 "未知指令 'odr_shadow'"）。dma_e2e.c 之所以没事，是因为
- *   它全用**指向绝对地址的局部指针**，走的是寄存器间接那条路。
- *   直接回读 ODR 既避开了这个坑，也少一份可能与硬件不同步的影子状态
- *   （gpio_reg 的 ODR 是可回读的，见 devices/gpio_reg.v 的 R_ODR 分支）。
- *   代价是每位多一次 MMIO 读 —— I2C 没有最低时钟频率，慢一点无所谓。
- *========================================================================*/
-static void sda_set(int v)
-{
-	unsigned int o = GPIO_ODR;
-	if (v)
-		o = o | (1u << SDA_BIT);
-	else
-		o = o & ~(1u << SDA_BIT);
-	GPIO_ODR = o;
-}
-
-static void scl_set(int v)
-{
-	unsigned int o = GPIO_ODR;
-	if (v)
-		o = o | (1u << SCL_BIT);
-	else
-		o = o & ~(1u << SCL_BIT);
-	GPIO_ODR = o;
-}
-
-static int sda_get(void)
-{
-	return (int)((GPIO_IDR >> SDA_BIT) & 1u);
-}
-
-static void i2c_dly(void)
-{
-	volatile unsigned int i;
-	for (i = 0; i < I2C_DLY; i = i + 1) {
-	}
-}
-
-/*========================================================================
- * I2C 位级
- *========================================================================*/
-static void i2c_start(void)
-{
-	sda_set(1);
-	scl_set(1);
-	i2c_dly();
-	sda_set(0);			/* SCL 高时 SDA 下降 = START */
-	i2c_dly();
-	scl_set(0);
-	i2c_dly();
-}
-
-static void i2c_stop(void)
-{
-	sda_set(0);
-	i2c_dly();
-	scl_set(1);
-	i2c_dly();
-	sda_set(1);			/* SCL 高时 SDA 上升 = STOP */
-	i2c_dly();
-}
-
-static void i2c_wbit(int b)
-{
-	sda_set(b);			/* SCL 低时改 SDA */
-	i2c_dly();
-	scl_set(1);			/* 从机在这个上升沿采样 */
-	i2c_dly();
-	scl_set(0);
-	i2c_dly();
-}
-
-static int i2c_rbit(void)
-{
-	int v;
-	sda_set(1);			/* 释放，交给从机驱 */
-	i2c_dly();
-	scl_set(1);
-	i2c_dly();
-	v = sda_get();			/* 位中央采样 */
-	scl_set(0);
-	i2c_dly();
-	return v;
-}
-
-/* 返回 1 = 从机 ACK
- *
- * 这里用变量位移（`b >> i`，i 是循环变量）。曾经这行是**错的**：ISA 的移位
- * 方向由移位量自己的 bit5 决定（alu.v 的 OP_GSHL：`shift_sign = p2[5]`），
- * 而后端发 R 型 `shr` 时没人管 bit5，于是它退化成左移 —— 地址字节高 7 位
- * 全发成 0，任何从机都不 ACK，却看起来"时序完全正常"，查了很久接线和供电。
- * 现在 emit.c 会在 R 型变量右移前补上 `gp = 移位量 | 0x20`，已实测正确。 */
-static int i2c_wbyte(unsigned int b)
-{
-	int i;
-	for (i = 7; i >= 0; i = i - 1)
-		i2c_wbit((int)((b >> i) & 1u));
-	return i2c_rbit() == 0 ? 1 : 0;
-}
-
-/* ack=1 表示还要继续读（主发 ACK），0 = 最后一个字节（主发 NACK） */
-static unsigned int i2c_rbyte(int ack)
-{
-	unsigned int v = 0;
-	int i;
-	for (i = 0; i < 8; i = i + 1)
-		v = (v << 1) | (unsigned int)i2c_rbit();
-	i2c_wbit(ack ? 0 : 1);
-	return v;
-}
-
-/* 总线恢复：上电 / CPU 复位时，从机很可能正卡在**半个事务**里（SDA 被它
- * 拽着），这时直接发 START 是无效的 —— 现象就是"启动第一次读必然失败，
- * 之后手敲 'i' 又好了"（实测如此）。标准做法：SDA 放开，打 9 个 SCL 脉冲
- * 把残余位顶出去，再补一个 STOP。 */
-static void i2c_recover(void)
-{
-	int i;
-	volatile unsigned int d;
-
-	sda_set(1);
-	scl_set(1);
-	for (d = 0; d < 20000; d++) {	/* 也顺手等一等上电/复位后的稳定 */
-	}
-	for (i = 0; i < 9; i = i + 1) {
-		scl_set(0);
-		i2c_dly();
-		scl_set(1);
-		i2c_dly();
-	}
-	sda_set(0);			/* SCL 高时 SDA 低->高 = STOP */
-	i2c_dly();
-	scl_set(1);
-	i2c_dly();
-	sda_set(1);
-	i2c_dly();
-}
-
-/*========================================================================
- * MPU6050 事务
- *========================================================================*/
-static int mpu_write(unsigned char reg, unsigned char val)
-{
-	int ok;
-	i2c_start();
-	ok = i2c_wbyte(((unsigned int)MPU_ADDR << 1) | 0u);
-	if (ok)
-		ok = i2c_wbyte(reg);
-	if (ok)
-		ok = i2c_wbyte(val);
-	i2c_stop();
-	return ok;
-}
-
-/* 返回 1 = 整笔成功（地址/寄存器都 ACK 过） */
-static int mpu_read(unsigned char reg, unsigned char *buf, int n)
-{
-	int ok, i;
-	i2c_start();
-	ok = i2c_wbyte(((unsigned int)MPU_ADDR << 1) | 0u);
-	if (ok)
-		ok = i2c_wbyte(reg);
-	if (ok) {
-		i2c_start();		/* repeated start */
-		ok = i2c_wbyte(((unsigned int)MPU_ADDR << 1) | 1u);
-	}
-	if (ok) {
-		for (i = 0; i < n; i = i + 1)
-			buf[i] = (unsigned char)i2c_rbyte(i != n - 1);
-	}
-	i2c_stop();
-	return ok;
-}
-
-static int i2c_probe(unsigned char a)
-{
-	int ok;
-	i2c_start();
-	ok = i2c_wbyte(((unsigned int)a << 1) | 0u);
-	i2c_stop();
-	return ok;
-}
 
 /*========================================================================
  * 用户串口（uart_dev @0xFFFF_F400）
@@ -399,8 +210,21 @@ static int uart_getc(void)
 }
 
 /*========================================================================
- * MPU6050 操作
+ * MPU6050 操作（事务本身交给软 I2C 库）
  *========================================================================*/
+
+/* 写一个寄存器 */
+static int mpu_write(unsigned char reg, unsigned char val)
+{
+	return si2c_write(MPU_ADDR, reg, &val, 1);
+}
+
+/* 从 reg 起连读 n 个字节；返回 1 = 地址/寄存器号都 ACK 过 */
+static int mpu_read(unsigned char reg, unsigned char *buf, int n)
+{
+	return si2c_read(MPU_ADDR, reg, buf, n);
+}
+
 static int whoami(unsigned char *who)
 {
 	return mpu_read(R_WHO_AM_I, who, 1);
@@ -622,7 +446,7 @@ void main(void)
 	GPIO_ODR = 0xFF;		/* 8 根脚全部释放（空闲：SDA/SCL 都被上拉为高） */
 
 	/* 先把可能卡在半事务里的从机拉出来，再开始 */
-	i2c_recover();
+	si2c_init();
 
 	/* ---- 上电自检：读 WHO_AM_I ---- */
 	if (whoami(&who)) {
@@ -720,7 +544,7 @@ void main(void)
 			int n = 0;
 			uart_puts("scan:");
 			for (i = 0x08; i < 0x78; i = i + 1) {
-				if (i2c_probe((unsigned char)i)) {
+				if (si2c_probe((unsigned char)i)) {
 					uart_puts(" 0x");
 					uart_hex((unsigned int)i, 2);
 					n = n + 1;
