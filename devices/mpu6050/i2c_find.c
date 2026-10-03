@@ -158,15 +158,10 @@ static int rbit(int scl, int sda)
 
 static int wbyte(int scl, int sda, unsigned int b)
 {
-	/* 逐位展开：**这个后端的变量右移是坏的**（见 mpu6050_bb.c 同处的说明） */
-	wbit(scl, sda, (int)((b >> 7) & 1u));
-	wbit(scl, sda, (int)((b >> 6) & 1u));
-	wbit(scl, sda, (int)((b >> 5) & 1u));
-	wbit(scl, sda, (int)((b >> 4) & 1u));
-	wbit(scl, sda, (int)((b >> 3) & 1u));
-	wbit(scl, sda, (int)((b >> 2) & 1u));
-	wbit(scl, sda, (int)((b >> 1) & 1u));
-	wbit(scl, sda, (int)((b     ) & 1u));
+	/* 变量位移：方向由移位量 bit5 决定，emit.c 会补上（详见 mpu6050_bb.c） */
+	int i;
+	for (i = 7; i >= 0; i = i - 1)
+		wbit(scl, sda, (int)((b >> i) & 1u));
 	return rbit(scl, sda) == 0 ? 1 : 0;
 }
 

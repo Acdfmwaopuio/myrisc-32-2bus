@@ -266,14 +266,35 @@ emitins(Ins *i, Fn *fn, FILE *f)
 			i->arg[1] = TMP(GP);
 		}
 	}
-		/* ⚠ 变量右移（Oshr 且移位量是寄存器）**这个后端不支持**，别去补。
-		 * 踩过的坑：以为 R 型 `shr rd, rs1, rs2` 是右移就放它过去 —— 实测
-		 * 它是**左移**：ISA 的移向由 rs2[5] 决定（见 alu.v 的 OP_GSHL），
-		 * 汇编器给 R 型 `shr` 设的 bit21 对 R 型不起作用。后果是
-		 * `(b >> i) & 1` 在 i>0 时恒为 0 —— 一段用变量移位逐位发 I2C 地址的
-		 * C 程序，地址高 7 位全发成 0，任何从机都不 ACK，而且看起来"时序
-		 * 完全正常"。要右移就用**立即数**（`shri`，走 omap 那条），或者写
-		 * 成常量展开。这里保持"寄存器移位量走到 omap 会汇编报错"的响亮失败。 */
+		/* 变量右移（Oshr，移位量是寄存器）。
+		 *
+		 * ISA 的移位是**统一移位**，方向由移位量自己的 bit5 决定
+		 * （alu.v）：
+		 *     shift_sign = p2[5];  shift_bits = p2[4:0];
+		 *     OP_GSHL: shift_sign ? p1 >> shift_bits : p1 << shift_bits
+		 * 立即数那条（omap 的 "shri %=, %0, %1"）由**汇编器**把 simm[5]
+		 * 置 1，所以常量右移一直是对的；寄存器那条没人管 bit5，于是
+		 * `shr rd, rs1, rs2` 实际退化成**左移** —— `(b >> i) & 1` 在 i>0
+		 * 时恒为 0。当初一段逐位发 I2C 地址的 C 程序，地址高 7 位全发成
+		 * 0，任何从机都不 ACK，却看起来"时序完全正常"，查了很久接线。
+		 *
+		 * 这里把 bit5 补上：gp = 移位量 | 0x20。gp 在 RGLOB 里，分配器
+		 * 永远不会分配它，当暂存安全（同上面常量那条）。
+		 *
+		 * ⚠ 两点限制，写 C 的人要知道：
+		 *   1. `>>` 是**逻辑**右移（Verilog 对无符号数 `p1 >> shift_bits`），
+		 *      **没有算术右移** —— 负数 `>>` 拿不到符号扩展。
+		 *   2. 移位量 >= 32 是未定义行为（只取 [4:0]），C 里本来也 UB。 */
+		if (i->op == Oshr && rtype(i->arg[1]) == RTmp) {
+			assert(isreg(i->arg[1]));
+			fprintf(f, "\tli gp, 32\n"
+				   "\tor gp, %s, gp\n"
+				   "\tshl %s, %s, gp\n",
+				rname[i->arg[1].val],
+				rname[i->to.val],
+				rname[i->arg[0].val]);
+			return;
+		}
 	Table:
 		for (o=0;; o++) {
 			if (omap[o].op == NOp)
