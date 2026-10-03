@@ -107,7 +107,8 @@ static int scan_pair(int scl, int sda)
 	si2c_init();
 	if (!si2c_lines_ok())
 		return -1;		/* 悬空脚会被误判成 ACK，直接跳过 */
-	puts_("  try scl=gpio["); dec(scl); puts_("] sda=gpio["); dec(sda); puts_("]\r\n");
+	/* 把"真正扫了哪些对"打出来：被跳过的对不算，好让你知道结果覆盖了谁 */
+	puts_("  scan scl=gpio["); dec(scl); puts_("] sda=gpio["); dec(sda); puts_("]\r\n");
 	for (a = 0x08; a < 0x78; a = a + 1) {
 		if (si2c_probe((unsigned char)a)) {
 			puts_("  FOUND scl=gpio["); dec(scl);
@@ -142,8 +143,6 @@ void main(void)
 	show_idle();
 
 	puts_("scanning pin pairs with both lines pulled up, addr 0x08..0x77 ...\r\n");
-	n = scan_pair(3, 2);			/* 先单独试已知好的一对 */
-	puts_("  [only 3,2] hits="); dec(n); puts_("\r\n");
 	for (i = 0; i < 8; i = i + 1) {
 		for (j = 0; j < 8; j = j + 1) {
 			if (i == j)
