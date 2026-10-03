@@ -28,8 +28,18 @@ s.write(b"s"); time.sleep(1.0); print(s.read(4096).decode('utf-8', 'replace'))
 PY
 ```
 
+**更省事：直接用自带的终端**（自动按 by-id 找 CH340，raw 模式，`Ctrl-]` 退出）：
+
+```bash
+python3 devices/mpu6050/mpu6050_term.py          # 需要 pyserial
+```
+
 板子上的比特流必须是带 `-D USE_USART` 的那份（`tops/dbg/build/pnr_uart_muldiv.log`
 里记录的就是），否则用户串口被整块裁掉。
+
+> 小提醒：`dbg.cst` 里 `uart1_rx`（pin74）也是 `PULL_MODE=NONE`。没接上位机时
+> 这根脚悬空，噪声会让程序收到乱字节（表现为自己往外打帮助）。接上 USB-TTL、
+> 或给它一个上拉就安静了。
 
 ### 交互命令
 
