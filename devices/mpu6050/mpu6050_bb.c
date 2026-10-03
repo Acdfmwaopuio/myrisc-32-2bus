@@ -329,10 +329,12 @@ static void uart_puts(char *s)
 		uart_putc((int)*s++);
 }
 
-/* 十六进制打印。**不用乘法，也不用变量右移**：
- *   * 乘除单元在默认构建里被裁掉（alu.v 的 ifdef USE_MULDIV）；
- *   * 变量的右移在这个后端是坏的（见 emit.c 里 Oshr 的注释），
- *     所以这里全部写成**常量移位** + 展开。 */
+/* 十六进制打印。
+ *
+ * 这里用**变量右移**（`v >> i`，i 是循环变量）—— 后端已经支持（emit.c 在
+ * 发 R 型变量右移前会补上方向位 bit5），实物验过。这样比逐位展开短得多。
+ * 只避开乘法：`(digits-1)*4` 写成 `(digits << 2) - 4`，因为乘除单元在默认
+ * 构建里被裁掉（alu.v 的 ifdef USE_MULDIV）。 */
 static void uart_puthex4(int d)
 {
 	if (d < 10)
@@ -343,14 +345,11 @@ static void uart_puthex4(int d)
 
 static void uart_hex(unsigned int v, int digits)
 {
-	if (digits >= 8) uart_puthex4((int)((v >> 28) & 0xFu));
-	if (digits >= 7) uart_puthex4((int)((v >> 24) & 0xFu));
-	if (digits >= 6) uart_puthex4((int)((v >> 20) & 0xFu));
-	if (digits >= 5) uart_puthex4((int)((v >> 16) & 0xFu));
-	if (digits >= 4) uart_puthex4((int)((v >> 12) & 0xFu));
-	if (digits >= 3) uart_puthex4((int)((v >>  8) & 0xFu));
-	if (digits >= 2) uart_puthex4((int)((v >>  4) & 0xFu));
-	uart_puthex4((int)(v & 0xFu));
+	int i, d;
+	for (i = (digits << 2) - 4; i >= 0; i = i - 4) {
+		d = (int)((v >> i) & 0xFu);
+		uart_puthex4(d);
+	}
 }
 
 /* 十进制打印。**不用 `/` `%`**：默认构建把乘除单元裁掉了（alu.v
