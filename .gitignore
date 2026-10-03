@@ -6,7 +6,7 @@
 devices/virt-usart-term/in
 devices/virt-usart-term/out
 tools/mcode_processor/build/
-
+release/
 # 所有构建中间产物目录（仓库根 build/、各板卡目录下的 build/）
 build/
 
