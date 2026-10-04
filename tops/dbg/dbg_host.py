@@ -669,6 +669,12 @@ def main():
                     help="要下载的程序，可重复。接受 .s（汇编）/ .c（走 C 工具链）"
                          "/ .hex（现成镜像）；默认 prog/blink_2x.s 和 prog/blink_half.s")
     ap.add_argument("--secs", type=float, default=5.0, help="每支程序跑多久，默认 5 秒")
+    ap.add_argument("--no-run", action="store_true",
+                    help="下载+校验+RESET 后立刻退出，不等程序跑。适合'程序自己会往"
+                         "用户串口打输出'的场景：主机不用干等，看串口就行")
+    ap.add_argument("--no-verify", action="store_true",
+                    help="跳过**逐字节**回读比对（上万字节时它要几十秒，是迭代里最慢"
+                         "的一段）。BURST_W 的 count/sum16 仍然会校验")
     ap.add_argument("--no-download", action="store_true", help="只验链路与 RAM，不下载程序")
     ap.add_argument("--dark", action="store_true",
                     help="追加判定测试：下载全 0 -> RESET -> LED 应停住不闪（跑完自动恢复）")
@@ -810,15 +816,21 @@ def main():
                 return 1
 
             # ---- [6] 逐字节回读比对 ----
-            diff = []
-            for k, v in enumerate(img):
-                st, dat, _ = d.lb(base + k)
-                if st != ST_OK or (dat & 0xFF) != v:
-                    diff.append("0x%04x: 写 %02x 读 %s" % (base + k, v, dat))
-                    if len(diff) >= 4:
-                        break
-            t.chk(not diff, "逐字节回读：%d 字节全等" % len(img),
-                  "回读不一致（最多列 4 处）：\n        " + "\n        ".join(diff))
+            # ⚠ 这一步是**逐字节**走 lb，一字节一个来回；上万字节的镜像要几十秒，
+            #   是日常迭代里最慢的一段。--no-verify 跳过它（BURST_W 的 count/sum16
+            #   还在，足够挡住绝大多数下载错误）。
+            if args.no_verify:
+                print("    [6] --no-verify：跳过逐字节回读（BURST_W 的 count/sum16 仍已校验）")
+            else:
+                diff = []
+                for k, v in enumerate(img):
+                    st, dat, _ = d.lb(base + k)
+                    if st != ST_OK or (dat & 0xFF) != v:
+                        diff.append("0x%04x: 写 %02x 读 %s" % (base + k, v, dat))
+                        if len(diff) >= 4:
+                            break
+                t.chk(not diff, "逐字节回读：%d 字节全等" % len(img),
+                      "回读不一致（最多列 4 处）：\n        " + "\n        ".join(diff))
 
             if prev is not None:
                 dd = [(k, prev[k] if k < len(prev) else None,
@@ -841,6 +853,12 @@ def main():
                 print("        >>> 请看板子：LED 应该比上电那支**快一倍**")
             else:
                 print("        >>> 请看板子：LED 应该比刚才**慢一倍**")
+            if args.no_run:
+                # 不等了：CPU 已经放开在跑，输出靠用户串口看。
+                # 跳过 [8]（那是 DM 的自检，跟被测程序无关）和下面的 sleep。
+                print("        >>> --no-run：不等了。CPU 已经在跑，"
+                      "输出看用户串口（CH340 / ttyUSB0 @115200）")
+                break
             print("        >>> 跑 %.1f 秒（这期间主机不碰板子）..." % args.secs)
             time.sleep(args.secs)
 
