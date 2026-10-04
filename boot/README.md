@@ -6,6 +6,7 @@
 boot/
   bootloader.c    上电跑的加载器（读卡 -> 搬 0x4000 -> 跳）
   mkboot.sh       bootloader.c -> build/bootloader.hex（可下载 / 可烧成上电镜像）
+  bootcheck.py    上板验整条真实链路，并且**先擦干净 0x4000** 再让它搬
   main.c          示例载荷：4 颗板载 LED 流水
   mkexe.sh        C 源码 -> build/main.exe（**裸二进制**）
   smoke.sh        main.exe -> build/smoke.hex（0x0 跳板 + 0x4000 载荷）
@@ -150,9 +151,25 @@ OK  0x3FF8(s0)=0x00004000  0x3FFC(ra)=0x00004010   <- ra = main 的地址
 RESULT: PASS
 ```
 
-同一招也能验 bootloader：跑完 bootloader（它跳进载荷后在延时循环里打转），
-`halt` 然后读 0x3FF0 起 16 字节，同样能看到 `s0=0x4000 ra=0x4010`，
-PC 落在 0x4000-0x409C 之间。
+同一招也能验 bootloader —— 而且更狠一点：`boot/bootcheck.py` 会**先把 0x4000
+那段擦成 0**，再放开 CPU 让 bootloader 跑一遍，然后才读回来比对。擦过之后还能
+变回来，就只可能是这次从卡上搬过来的（否则"0x4000 里有正确字节"这件事，
+上一次跑留下的也一样成立）。
+
+```
+$ python3 boot/bootcheck.py
+下载 bootloader OK（11710 字节，重传 0 次）
+已把 0x4000 起 256 字节擦成 0（对照组）
+停机后 PC = 0x00004068
+sha256 卡上/本地: ef3ce49030c1b36b / ef3ce49030c1b36b
+载荷栈帧 0x3FF8(s0)=0x00004000  0x3FFC(ra)=0x00004010
+ok   搬过来的字节和本地 main.exe 逐字节一致
+ok   PC=0x00004068 落在载荷段，说明跳过去执行了
+ok   载荷 crt0 的栈帧在（s0=0x4000, ra=0x00004010）
+RESULT: PASS
+```
+
+跑完它会 `reset()` 放开 CPU，所以**退出后 LED 就在流水**。
 
 ## 5. 它站在谁的肩膀上
 
@@ -195,6 +212,9 @@ python3 tops/dbg/dbg_host.py --port /dev/ttyUSB2 \
 
 # 不用 bootloader 直接验载荷
 bash boot/smoke.sh && python3 boot/smoke_check.py
+
+# 验 bootloader 整条链路（擦 0x4000 -> 让它搬 -> 逐字节 + PC + 栈帧）
+python3 boot/bootcheck.py
 ```
 
 ## 7. 还没做 / 下一步
