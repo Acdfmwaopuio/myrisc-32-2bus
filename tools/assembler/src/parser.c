@@ -104,7 +104,36 @@ typedef struct {
     OpType type;
     int64_t imm_val;
     char label[MAX_SYM_LEN];
+    int32_t addend;      // 仅 OP_LABEL 有效，来自 `label + N`
 } Operand;
+
+// 标签后面可选的 `+ N` 后缀 —— 目前唯一的重定位 addend 来源（见 object.h）。
+//
+// 有意只支持"一个非负立即数"这一种形状：`label - 4`、`label + label`、
+// `label + 4 + 8` 都不认。C 编译器生成 `&obj[N]` 只需要这一种，多出来的语法
+// 既没有测试覆盖也没有真实用户，不如让它报语法错而不是悄悄算错。
+// 没写后缀是正常情况（返回 addend=0）。
+static bool parse_addend(Parser *p, int32_t *addend, size_t line) {
+    *addend = 0;
+
+    Token *tok = current_token(p);
+    if (!tok || tok->type != TOK_PLUS) return true;
+    advance(p);
+
+    tok = current_token(p);
+    if (!tok || tok->type != TOK_IMM) {
+        fprintf(stderr, "错误：`+` 后面需要立即数 (行 %zu)\n", line);
+        return false;
+    }
+    if (tok->value.imm_val < 0 || tok->value.imm_val > INT32_MAX) {
+        fprintf(stderr, "错误：重定位偏移 %lld 超出 [0, %d] (行 %zu)\n",
+                (long long)tok->value.imm_val, INT32_MAX, line);
+        return false;
+    }
+    *addend = (int32_t)tok->value.imm_val;
+    advance(p);
+    return true;
+}
 
 static bool parse_operand(Parser *p, Operand *op) {
     Token *tok = current_token(p);
@@ -120,8 +149,9 @@ static bool parse_operand(Parser *p, Operand *op) {
             }
             op->type = OP_LABEL;
             strncpy(op->label, token_label(tok), MAX_SYM_LEN - 1);
+            op->label[MAX_SYM_LEN - 1] = '\0';
             advance(p);
-            return true;
+            return parse_addend(p, &op->addend, tok->line);
             
         case TOK_IMM:
             op->type = OP_IMM;
@@ -233,7 +263,11 @@ static void emit_byte(Parser *p, uint8_t val) {
 // ========== 重定位发射 ==========
 // 断点就是当前段的字节下标（s->count），因为语义处理器是在 emit_byte() 之前
 // 被调用的。立即数位置留 0 当占位，由 ldcore_link() 回填。
-static bool emit_reloc(Parser *p, RelocType type, const char *sym, size_t line) {
+//
+// addend 由 `label + N` 语法给出（parse_addend()），链接器按 (S + addend) 算
+// 目标地址 —— 这是常量下标访问全局数组（`&obj[N]`）能编译正确的前提。
+static bool emit_reloc(Parser *p, RelocType type, const char *sym,
+                       int32_t addend, size_t line) {
     Section *s = &p->obj.secs[p->current_section];
     if (s->nreloc == s->capreloc) {
         size_t ncap = s->capreloc ? s->capreloc * 2 : 16;
@@ -247,7 +281,7 @@ static bool emit_reloc(Parser *p, RelocType type, const char *sym, size_t line) 
     r->bidx = s->count;
     strncpy(r->sym, sym, MAX_SYM_LEN - 1);
     r->sym[MAX_SYM_LEN - 1] = '\0';
-    r->addend = 0;      // v1 恒 0，现有汇编器不支持 `label + N` 操作数
+    r->addend = addend;
     r->line = (uint32_t)line;
     s->nreloc++;
     return true;
@@ -358,20 +392,25 @@ static bool handle_sem_alu_i(Parser *p, uint8_t opcode, uint32_t *instr, size_t 
     tok = current_token(p);
     switch (tok ? tok->type : TOK_EOF) {
         case TOK_AT: {
+            const char *lbl;
+            int32_t add;
             advance(p);
             tok = current_token(p);
             if (!tok || !token_label(tok)) {
                 fprintf(stderr, "错误：期望标签或立即数 (行 %zu)\n", line);
                 return false;
             }
-            if (!emit_reloc(p, REL_PCREL16, token_label(tok), line)) return false;
-            imm = 0;              // 占位，由 ldcore_link() 回填
+            lbl = token_label(tok);
             advance(p);
+            if (!parse_addend(p, &add, line)) return false;
+            if (!emit_reloc(p, REL_PCREL16, lbl, add, line)) return false;
+            imm = 0;              // 占位，由 ldcore_link() 回填
             break;
         }
         case TOK_IDENT:
         case TOK_ERROR: {
             const char *lbl;
+            int32_t add;
             if (tok->type == TOK_IDENT)
                 lbl = token_label(tok);
             else
@@ -380,10 +419,11 @@ static bool handle_sem_alu_i(Parser *p, uint8_t opcode, uint32_t *instr, size_t 
                 fprintf(stderr, "错误：期望标签或立即数 (行 %zu)\n", line);
                 return false;
             }
-            /* lo12 — lui+addi 地址加载时 addi 只需要低 12 位 */
-            if (!emit_reloc(p, REL_LO12, lbl, line)) return false;
-            imm = 0;
             advance(p);
+            if (!parse_addend(p, &add, line)) return false;
+            /* lo12 — lui+addi 地址加载时 addi 只需要低 12 位 */
+            if (!emit_reloc(p, REL_LO12, lbl, add, line)) return false;
+            imm = 0;
             break;
         }
         case TOK_IMM: {
@@ -410,20 +450,25 @@ static bool parse_offset(Parser *p, int16_t *imm, bool lo12_labels, size_t line)
 
     switch (tok ? tok->type : TOK_EOF) {
         case TOK_AT: {
+            const char *lbl;
+            int32_t add;
             advance(p);
             tok = current_token(p);
             if (!tok || !token_label(tok)) {
                 fprintf(stderr, "错误：@ 后需要标签名 (行 %zu)\n", line);
                 return false;
             }
-            if (!emit_reloc(p, REL_PCREL16, token_label(tok), line)) return false;
-            *imm = 0;
+            lbl = token_label(tok);
             advance(p);
+            if (!parse_addend(p, &add, line)) return false;
+            if (!emit_reloc(p, REL_PCREL16, lbl, add, line)) return false;
+            *imm = 0;
             return true;
         }
         case TOK_IDENT:
         case TOK_ERROR: {
             const char *lbl;
+            int32_t add;
             if (tok->type == TOK_IDENT)
                 lbl = token_label(tok);
             else
@@ -432,12 +477,13 @@ static bool parse_offset(Parser *p, int16_t *imm, bool lo12_labels, size_t line)
                 fprintf(stderr, "错误：期望偏移量 (行 %zu)\n", line);
                 return false;
             }
+            advance(p);
+            if (!parse_addend(p, &add, line)) return false;
             // sw 的裸标签走 LO16、lw 的走 LO12 —— 这是既有不一致（见设计文档
             // §4.2），照抄以保字节不变
-            if (!emit_reloc(p, lo12_labels ? REL_LO12 : REL_LO16, lbl, line))
+            if (!emit_reloc(p, lo12_labels ? REL_LO12 : REL_LO16, lbl, add, line))
                 return false;
             *imm = 0;
-            advance(p);
             return true;
         }
         case TOK_IMM:
@@ -585,7 +631,8 @@ static bool handle_sem_branch(Parser *p, uint8_t opcode, uint32_t *instr, size_t
     
     switch (operand.type) {
         case OP_LABEL:
-            if (!emit_reloc(p, REL_PCREL16, operand.label, line)) return false;
+            if (!emit_reloc(p, REL_PCREL16, operand.label, operand.addend, line))
+                return false;
             imm = 0;
             break;
         case OP_IMM:
@@ -657,10 +704,13 @@ static bool handle_sem_lui(Parser *p, uint8_t opcode, uint32_t *instr, size_t li
         const char *lbl = resolve_label_token(tok);
         if (lbl) {
             /* lui rd, label — 取标签绝对地址的高 20 位（hi20 的 +0x800 补偿
-             * 由 ldcore_link() 在回填时施加，见设计文档 §4.2） */
-            if (!emit_reloc(p, REL_HI20, lbl, line)) return false;
-            i.fields.uimm20 = 0;
+             * 由 ldcore_link() 在回填时施加，见设计文档 §4.2）。`label + N`
+             * 的 N 也一起交给链接器，否则常量下标会被丢掉 */
+            int32_t add;
             advance(p);
+            if (!parse_addend(p, &add, line)) return false;
+            if (!emit_reloc(p, REL_HI20, lbl, add, line)) return false;
+            i.fields.uimm20 = 0;
         } else {
             fprintf(stderr, "错误: 期望立即数或标签 (行 %zu)\n", line);
             return false;

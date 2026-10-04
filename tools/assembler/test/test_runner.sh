@@ -291,6 +291,93 @@ test_error_handling() {
     expect_fail ".org 无效参数" "错误" "$AS_BIN" -i ${asm_test_prefix}/_err_org.asm -o /dev/null -f hex
 }
 
+# `label + N` —— 重定位带 addend。
+#
+# 这条语法不是锦上添花：C 编译器访问常量下标的全局数组时发的就是
+# `lui rd, sym+off` / `addi rd, rd, sym+off`。addend 丢了，`&sec[13]` 会被
+# 编成 `&13`（读回随机内存），而且**汇编/链接全程不报错** —— 所以必须有测试
+# 盯住字节层面的编码，光看"能编过"没有意义。
+test_reloc_addend() {
+    bold "=== label + N（重定位 addend）==="
+
+    # sec 落在 0x800，取 sec+8 = 0x808：
+    #   lui  r3, ...      uimm20 = (0x808 + 0x800) >> 12 = 1   -> 05 13 00 00
+    #   addi r3, r3, ...  simm   = 0x808 符号扩展 = -2040(0xF808) -> 01 33 08 F8
+    # 这条同时盯住 HI20 的 +0x800 补偿和 LO12 的符号扩展必须用**加了 addend
+    # 之后**的地址来算 —— 二者不一致就是经典的高位/低位错配。
+    cat > ${asm_test_prefix}/_addend.asm <<'EOF'
+.org 0x0
+    lui r3, sec+8
+    addi r3, r3, sec+8
+.org 0x800
+sec:
+    .byte 0
+EOF
+    local bin="${asm_test_prefix}/_addend.bin"
+    if expect_ok "label+N 汇编" -i ${asm_test_prefix}/_addend.asm -o "$bin"; then
+        local got
+        got=$(od -An -tx1 -N8 "$bin" 2>/dev/null | tr -s ' ' | sed -e 's/^ //' -e 's/ $//')
+        if [ "$got" = "05 13 00 00 01 33 08 f8" ]; then
+            ok "label+N 编码 (HI20/LO12 都用 sec+8)"
+        else
+            fail "label+N 编码 (期望 '05 13 00 00 01 33 08 f8'，实际 '$got')"
+        fi
+    fi
+
+    # 无空格写法 `sec+8` 和带空格 `sec + 8` 必须等价（词法器靠"上一个字符是不是
+    # 标识符字符"区分 `label+N` 和立即数的正号）
+    printf '.org 0x0\n    lui r3, sec + 8\n    addi r3, r3, sec + 8\n.org 0x800\nsec:\n    .byte 0\n' \
+        > ${asm_test_prefix}/_addend_sp.asm
+    local bin2="${asm_test_prefix}/_addend_sp.bin"
+    if expect_ok "label + N（带空格）汇编" -i ${asm_test_prefix}/_addend_sp.asm -o "$bin2"; then
+        local got2
+        got2=$(od -An -tx1 -N8 "$bin2" 2>/dev/null | tr -s ' ' | sed -e 's/^ //' -e 's/ $//')
+        if [ "$got2" = "05 13 00 00 01 33 08 f8" ]; then
+            ok "label + N 与 label+N 编码一致"
+        else
+            fail "label + N 带空格 (期望 '05 13 00 00 01 33 08 f8'，实际 '$got2')"
+        fi
+    fi
+
+    # lw/sw 的内存操作数也要带 addend（LO12 / LO16 两条路）
+    echo 'lw r4, sec+4(sp)
+    sw r4, sec+8(sp)
+.org 0x800
+sec:
+    .byte 0' > ${asm_test_prefix}/_addend_mem.asm
+    expect_ok "lw/sw label+N(sp)" -i ${asm_test_prefix}/_addend_mem.asm -o /dev/null -f hex
+
+    # PC 相对分支的 addend：+4 应当让立即数正好大 4
+    printf '.org 0x0\n    beq r5, r6, @lbl\n    nop\n    nop\nlbl:\n    nop\n' \
+        > ${asm_test_prefix}/_addend_beq0.asm
+    printf '.org 0x0\n    beq r5, r6, @lbl+4\n    nop\n    nop\nlbl:\n    nop\n' \
+        > ${asm_test_prefix}/_addend_beq1.asm
+    local b0="${asm_test_prefix}/_addend_beq0.bin" b1="${asm_test_prefix}/_addend_beq1.bin"
+    if expect_ok "beq @lbl" -i ${asm_test_prefix}/_addend_beq0.asm -o "$b0" && \
+       expect_ok "beq @lbl+4" -i ${asm_test_prefix}/_addend_beq1.asm -o "$b1"; then
+        local w0 w1
+        w0=$(od -An -tu4 -N4 "$b0" 2>/dev/null | tr -d ' ')
+        w1=$(od -An -tu4 -N4 "$b1" 2>/dev/null | tr -d ' ')
+        # 立即数占 bits[31:20]，所以 +4 的差应当是 4 << 20
+        if [ "$((w1 - w0))" -eq $((4 << 20)) ]; then
+            ok "beq @lbl+4 立即数 +4"
+        else
+            fail "beq @lbl+4 (w0=$w0 w1=$w1 差=$((w1 - w0))，期望 $((4 << 20)))"
+        fi
+    fi
+
+    # 只有 `+ 立即数` 一种形状；别的形状必须报错而不是悄悄算错
+    echo '    addi r3, r3, sec+r4' > ${asm_test_prefix}/_addend_bad.asm
+    expect_fail "label+寄存器 报错" "立即数" "$AS_BIN" \
+        -i ${asm_test_prefix}/_addend_bad.asm -o /dev/null -f hex
+
+    # 立即数的正号不能被这次改动吃掉（原来 `+5` 会走成空 lexeme 的 TOK_ERROR）
+    echo '    addi r1, r0, +5' > ${asm_test_prefix}/_pos_imm.asm
+    if expect_ok "正号立即数 +5" -i ${asm_test_prefix}/_pos_imm.asm -o /dev/null -f hex; then
+        :
+    fi
+}
+
 test_hooks() {
     bold "=== 完整流水线 (PP → LEX → PARSE) ==="
     echo '#define BASE_ADDR 0x1000
@@ -345,6 +432,7 @@ test_lexer
 test_pseudo_instructions
 test_error_handling
 test_hooks
+test_reloc_addend
 
 test_abi_pseudo() {
     bold "=== ABI 别名 + 伪指令 ==="

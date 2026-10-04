@@ -20,6 +20,11 @@ typedef enum {
     TOK_AT,
     TOK_LPAREN,  // (   —— RISC-V 风格 load/store: lw rd, imm(rs1)
     TOK_RPAREN,  // )
+    // 标签加常量偏移：`label + N`。和 TOK_GLOBL 同理，必须放在
+    // TOK_DATA..TOK_ALIGN 这个连续区间**之外** —— pass1 的跳读循环用
+    // `>= TOK_DATA && <= TOK_ALIGN` 判断"遇到数据伪指令就收尾"，插进去会让
+    // 每条带偏移的指令都提前结束跳读
+    TOK_PLUS,    // +
     // 数据段伪指令
     TOK_DATA,
     TOK_RODATA,

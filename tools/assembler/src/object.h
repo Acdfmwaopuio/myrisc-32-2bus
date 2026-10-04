@@ -14,9 +14,9 @@
 typedef enum { SEC_TEXT = 0, SEC_RODATA = 1, SEC_DATA = 2, SEC_COUNT = 3 } SecId;
 
 // ========== 重定位 ==========
-// v1 恒有 addend = 0：现有汇编器不支持 `label + N` 这种操作数（parse_offset 和
-// handle_sem_branch 都没有加法分支）。字段现在就放进结构，是为了以后加
-// `sw a0, msg+4(...)` 时不用改格式版本号。
+// addend 只由一种源语法产生：`label + N`（parser.c 的 parse_addend()）。C 编译器
+// 生成 `&obj[N]`（常量下标访问数组）就靠它 —— 没有它，`lui rd, sym` /
+// `addi rd, rd, sym` 这对指令只能表达 `&obj`，常量下标那部分会被整条丢掉。
 //
 // 回填到哪几个 bit 不由类型决定，而由"该处指令自己的编码格式"决定：链接期读
 // 回填处的第 0 字节（它一定是 opcode），用 opcode_to_format() 查出来。所以

@@ -143,6 +143,17 @@ static size_t read_word(Lexer *lex, char *buf, size_t bufsize) {
     return i;
 }
 
+// 紧挨着的上一个字符是不是标识符的一部分？
+//
+// 只用来判 `+`/`-`：`addi a0, a0, -4` 里的 `-` 是立即数的符号（前面是空白），
+// 而 `msg+4` 里的 `+` 是 `label + N` 的运算符（前面是标识符字符）。词法器没有
+// 空白感知能力，只能这样就地回看一个字符 —— 够用，也不需要额外状态。
+static bool after_word_char(const Lexer *lex) {
+    if (lex->pos == 0) return false;
+    unsigned char pc = (unsigned char)lex->src[lex->pos - 1];
+    return isalnum(pc) || pc == '_' || pc == '.';
+}
+
 Token lexer_next_token(Lexer *lex) {
     Token tok = {0};
     tok.line = lex->line;
@@ -254,12 +265,16 @@ Token lexer_next_token(Lexer *lex) {
     }
     
     if (isdigit((unsigned char)c) || 
-        (c == '-' && lex->pos + 1 < lex->length && isdigit((unsigned char)lex->src[lex->pos + 1])) ||
-        (c == '+' && lex->pos + 1 < lex->length && isdigit((unsigned char)lex->src[lex->pos + 1]))) {
+        ((c == '-' || c == '+') && !after_word_char(lex) &&
+         lex->pos + 1 < lex->length && isdigit((unsigned char)lex->src[lex->pos + 1]))) {
         char word[MAX_LEXEME_LEN];
         size_t wi = 0;
-        if (c == '-') {
-            word[wi++] = '-';
+        // 只保留 '-' 前缀：parse_imm() 自己会处理正负号，而 '+' 写进 word 会让
+        // 它被当成进制前缀的一部分。原来 '+' 走进这个分支后一个字符都没吃、
+        // word 为空 —— 是**死循环级**的坏（返回空 lexeme 的 TOK_ERROR 且不前进）。
+        // 注意只有真的吃了符号才 advance，否则会把数字的首位也跳掉。
+        if (c == '-' || c == '+') {
+            if (c == '-') word[wi++] = '-';
             lexer_advance(lex);
         }
         wi += read_word(lex, word + wi, MAX_LEXEME_LEN - wi);
@@ -277,7 +292,17 @@ Token lexer_next_token(Lexer *lex) {
             return tok;
         }
     }
-    
+
+    // `label + N` 里的加号。放在立即数分支**之后**：`+ 4`（前后有空白）走
+    // 不进上面那个分支（它的条件是下一个字符必须是数字），于是到这里；
+    // `msg+4` 也到这里，因为 after_word_char() 把它从立即数分支里挡掉了
+    if (c == '+') {
+        lexer_advance(lex);
+        tok.type = TOK_PLUS;
+        strcpy(tok.lexeme, "+");
+        return tok;
+    }
+
     // 字符串字面量："..."
     if (c == '"') {
         lexer_advance(lex);  // 跳过起始 "
@@ -338,6 +363,7 @@ const char *token_type_str(TokenType type) {
         case TOK_AT:      return "tok_at";
         case TOK_LPAREN:  return "tok_lparen";
         case TOK_RPAREN:  return "tok_rparen";
+        case TOK_PLUS:    return "tok_plus";
         case TOK_DATA:    return "tok_data";
         case TOK_RODATA:  return "tok_rodata";
         case TOK_TEXT:    return "tok_text";
@@ -373,6 +399,7 @@ void print_token(FILE *out, const Token *tok) {
         case TOK_COMMA:
         case TOK_LPAREN:
         case TOK_RPAREN:
+        case TOK_PLUS:
         case TOK_DATA:
         case TOK_RODATA:
         case TOK_TEXT:
