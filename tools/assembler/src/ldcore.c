@@ -270,18 +270,22 @@ bool ldcore_link(ObjFile **objs, size_t nobj, Image *img, const LdOpts *opts) {
     return build_image(objs, nobj, img);
 }
 
-bool ldcore_check_entry(ObjFile **objs, size_t nobj, const char *entry) {
+bool ldcore_check_entry(ObjFile **objs, size_t nobj, const char *entry,
+                        bool allow_nonzero, uint32_t *addr_out) {
     uint32_t addr;
+    if (addr_out) *addr_out = 0;
     if (!find_symbol(objs, nobj, 0, entry, &addr)) {
         // 默认入口 _start 缺了不报错：很多测试程序只有 .org 0 而没有 _start
         if (strcmp(entry, "_start") == 0) return true;
         fprintf(stderr, "错误：找不到入口符号 '%s'\n", entry);
         return false;
     }
-    if (addr != 0) {
+    if (addr_out) *addr_out = addr;
+    if (addr != 0 && !allow_nonzero) {
         fprintf(stderr,
                 "错误：入口 '%s' 在 0x%08X，但硬件复位向量硬连线到 0"
-                "（rtl-design/pcptr.v:35），镜像从别处启动跑不起来\n",
+                "（rtl-design/pcptr.v:35），镜像从别处启动跑不起来\n"
+                "      —— 如果这是要给 bootloader 搬的载荷，加 --payload\n",
                 entry, addr);
         return false;
     }

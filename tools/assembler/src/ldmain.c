@@ -18,6 +18,8 @@ static void usage(const char *prog) {
     fprintf(stderr, "      --rodata-base N  .rodata 段起点（默认紧随 .text）\n");
     fprintf(stderr, "      --data-base N    .data 段起点（默认紧随 .rodata）\n");
     fprintf(stderr, "      --map            打印段布局与符号表\n");
+    fprintf(stderr, "      --payload        这是给 bootloader 搬的载荷（不是上电镜像）：\n");
+    fprintf(stderr, "                       放行「入口不在 0」，并打印入口地址与字节数\n");
     fprintf(stderr, "  -h, --help         显示此帮助\n");
     fprintf(stderr, "\n");
     fprintf(stderr, "段间顺序固定 .text → .rodata → .data，段内按命令行给的顺序。\n");
@@ -55,6 +57,7 @@ int main(int argc, char **argv) {
         {"rodata-base", required_argument, 0, 11},
         {"data-base",   required_argument, 0, 12},
         {"map",         no_argument,       0, 13},
+        {"payload",     no_argument,       0, 14},
         {"help",        no_argument,       0, 'h'},
         {0, 0, 0, 0}
     };
@@ -63,6 +66,8 @@ int main(int argc, char **argv) {
     const char *entry = "_start";
     bool hex = true;
     bool want_map = false;
+    bool payload = false;
+    uint32_t entry_addr = 0;
     LdOpts opts;
     memset(&opts, 0, sizeof(opts));
 
@@ -86,6 +91,9 @@ int main(int argc, char **argv) {
             }
             case 13:
                 want_map = true;
+                break;
+            case 14:
+                payload = true;
                 break;
             case 'f':
                 if (strcmp(optarg, "hex") == 0) hex = true;
@@ -141,11 +149,19 @@ int main(int argc, char **argv) {
     // --text-base 把 _start 推离 0 时也不报错，正好漏掉它唯一要拦的情况。
     Image img = {0};
     if (ok && !ldcore_link(objs, nobj, &img, &opts)) ok = false;
-    if (ok && !ldcore_check_entry(objs, nobj, entry)) ok = false;
+    if (ok && !ldcore_check_entry(objs, nobj, entry, payload, &entry_addr))
+        ok = false;
 
     if (ok && !(hex ? image_write_hex(&img, out_path)
                     : image_write_bin(&img, out_path))) {
         ok = false;
+    }
+
+    if (ok && payload) {
+        // bootloader 要靠这三个数：往哪搬、搬多少、跳哪去。
+        // 直接打出来，省得写 exe 生成脚本时还要去翻符号表。
+        printf("载荷：入口 = 0x%08X  起始地址 = 0x%08X  字节数 = %zu\n",
+               entry_addr, img.count ? img.addrs[0] : 0, img.count);
     }
 
     if (ok) {

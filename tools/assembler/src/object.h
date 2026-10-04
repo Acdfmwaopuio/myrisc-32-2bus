@@ -142,7 +142,13 @@ bool ldcore_link(ObjFile **objs, size_t nobj, Image *img, const LdOpts *opts);
 // 入口符号校验：当前硬件复位向量硬连线到 0（rtl-design/pcptr.v:35），镜像从
 // 别处启动根本跑不起来，所以入口不是 0 要报错而不是默默生成。
 // entry 缺省是 "_start"；连 _start 都没有就跳过（很多测试程序只有 .org 0）。
-bool ldcore_check_entry(ObjFile **objs, size_t nobj, const char *entry);
+//
+// allow_nonzero：**bootloader 的载荷**（main.exe 这种）是个例外 —— 它本来就不
+// 是上电直接跑的镜像，而是被 bootloader 搬到别处再跳过去的，入口当然不在 0。
+// "入口必须在 0"对它没有意义，所以由 `ld --payload` 显式放行。
+// addr_out 可以为 NULL；给了就回填入口符号的绝对地址（没找到就回 0）。
+bool ldcore_check_entry(ObjFile **objs, size_t nobj, const char *entry,
+                        bool allow_nonzero, uint32_t *addr_out);
 
 // ========== 汇编入口 ==========
 // 编译一个源文件成内存对象；失败返回 NULL 并已打印错误。
