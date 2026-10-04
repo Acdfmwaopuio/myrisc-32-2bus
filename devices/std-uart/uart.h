@@ -187,7 +187,12 @@ static void uart_hexbuf(const unsigned char *p, int n)
 
 /*----------------------------------------------------------------------------
  * 接收
+ *
+ * ⚠ 定义 UART_NO_RX 可以整块去掉。头文件里的 static 函数**没有死代码消除**
+ *   （cproc 会把没调用到的也发出来），bootloader 这种只要"能打串口"的程序
+ *   就得靠这个开关省掉几百字节 —— 它在 16KB 的 block0 里，见 boot/mkboot.sh。
  *--------------------------------------------------------------------------*/
+#ifndef UART_NO_RX
 
 /* FIFO 里有数据吗 */
 static int uart_rx_ready(void)
@@ -211,5 +216,7 @@ static int uart_getc_wait(void)
 	}
 	return c;
 }
+
+#endif /* UART_NO_RX */
 
 #endif /* MYRISC32_UART_H */
