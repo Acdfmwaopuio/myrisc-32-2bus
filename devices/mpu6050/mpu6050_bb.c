@@ -70,9 +70,6 @@
 /* ---- MMIO（r0 相对偏移；0xFFFF_F800 = -0x800）---- */
 #define GPIO_ODR  (*(volatile unsigned int *)(-0x800))
 #define GPIO_IDR  (*(volatile unsigned int *)(-0x7FC))
-#define UART_DATA (*(volatile unsigned int *)(-0xC00))
-#define UART_DIV  (*(volatile unsigned int *)(-0xBFC))
-#define UART_STAT (*(volatile unsigned int *)(-0xBF8))
 
 /* ---- 结果块（block0 里，镜像之外）---- */
 #define RES ((volatile unsigned int *)0x3000)
@@ -124,90 +121,7 @@
 #define ST_CAL       8
 
 
-/*========================================================================
- * 用户串口（uart_dev @0xFFFF_F400）
- *========================================================================*/
-static void uart_putc(int c)
-{
-	while ((UART_STAT & 1u) == 0) {	/* 等 tx_ready */
-	}
-	UART_DATA = (unsigned int)(c & 0xFF);
-}
-
-static void uart_puts(char *s)
-{
-	while (*s)
-		uart_putc((int)*s++);
-}
-
-/* 十六进制打印。
- *
- * 这里用**变量右移**（`v >> i`，i 是循环变量）—— 后端已经支持（emit.c 在
- * 发 R 型变量右移前会补上方向位 bit5），实物验过。这样比逐位展开短得多。
- * 只避开乘法：`(digits-1)*4` 写成 `(digits << 2) - 4`，因为乘除单元在默认
- * 构建里被裁掉（alu.v 的 ifdef USE_MULDIV）。 */
-static void uart_puthex4(int d)
-{
-	if (d < 10)
-		uart_putc('0' + d);
-	else
-		uart_putc('a' + d - 10);
-}
-
-static void uart_hex(unsigned int v, int digits)
-{
-	int i, d;
-	for (i = (digits << 2) - 4; i >= 0; i = i - 4) {
-		d = (int)((v >> i) & 0xFu);
-		uart_puthex4(d);
-	}
-}
-
-/* 十进制打印。**不用 `/` `%`**：默认构建把乘除单元裁掉了（alu.v
- * 的 ifdef USE_MULDIV），所以这里用"10 的幂表 + 反复减"来做。
- * p*10 写成 (p<<3)+(p<<1)，全程只有移位和加减。 */
-static void uart_dec(int v)
-{
-	unsigned int pw[10];
-	int np = 0;
-	unsigned int p = 1, u, hi;
-	int neg = 0, d;
-
-	if (v < 0) {
-		neg = 1;
-		u = ~(unsigned int)v + 1u;	/* 取绝对值，避开 INT_MIN 的溢出 */
-	} else {
-		u = (unsigned int)v;
-	}
-
-	while (1) {
-		pw[np++] = p;
-		hi = (p << 3) + (p << 1);
-		if (hi > u || hi < p || np >= 10)
-			break;
-		p = hi;
-	}
-
-	if (neg)
-		uart_putc('-');
-	while (np) {
-		p = pw[--np];
-		d = 0;
-		while (u >= p) {
-			u = u - p;
-			d = d + 1;
-		}
-		uart_putc('0' + d);
-	}
-}
-
-/* 读一个字节；-1 = 没有数据 */
-static int uart_getc(void)
-{
-	if ((UART_STAT & 2u) != 0)
-		return (int)(UART_DATA & 0xFFu);
-	return -1;
-}
+#include "../std-uart/uart.h"
 
 /*========================================================================
  * MPU6050 操作（事务本身交给软 I2C 库）
@@ -298,9 +212,9 @@ static void uart_tenths(int d)
 	r = d - mul10(q);
 	if (neg)
 		uart_putc('-');
-	uart_dec(q);
+	uart_dec_signed(q);
 	uart_putc('.');
-	uart_dec(r);
+	uart_dec_signed(r);
 }
 
 /* 陀螺 LSB -> °/s（默认 ±250°/s 档，131 LSB/(°/s)） */
@@ -312,7 +226,7 @@ static void uart_dps(int lsb)
 /* 加速度 LSB -> mg（默认 ±2g 档，16384 LSB/g） */
 static void uart_mg(int lsb)
 {
-	uart_dec(div_r(mul1000(lsb), 16384));
+	uart_dec_signed(div_r(mul1000(lsb), 16384));
 }
 
 /* 温度 raw -> °C（T = raw/340 + 36.53），打成一位小数 */
@@ -333,7 +247,7 @@ static int calibrate(void)
 	unsigned char b[14];
 
 	uart_puts("calibrating ");
-	uart_dec(CAL_N);
+	uart_dec_signed(CAL_N);
 	uart_puts(" samples -- keep the board STILL and LEVEL...\r\n");
 
 	for (i = 0; i < CAL_N; i = i + 1) {
@@ -366,11 +280,11 @@ static int calibrate(void)
 	uart_puts(" ");
 	uart_dps(CAL[2]);
 	uart_puts(" dps\r\naccel off: ");
-	uart_dec(CAL[3]);
+	uart_dec_signed(CAL[3]);
 	uart_puts(" ");
-	uart_dec(CAL[4]);
+	uart_dec_signed(CAL[4]);
 	uart_puts(" ");
-	uart_dec(CAL[5]);
+	uart_dec_signed(CAL[5]);
 	uart_puts(" LSB\r\n('a' now also prints corrected acc mg / gyr dps)\r\n");
 	return 1;
 }
@@ -393,24 +307,24 @@ static void report_sensors(unsigned char *b)
 	RES[I_GX] = (unsigned int)gx;
 
 	uart_puts("ACCEL  x=");
-	uart_dec(ax);
+	uart_dec_signed(ax);
 	uart_puts(" y=");
-	uart_dec(ay);
+	uart_dec_signed(ay);
 	uart_puts(" z=");
-	uart_dec(az);
+	uart_dec_signed(az);
 	uart_puts("\r\n");
 
 	uart_puts("TEMP   raw=");
-	uart_dec(tp);
+	uart_dec_signed(tp);
 	uart_puts(" (");
 	uart_temp(tp);
 	uart_puts(" C)\r\n");
 	uart_puts("GYRO   x=");
-	uart_dec(gx);
+	uart_dec_signed(gx);
 	uart_puts(" y=");
-	uart_dec(gy);
+	uart_dec_signed(gy);
 	uart_puts(" z=");
-	uart_dec(gz);
+	uart_dec_signed(gz);
 	uart_puts("\r\n");
 
 	/* 校准过的话再打一行有物理意义的：加速度 mg、角速度 °/s */
@@ -441,7 +355,7 @@ void main(void)
 	int c, i;
 
 	/* 波特率：27MHz / 115200 - 1 = 233（必须写**字**，别只写低字节） */
-	UART_DIV = 233;
+	uart_init();
 
 	GPIO_ODR = 0xFF;		/* 8 根脚全部释放（空闲：SDA/SCL 都被上拉为高） */
 

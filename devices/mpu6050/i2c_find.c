@@ -38,62 +38,7 @@
 #define SI2C_DLY 8
 #include "../soft-i2c/soft_i2c.h"
 
-#define UART_DATA (*(volatile unsigned int *)(-0xC00))
-#define UART_DIV  (*(volatile unsigned int *)(-0xBFC))
-#define UART_STAT (*(volatile unsigned int *)(-0xBF8))
-
-static void putc_(int c)
-{
-	while ((UART_STAT & 1u) == 0) {
-	}
-	UART_DATA = (unsigned int)(c & 0xFF);
-}
-
-static void puts_(char *s)
-{
-	while (*s)
-		putc_((int)*s++);
-}
-
-static void hex2(unsigned int v)
-{
-	int d = (int)((v >> 4) & 0xF);
-	putc_(d < 10 ? ('0' + d) : ('a' + d - 10));
-	d = (int)(v & 0xF);
-	putc_(d < 10 ? ('0' + d) : ('a' + d - 10));
-}
-
-static void dec(int v)
-{
-	unsigned int pw[10];
-	int np = 0, d, neg = 0;
-	unsigned int p = 1, u, hi;
-
-	if (v < 0) {
-		neg = 1;
-		u = ~(unsigned int)v + 1u;
-	} else {
-		u = (unsigned int)v;
-	}
-	while (1) {
-		pw[np++] = p;
-		hi = (p << 3) + (p << 1);
-		if (hi > u || hi < p || np >= 10)
-			break;
-		p = hi;
-	}
-	if (neg)
-		putc_('-');
-	while (np) {
-		p = pw[--np];
-		d = 0;
-		while (u >= p) {
-			u = u - p;
-			d = d + 1;
-		}
-		putc_('0' + d);
-	}
-}
+#include "../std-uart/uart.h"
 
 /* 扫一对引脚：返回命中的地址个数；电气上不成立（有脚没上拉）返回 -1。 */
 static int scan_pair(int scl, int sda)
@@ -108,13 +53,13 @@ static int scan_pair(int scl, int sda)
 	if (!si2c_lines_ok())
 		return -1;		/* 悬空脚会被误判成 ACK，直接跳过 */
 	/* 把"真正扫了哪些对"打出来：被跳过的对不算，好让你知道结果覆盖了谁 */
-	puts_("  scan scl=gpio["); dec(scl); puts_("] sda=gpio["); dec(sda); puts_("]\r\n");
+	uart_puts("  scan scl=gpio["); uart_dec_signed(scl); uart_puts("] sda=gpio["); uart_dec_signed(sda); uart_puts("]\r\n");
 	for (a = 0x08; a < 0x78; a = a + 1) {
 		if (si2c_probe((unsigned char)a)) {
-			puts_("  FOUND scl=gpio["); dec(scl);
-			puts_("] sda=gpio["); dec(sda);
-			puts_("] addr=0x"); hex2((unsigned int)a);
-			puts_("\r\n");
+			uart_puts("  FOUND scl=gpio["); uart_dec_signed(scl);
+			uart_puts("] sda=gpio["); uart_dec_signed(sda);
+			uart_puts("] addr=0x"); uart_hex((unsigned int)a, 2);
+			uart_puts("\r\n");
 			n = n + 1;
 		}
 	}
@@ -124,11 +69,11 @@ static int scan_pair(int scl, int sda)
 static void show_idle(void)
 {
 	int i;
-	puts_("idle (ODR=FF) IDR per pin:\r\n");
+	uart_puts("idle (ODR=FF) IDR per pin:\r\n");
 	for (i = 0; i < 8; i = i + 1) {
-		puts_("  gpio["); dec(i); puts_("] = ");
-		dec((int)((SI2C_GPIO_IDR >> i) & 1u));
-		puts_("\r\n");
+		uart_puts("  gpio["); uart_dec_signed(i); uart_puts("] = ");
+		uart_dec_signed((int)((SI2C_GPIO_IDR >> i) & 1u));
+		uart_puts("\r\n");
 	}
 }
 
@@ -136,13 +81,13 @@ void main(void)
 {
 	int i, j, n = 0, skipped = 0, r;
 
-	UART_DIV = 233;
+	uart_init();
 	SI2C_GPIO_ODR = 0xFF;		/* 8 根脚全部释放 */
 
-	puts_("\r\n=== I2C pin finder（用 soft_i2c 库）===\r\n");
+	uart_puts("\r\n=== I2C pin finder（用 soft_i2c 库）===\r\n");
 	show_idle();
 
-	puts_("scanning pin pairs with both lines pulled up, addr 0x08..0x77 ...\r\n");
+	uart_puts("scanning pin pairs with both lines pulled up, addr 0x08..0x77 ...\r\n");
 	for (i = 0; i < 8; i = i + 1) {
 		for (j = 0; j < 8; j = j + 1) {
 			if (i == j)
@@ -155,10 +100,10 @@ void main(void)
 		}
 	}
 	if (n == 0)
-		puts_("  (no device on any usable pin pair)\r\n");
-	puts_("done, hits = "); dec(n);
-	puts_(", skipped pairs = "); dec(skipped);
-	puts_("\r\n");
+		uart_puts("  (no device on any usable pin pair)\r\n");
+	uart_puts("done, hits = "); uart_dec_signed(n);
+	uart_puts(", skipped pairs = "); uart_dec_signed(skipped);
+	uart_puts("\r\n");
 
 	SI2C_GPIO_ODR = 0xFF;
 	for (;;) {

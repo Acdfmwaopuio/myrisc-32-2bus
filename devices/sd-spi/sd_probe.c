@@ -34,9 +34,7 @@
 #include "../soft-spi/soft_spi.h"
 
 /* ---- MMIO ---- */
-#define UART_DATA (*(volatile unsigned int *)(-0xC00))	/* 0xFFFF_F400 */
-#define UART_DIV  (*(volatile unsigned int *)(-0xBFC))
-#define UART_STAT (*(volatile unsigned int *)(-0xBF8))
+#include "../std-uart/uart.h"
 
 /* 定时器通道 0（0xFFFF_EC00）—— 拿来当**自由运行周期计数器**用。
  * 语义见 devices/timers/hsbus_timer.v：写 LOAD=0xFFFFFFFF 再使能，
@@ -44,73 +42,6 @@
 #define TMR_CTRL  (*(volatile unsigned int *)(-0x1400))
 #define TMR_LOAD  (*(volatile unsigned int *)(-0x13FC))
 #define TMR_COUNT (*(volatile unsigned int *)(-0x13F8))
-
-/*========================================================================
- * 用户串口
- *========================================================================*/
-static void uart_putc(int c)
-{
-	while ((UART_STAT & 1u) == 0) {	/* 等 tx_ready */
-	}
-	UART_DATA = (unsigned int)(c & 0xFF);
-}
-
-static void uart_puts(char *s)
-{
-	while (*s)
-		uart_putc((int)*s++);
-}
-
-static void uart_puthex4(int d)
-{
-	if (d < 10)
-		uart_putc('0' + d);
-	else
-		uart_putc('a' + d - 10);
-}
-
-static void uart_hex(unsigned int v, int digits)
-{
-	int i;
-	for (i = (digits << 2) - 4; i >= 0; i = i - 4)
-		uart_puthex4((int)((v >> i) & 0xFu));
-}
-
-/* 十进制：不用 / 和 %（默认构建把乘除单元裁掉了），走 10 的幂表 */
-static void uart_dec(unsigned int u)
-{
-	unsigned int pw[10];
-	int np = 0;
-	unsigned int p = 1, hi;
-	int d;
-
-	while (1) {
-		pw[np++] = p;
-		hi = (p << 3) + (p << 1);
-		if (hi > u || hi < p || np >= 10)
-			break;
-		p = hi;
-	}
-	while (np) {
-		p = pw[--np];
-		d = 0;
-		while (u >= p) {
-			u = u - p;
-			d = d + 1;
-		}
-		uart_putc('0' + d);
-	}
-}
-
-static void uart_dec_signed(int v)
-{
-	if (v < 0) {
-		uart_putc('-');
-		uart_dec(~(unsigned int)v + 1u);
-	} else {
-		uart_dec((unsigned int)v);
-	}
-}
 
 /*========================================================================
  * 周期计数器
@@ -241,7 +172,7 @@ int main(void)
 	/* 波特率：27MHz / 115200 - 1 = 233。
 	 * ⚠ uart_dev 的 DIV 复位值是 116（那是给 13.5MHz 用的），板上跑 27MHz，
 	 *   不写这一句就是**全是乱码**——第一次跑就踩了。必须写**字**，别只写低字节。 */
-	UART_DIV = 233;
+	uart_init();
 
 	uart_puts("\r\n\r\n=== sd_probe: 软件 SPI 探 TF 卡 ===\r\n");
 	uart_puts("MISO=pin49/gpio2  MOSI=pin55/gpio3  SCK=pin48/gpio4  CS=pin51/gpio5\r\n\r\n");

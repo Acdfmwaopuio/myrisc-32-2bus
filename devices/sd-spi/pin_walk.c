@@ -19,9 +19,8 @@
  *   注意：翻转时其余三根都保持在"释放"（= 上拉到高），所以不会打架。
  *===========================================================================*/
 
-#define UART_DATA (*(volatile unsigned int *)(-0xC00))
-#define UART_DIV  (*(volatile unsigned int *)(-0xBFC))
-#define UART_STAT (*(volatile unsigned int *)(-0xBF8))
+#include "../std-uart/uart.h"
+
 
 #define GPIO_ODR  (*(volatile unsigned int *)(-0x800))
 #define GPIO_IDR  (*(volatile unsigned int *)(-0x7FC))
@@ -36,59 +35,6 @@
 #define B_MOSI 3		/* pin 55 */
 #define B_SCK  4		/* pin 48 */
 #define B_CS   5		/* pin 51 */
-
-static void uart_putc(int c)
-{
-	while ((UART_STAT & 1u) == 0) {
-	}
-	UART_DATA = (unsigned int)(c & 0xFF);
-}
-
-static void uart_puts(char *s)
-{
-	while (*s)
-		uart_putc((int)*s++);
-}
-
-static void uart_hex4(int d)
-{
-	if (d < 10)
-		uart_putc('0' + d);
-	else
-		uart_putc('a' + d - 10);
-}
-
-static void uart_hex(unsigned int v, int digits)
-{
-	int i;
-	for (i = (digits << 2) - 4; i >= 0; i = i - 4)
-		uart_hex4((int)((v >> i) & 0xFu));
-}
-
-static void uart_dec(unsigned int u)
-{
-	unsigned int pw[10];
-	int np = 0;
-	unsigned int p = 1, hi;
-	int d;
-
-	while (1) {
-		pw[np++] = p;
-		hi = (p << 3) + (p << 1);
-		if (hi > u || hi < p || np >= 10)
-			break;
-		p = hi;
-	}
-	while (np) {
-		p = pw[--np];
-		d = 0;
-		while (u >= p) {
-			u = u - p;
-			d = d + 1;
-		}
-		uart_putc('0' + d);
-	}
-}
 
 static void cyc_init(void)
 {
@@ -129,7 +75,7 @@ int main(void)
 	unsigned int c0, c1;
 	int k, rep;
 
-	UART_DIV = 233;			/* 27MHz / 115200 - 1 */
+	uart_init();			/* 27MHz / 115200 - 1 */
 
 	uart_puts("\r\n\r\n=== pin_walk: 慢速引脚走访（用万用表认线）===\r\n");
 

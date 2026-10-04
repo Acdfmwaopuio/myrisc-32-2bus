@@ -19,63 +19,7 @@
 #define SOSPI_DLY      0
 
 #include "../soft-spi/soft_spi.h"
-
-#define UART_DATA (*(volatile unsigned int *)(-0xC00))
-#define UART_DIV  (*(volatile unsigned int *)(-0xBFC))
-#define UART_STAT (*(volatile unsigned int *)(-0xBF8))
-
-static void uart_putc(int c)
-{
-	while ((UART_STAT & 1u) == 0) {
-	}
-	UART_DATA = (unsigned int)(c & 0xFF);
-}
-
-static void uart_puts(char *s)
-{
-	while (*s)
-		uart_putc((int)*s++);
-}
-
-static void uart_hex4(int d)
-{
-	if (d < 10)
-		uart_putc('0' + d);
-	else
-		uart_putc('a' + d - 10);
-}
-
-static void uart_hex(unsigned int v, int digits)
-{
-	int i;
-	for (i = (digits << 2) - 4; i >= 0; i = i - 4)
-		uart_hex4((int)((v >> i) & 0xFu));
-}
-
-static void uart_dec(unsigned int u)
-{
-	unsigned int pw[10];
-	int np = 0;
-	unsigned int p = 1, hi;
-	int d;
-
-	while (1) {
-		pw[np++] = p;
-		hi = (p << 3) + (p << 1);
-		if (hi > u || hi < p || np >= 10)
-			break;
-		p = hi;
-	}
-	while (np) {
-		p = pw[--np];
-		d = 0;
-		while (u >= p) {
-			u = u - p;
-			d = d + 1;
-		}
-		uart_putc('0' + d);
-	}
-}
+#include "../std-uart/uart.h"
 
 static unsigned char blk[512];
 
@@ -186,7 +130,7 @@ int main(void)
 	unsigned int r1, i;
 	unsigned char ex[4];
 
-	UART_DIV = 233;
+	uart_init();
 	uart_puts("\r\n\r\n=== sd_min: 软 SPI 探卡（精简版）===\r\n");
 
 	sospi_init();

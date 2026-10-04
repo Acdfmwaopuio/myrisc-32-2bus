@@ -1,0 +1,215 @@
+/*=============================================================================
+ * uart.h -- 用户串口 uart_dev 的软件侧（MMIO + put/get 与几个打印助手）
+ *
+ *   #include "../std-uart/uart.h"
+ *
+ *   int main(void) {
+ *       uart_init();                        // 写 DIV，按当前时钟定波特率
+ *       uart_puts("hello\r\n");
+ *       uart_hex(0xDEAD, 4);                // "dead"
+ *       uart_dec(12345);                    // "12345"
+ *   }
+ *
+ * 为什么有这个东西
+ * ----------------
+ *   这套打印代码本来在 **7 个程序里各抄了一份**（devices/sd-spi/*.c 五个、
+ *   devices/mpu6050/*.c 两个）。复制粘贴的代价不是多几个字节，而是：DIV 该写
+ *   多少、tx_ready 是 STAT 的第几位、`uart_dec` 到底签不签名，每份都可能写得
+ *   不一样 —— 于是排查串口问题时先要怀疑"这个程序的串口驱动是不是又抄错了"。
+ *   统一到这里，程序里只剩 include。
+ *
+ * 定位
+ * ----
+ *   和 `devices/soft-spi/soft_spi.h`、`devices/soft-i2c/soft_i2c.h` 同一套路：
+ *   C 工具链一次只编一个源文件（cproc -> qbe -> 汇编器），所以库以 **static
+ *   函数** 放在头里，#include 用。**它不是"软串口"** —— 收发在硬件里
+ *   （devices/std-uart/uart_{tx,rx}_std_impl.v），这里只是寄存器包装。
+ *
+ * 寄存器（32 位访问；devices/std-uart/uart_dev.v，北桥设备 6）
+ * ----------------------------------------------------------
+ *   基址 0xFFFF_F400 —— 从 r0 偏移 -0xC00，按 addr[4:2] 译码：
+ *     +0x00 DATA  [-0xC00]  写 = 发一个字节（要先等 tx_ready）
+ *                           读 = 从 RX FIFO 取一个
+ *     +0x04 DIV   [-0xBFC]  位周期 = DIV + 1 个 clk
+ *     +0x08 STAT  [-0xBF8]  [0]tx_ready [1]rx_req [2]tx_busy [3]rx_full [4]rx_empty
+ *
+ *   ⚠ **DIV 一定要写整字**（32 位）。只写低字节会让高字节留成不确定值。
+ *   ⚠ 引脚是 uart1_tx = pin 73 / uart1_rx = pin 74（tops/dbg/dbg.cst），
+ *     和调试口 dbg_rx/dbg_tx（pin 70/69，由 DM 自带）**完全无关**。
+ *
+ * 波特率（DIV 必须由软件写，这是最容易踩的一脚）
+ * ---------------------------------------------
+ *   uart_dev 的 DIV **复位值是 116**，那是给 13.5MHz 时钟用的。本板 27MHz
+ *   晶振**直连**，所以不写 DIV 就是错的波特率 —— 现象是"满屏乱码"，
+ *   而且很难想到是串口配置而不是程序逻辑。
+ *
+ *       位周期 = DIV + 1 个 clk
+ *       13.5 MHz / 115200  ->  116
+ *       27   MHz / 115200  ->  233
+ *
+ *   所以每个用串口的程序开头都要 `uart_init()`。想换波特率/时钟，
+ *   在 #include 之前 `#define UART_DIV_DEFAULT 233` 覆盖，或者直接写
+ *   `UART_DIV = 233;`。
+ *
+ *   ⚠ DIV 不能在收发进行到一半时改（当前这一帧的位宽会不一致）。
+ *   ⚠ 收方向要求 DIV+1 足够大：uart_rx 的输入有两级同步触发器，采样点要落在
+ *     位中央就得 DIV+1 >> 2。**DIV=0 只能在仿真里配合"一个时钟一位"的模型**，
+ *     真机上正经链路请用 116 / 233。
+ *
+ * 打印助手为什么这么写
+ * --------------------
+ *   默认构建（alu.v:62）把乘除单元裁掉了，所以 `uart_dec` 用
+ *   `(p<<3)+(p<<1)` 拼 ×10，**一条乘除都没有** —— 这里用了 `*` 就是运行期
+ *   直接跑飞。改这个函数时别手滑。
+ *===========================================================================*/
+
+#ifndef MYRISC32_UART_H
+#define MYRISC32_UART_H
+
+/*----------------------------------------------------------------------------
+ * 寄存器
+ *--------------------------------------------------------------------------*/
+#define UART_DATA (*(volatile unsigned int *)(-0xC00))	/* 0xFFFF_F400 */
+#define UART_DIV  (*(volatile unsigned int *)(-0xBFC))	/* 0xFFFF_F404 */
+#define UART_STAT (*(volatile unsigned int *)(-0xBF8))	/* 0xFFFF_F408 */
+
+/* STAT 位 */
+#define UART_TX_READY 1u	/* bit0：可以写 DATA 了 */
+#define UART_RX_REQ   2u	/* bit1：RX FIFO 非空 */
+#define UART_TX_BUSY  4u	/* bit2 */
+#define UART_RX_FULL  8u	/* bit3 */
+#define UART_RX_EMPTY 16u	/* bit4 */
+
+/* 本板 27MHz 直连下的 115200。换时钟/波特率就覆盖它。 */
+#ifndef UART_DIV_DEFAULT
+#define UART_DIV_DEFAULT 233u
+#endif
+
+/*----------------------------------------------------------------------------
+ * 配置
+ *--------------------------------------------------------------------------*/
+
+/* 写 DIV。**每个用串口的程序都要调**（复位值 116 是按 13.5MHz 算的）。 */
+static void uart_init(void)
+{
+	UART_DIV = UART_DIV_DEFAULT;
+}
+
+/* 运行期改波特率。⚠ 只在空闲时改。 */
+static void uart_set_div(unsigned int div)
+{
+	UART_DIV = div;
+}
+
+/*----------------------------------------------------------------------------
+ * 发送
+ *--------------------------------------------------------------------------*/
+
+/* 发一个字节，先等 tx_ready。\n 不会自动变 \r\n —— 串口终端要 \r\n 就自己发。 */
+static void uart_putc(int c)
+{
+	while ((UART_STAT & UART_TX_READY) == 0) {
+	}
+	UART_DATA = (unsigned int)(c & 0xFF);
+}
+
+static void uart_puts(const char *s)
+{
+	while (*s)
+		uart_putc((int)*s++);
+}
+
+/* 半字节（0-f），小写 */
+static void uart_hex4(unsigned int d)
+{
+	d = d & 0xFu;
+	if (d < 10u) uart_putc('0' + (int)d);
+	else         uart_putc('a' + (int)d - 10);
+}
+
+/* 定宽十六进制，digits 个半字节（不足补前导 0）。uart_hex(0xDEAD, 4) = "dead" */
+static void uart_hex(unsigned int v, int digits)
+{
+	int i;
+	for (i = (digits << 2) - 4; i >= 0; i = i - 4)
+		uart_hex4((v >> i) & 0xFu);
+}
+
+/* 无符号十进制。
+ *
+ * 先把 10 的各次幂压进栈数组（用移位加，见文件头"为什么这么写"），
+ * 再逐位减 —— 反过来逐位取模需要除法，会被裁掉。 */
+static void uart_dec(unsigned int u)
+{
+	unsigned int pw[10];
+	int np = 0;
+	unsigned int p = 1, hi;
+	int d;
+
+	while (1) {
+		pw[np++] = p;
+		hi = (p << 3) + (p << 1);	/* p * 10，不用乘法 */
+		if (hi > u || hi < p || np >= 10)
+			break;
+		p = hi;
+	}
+	while (np) {
+		p = pw[--np];
+		d = 0;
+		while (u >= p) {
+			u = u - p;
+			d = d + 1;
+		}
+		uart_putc('0' + d);
+	}
+}
+
+static void uart_dec_signed(int v)
+{
+	if (v < 0) {
+		uart_putc('-');
+		uart_dec(~(unsigned int)v + 1u);	/* 取反加一 = 取绝对值 */
+	} else {
+		uart_dec((unsigned int)v);
+	}
+}
+
+/* `xx xx xx ...`（小写、空格分隔），排查"读回来的是什么"时最常用的一行。 */
+static void uart_hexbuf(const unsigned char *p, int n)
+{
+	int i;
+	for (i = 0; i < n; i = i + 1) {
+		uart_hex((unsigned int)p[i], 2);
+		if (i + 1 < n)
+			uart_putc(' ');
+	}
+}
+
+/*----------------------------------------------------------------------------
+ * 接收
+ *--------------------------------------------------------------------------*/
+
+/* FIFO 里有数据吗 */
+static int uart_rx_ready(void)
+{
+	return (UART_STAT & UART_RX_REQ) != 0;
+}
+
+/* 取一个字节；**没有数据返回 -1**（不阻塞）。 */
+static int uart_getc(void)
+{
+	if ((UART_STAT & UART_RX_REQ) != 0)
+		return (int)(UART_DATA & 0xFFu);
+	return -1;
+}
+
+/* 阻塞取一个字节（0..255）。FIFO 空就一直等。 */
+static int uart_getc_wait(void)
+{
+	int c;
+	while ((c = uart_getc()) < 0) {
+	}
+	return c;
+}
+
+#endif /* MYRISC32_UART_H */

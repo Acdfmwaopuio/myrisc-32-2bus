@@ -20,36 +20,7 @@
 #define SOSPI_DLY      0
 
 #include "../soft-spi/soft_spi.h"
-
-#define UART_DATA (*(volatile unsigned int *)(-0xC00))
-#define UART_DIV  (*(volatile unsigned int *)(-0xBFC))
-#define UART_STAT (*(volatile unsigned int *)(-0xBF8))
-
-static void uart_putc(int c)
-{
-	while ((UART_STAT & 1u) == 0) {
-	}
-	UART_DATA = (unsigned int)(c & 0xFF);
-}
-
-static void uart_puts(char *s)
-{
-	while (*s)
-		uart_putc((int)*s++);
-}
-
-static void uart_hex4(int d)
-{
-	if (d < 10) uart_putc('0' + d);
-	else        uart_putc('a' + d - 10);
-}
-
-static void uart_hex(unsigned int v, int digits)
-{
-	int i;
-	for (i = (digits << 2) - 4; i >= 0; i = i - 4)
-		uart_hex4((int)((v >> i) & 0xFu));
-}
+#include "../std-uart/uart.h"
 
 /* 读 16 个字节并原样打出来 */
 static void dump16(void)
@@ -79,7 +50,7 @@ static void send_cmd0(void)
 
 int main(void)
 {
-	UART_DIV = 233;
+	uart_init();
 	uart_puts("\r\n\r\n=== sd_diag: MISO 分离实验 ===\r\n");
 
 	sospi_init();
