@@ -6,7 +6,8 @@
 #   boot/mkexe.sh foo.c                 # 换源文件，产物还是 boot/build/main.exe
 #   boot/mkexe.sh foo.c /tmp/bar.exe    # 换源文件也换产物路径
 #
-# main.exe 的约定（和 bootlib 那边是一份契约，改这里必须同步 boot/README.md）
+# main.exe 的约定（和 boot/bootloader.c 那边是一份契约，改这里必须同步
+# boot/README.md 和 bootloader.c 的 BOOT_FILE/PAYLOAD_ADDR/PAYLOAD_MAX）
 # -----------------------------------------------------------------------------
 #   * **裸二进制**：文件第 0 个字节 = 加载地址上的第 0 个字节。
 #   * 加载地址 = 0x4000，入口 = 0x4000（= 镜像第一个字节，那儿是 crt0 的 _start）。

@@ -1,84 +1,131 @@
-# boot/ —— bootloader 的载荷（main.exe）生成与验证
+# boot/ —— bootloader 与它的载荷（main.exe）
 
-这里只做一件事：**把 C 程序编成一份"裸二进制载荷"**，让 bootloader 从 TF 卡
-上读出来、搬到 RAM 某个固定地址、跳过去执行。
-
-bootloader 本身还没写。这个目录先把**契约**固定下来，并提供一个不依赖
-bootloader 就能上板验证载荷的办法（不然载荷出问题时会分不清是载荷错还是
-搬运错）。
+一件事：**上电从 TF 卡把 `MAIN.EXE` 搬进 RAM 的 0x4000，然后跳过去执行。**
 
 ```
 boot/
+  bootloader.c    上电跑的加载器（读卡 -> 搬 0x4000 -> 跳）
+  mkboot.sh       bootloader.c -> build/bootloader.hex（可下载 / 可烧成上电镜像）
   main.c          示例载荷：4 颗板载 LED 流水
-  mkexe.sh        C 源码 -> build/main.exe（裸二进制）
+  mkexe.sh        C 源码 -> build/main.exe（**裸二进制**）
   smoke.sh        main.exe -> build/smoke.hex（0x0 跳板 + 0x4000 载荷）
-  smoke_check.py  上板跑 smoke.hex，用数据证明"载荷真的跑起来了"
+  smoke_check.py  上板跑 smoke.hex，用数据证明"载荷真的执行到了 0x4000"
   build/          产物（.gitignore 掉了，不进版本库）
 ```
 
-## main.exe 的格式（= bootloader 的实现契约）
+## 0. 跑起来
+
+```bash
+# 1. 生成载荷（裸二进制）
+bash boot/mkexe.sh                      # -> boot/build/main.exe（156 字节）
+
+# 2. 把 main.exe 拷到 TF 卡根目录，文件名必须是 MAIN.EXE（8.3 短名）
+
+# 3. 编译并下载 bootloader（开发期：下载完直接跑）
+bash boot/mkboot.sh                     # -> boot/build/bootloader.hex
+python3 tops/dbg/dbg_host.py --port /dev/ttyUSB2 \
+    --prog boot/build/bootloader.hex --no-run --no-verify
+```
+
+串口（`/dev/ttyUSB0` @115200）会打每一步；LED0 闪码表示失败，LED1 是拷贝进度心跳。
+实测的一次成功输出：
+
+```
+=== bootloader: 从 TF 卡加载 MAIN.EXE ===
+[1/5] 卡就绪  CMD0=0x01  CMD8=0x00  ACMD41 轮数=0  OCR=c0ff8000 CCS=1
+[2/5] 卷@2048 簇=512B  FAT=2x3749扇区  根簇=2  数据区@9578
+[3/5] MAIN.EXE 首簇=5 大小=156 字节
+[4/5] 大小 OK（窗口 16KB，还能再放 16228 字节）
+[5/5] 已搬到 0x4000：0542000005410000 ...
+[>>] 跳 0x4000
+```
+
+**让它变成"上电就跑"**（出厂形态）要把它塞进上电缺省镜像，然后重出比特流 ——
+最后一步涉及综合，按 AGENTS.md §1 由人来做：
+
+```bash
+cd tops/dbg && make build_save=1 prog=../../boot/build/bootloader.hex
+```
+
+## 1. main.exe 的格式（= bootloader 的实现契约）
 
 | 项 | 值 | 说明 |
 |---|---|---|
 | 容器 | **裸二进制** | 文件第 0 字节 = 加载地址上的第 0 字节，没有头 |
 | 加载地址 | **0x4000** | data1-4 的第一字节 |
 | 入口 | **0x4000** | 就是镜像第一个字节，那儿是 crt0 的 `_start` |
-| 长度 | **文件大小** | 从 FAT32 目录项拿，不用解析头部 |
+| 长度 | **文件大小** | bootloader 直接从 FAT 目录项拿，不用解析头部 |
 
 之所以敢做成"没有头"：加载地址和入口都由内存图钉死，长度 FAT 本来就有。
-bootloader 那边因此只剩三件事 —— 读文件、`memcpy` 到 0x4000、跳过去。
+bootloader 那边因此只剩三件事 —— 读文件、搬到 0x4000、跳过去。
+
+改这个契约要**同时**改三处，它们互为镜像：
+`boot/mkexe.sh`、`boot/bootloader.c`（`BOOT_FILE`/`PAYLOAD_ADDR`/`PAYLOAD_MAX`）、
+本文件。
 
 ### bootloader 怎么跳（C 里就能写）
 
-跳到 0x4000 就是 `lui r1, 0x4` + `jalr zero, r1, 0` 两条指令。好消息是**不用
-写汇编、也不用 inline asm** —— 把函数指针强转一下，cproc+qbe 出来的就是这两条：
+跳到 0x4000 就是 `lui r1, 0x4` + `jalr zero, r1, 0` 两条。**不用写汇编、也不用
+inline asm** —— 把函数指针强转一下，cproc+qbe 出来的就是这两条：
 
 ```c
 typedef void (*entry_t)(void);
 ((entry_t)0x4000)();
 ```
 
-生成的是：
+生成的是 `li a0, 16384` + `jalr ra, a0, 0`。（`li` 是 16 位有符号立即数，所以
+这条路只对 `0x0000-0x7FFF` 的跳转目标成立 —— 正好覆盖载荷窗口。）
 
-```asm
-	li a0, 16384      // 0x4000，装得下 16 位有符号立即数
-	jalr ra, a0, 0
+## 2. bootloader 的行为
+
+```
+     ┌─ 失败：LED0 闪 n 下 + 串口一行 + 长停 ──┐
+     ↓                                        │
+  卡初始化 → 挂载 FAT32 → 找 MAIN.EXE → 查大小 → 拷贝到 0x4000 → 跳
 ```
 
-（`li` 是 16 位有符号立即数，所以这条路只对 `0x0000-0x7FFF` 的跳转目标成立 ——
-对我们的载荷窗口正好。）
+**失败是重试，不是停机。** 卡没插、卡后来才插上、线松了一下 —— 这些都会自愈，
+所以主循环是无条件 `for(;;)`，每轮报一次错然后重来。LED 一直闪就说明它还在试。
 
-## 怎么用
+LED0 闪码：
 
-```bash
-bash boot/mkexe.sh                    # -> boot/build/main.exe（156 字节）
-bash boot/mkexe.sh foo.c /tmp/bar.exe # 换源文件 / 换产物
+| 闪几下 | 意思 |
+|---|---|
+| 1 | SD 卡没起来（CMD0/ACMD41 失败）—— 查接线、上拉、供电 |
+| 2 | 卡起来了，但不是能认的 FAT32 |
+| 3 | 根目录里没有 `MAIN.EXE` |
+| 4 | 文件大小不对（0，或 > 16KB） |
+| 5 | 读文件中途断了 / 搬完校验不过 |
 
-bash boot/smoke.sh                    # -> boot/build/smoke.hex
-python3 boot/smoke_check.py           # 上板跑一遍，看数据（LED 顺便流水给你看）
-```
+LED1 在拷贝时每读一块翻一次，所以"灯在动"= 正在读。
 
-`mkexe.sh` 会替你挡两个"运行期才炸"的坑（都是硬失败，不warn）：
+### ⚠ LED2/LED3 用不了
 
-* 载荷超过 16KB → 尾部落进 0x8000 以上的**未译码空洞**，北桥对空洞是
-  "静默成功"（`done=ready=1`），读写不报错、只是全部丢失；
-* 生成物里出现 `mul/div/rem` → 默认比特流把乘除单元裁掉了（`alu.v:62`），
-  用了就是跑飞。数组下标 `a[i]`（`int*`）就会引入乘法，改用指针自增。
+`tops/dbg/pico_dbg_top.v:124` 是 `assign led = gpio_odr[3:0]`，而本板软 SPI 的
+接线是 `MISO=gpio[2] MOSI=gpio[3] SCK=gpio[4] CS=gpio[5]` —— 也就是
+**LED2 就是 MISO、LED3 就是 MOSI**。往 `gpio_odr[3:2]` 写东西等于把 SPI 两根线
+按在地上（MISO 被按成 0 的现象尤其难查：卡怎么努力都读回全 0）。
 
-## 载荷的硬性限制
+所以 bootloader 里的 `leds()` **只动 `gpio_odr[1:0]`**，而且是拿 soft_spi 的
+`sospi_odr` 影子做读改写（那里面存着 SPI 四根线的当前电平）。想要 4 颗灯做状态
+显示，得把顶层改成 `assign led = gpio_odr[5:2]` 或另开一个 LED 寄存器，重出比特流。
 
-1. **整份载荷落在 0x4000-0x7FFF**（data1-4，16KB）。见上。
-2. **不能碰 block0（0x0000-0x3FFF）**。crt0 把 `sp` 设成 0x4000 然后**向下**
-   长 —— 0x2000-0x3FFF 是载荷的栈，0x0000-0x1FFF 是 bootloader 自己的代码。
-3. **不能有 `*` `/` `%`**（乘除单元被裁）。
-4. 载荷是**自足**的：`.text` / `.rodata` / `.data` 全在同一份镜像里，没有第二段
-   要加载，也没有动态链接。
+## 3. 载荷的硬性限制
+
+1. **整份载荷落在 0x4000-0x7FFF**（data1-4，16KB）。`mkexe.sh` 会在超界时硬失败。
+2. **不能碰 block0（0x0000-0x3FFF）**。crt0 把 `sp` 设成 0x4000 然后**向下**长：
+   0x2DBE-0x3FFF 是载荷的栈（bootloader 当前占 0x0000-0x2DBE，见 §5 的体积账），
+   更下面躺着 bootloader 自己的代码。载荷把 bootloader 覆盖掉是无害的（那时候它
+   已经死了），但别指望读回什么。
+3. **不能有 `*` `/` `%`**：默认比特流把乘除单元裁掉了（`alu.v:62`），用了就是跑飞。
+   `mkexe.sh` 会检查生成物。数组下标 `a[i]`（`int*`）就会引入乘法。
+4. 载荷是**自足**的：`.text`/`.rodata`/`.data` 全在同一份镜像里，没有第二段要加载。
 
 第 2 条值得多说一句：`sp = 0x4000` 恰好等于载荷基址，所以"栈从载荷底下往下长"
-这件事是**内存图本身**决定的，不是巧合。要是哪天载荷挪到 0x5000，crt0 也得跟着
-改（`MYRISC32_CRT0` 指的那个 `.s` 里 `lui sp, 0x4` 那一行）。
+是**内存图本身**决定的，不是巧合。哪天载荷挪到 0x5000，crt0 也得跟着改
+（`MYRISC32_CRT0` 指的那个 `.s` 里的 `lui sp, 0x4`）。
 
-## smoke.sh / smoke_check.py：不用 bootloader 也能验证载荷
+## 4. smoke.sh / smoke_check.py：不用 bootloader 也能验证载荷
 
 载荷自己跑不起来 —— 硬件复位向量硬连线到 0（`rtl-design/pcptr.v:35`），而下载器
 只能写 RAM、不能设 PC。所以 `smoke.sh` 编一个两步走的镜像：
@@ -88,37 +135,75 @@ python3 boot/smoke_check.py           # 上板跑一遍，看数据（LED 顺便
 0x4000  载荷原样铺开（main.exe 的字节）
 ```
 
-对 CPU 来说这和"bootloader 已经搬完、跳过去了"完全等价，差别只是这次的搬运工
-是下载器而不是你的 bootloader。等 bootloader 写出来，这就是**对照组**：
-两边现象不一样，问题一定在搬运/入口，不在载荷本身。
+对 CPU 来说这和"bootloader 已经搬完、跳过去了"完全等价，差别只是这次的搬运工是
+下载器而不是你的 bootloader。bootloader 出来之后它就是**对照组**：两边现象不一样，
+问题一定在搬运/入口，不在载荷本身。
 
-`smoke_check.py` 不靠眼睛看 LED，而是看数据：载荷是 C 程序，crt0 进来就
+`smoke_check.py` 不靠眼睛看 LED，而是看数据：载荷的 crt0 一进来就
 `addi sp,sp,-8; sw s0; sw ra`，往 0x3FF8/0x3FFC 各写一个字 —— 这两个字
-**只有 CPU 真的执行到 0x4000 才会出现**（跳板镜像的空洞是填 0 下载的）。
-实测：
+**只有 CPU 真的执行到 0x4000 才会出现**（跳板镜像的空洞是填 0 下载的）。实测：
 
 ```
-停机后 PC = 0x0000405C  CUR_PC = 0x0000405C     <- PC 落在载荷段 0x4000-0x409C 内
+停机后 PC = 0x00004054  CUR_PC = 0x00004054     <- PC 落在载荷段 0x4000-0x409C 内
 0x3FF0..0x3FFF = 00000000 00000000 00004000 00004010
 OK  0x3FF8(s0)=0x00004000  0x3FFC(ra)=0x00004010   <- ra = main 的地址
 RESULT: PASS
 ```
 
-顺带：脚本跑完会 `reset()` 放开 CPU，所以**退出后 LED 就在流水** ——
-这时候抬头看板子才算"眼见为实"。
+同一招也能验 bootloader：跑完 bootloader（它跳进载荷后在延时循环里打转），
+`halt` 然后读 0x3FF0 起 16 字节，同样能看到 `s0=0x4000 ra=0x4010`，
+PC 落在 0x4000-0x409C 之间。
 
-## `ld --payload` 是怎么来的
+## 5. 它站在谁的肩膀上
 
-`myrisc32-none-abi-ld` 默认会对入口做校验：入口不在 0 就报错，理由是硬件复位
-向量硬连线到 0，**上电镜像**从别处启动根本跑不起来。这条规矩对载荷没意义
-（载荷本来就该在别处），所以加了 `--payload` 显式放行，并顺手打印
-`入口 / 起始地址 / 字节数` 三个数 —— 写 exe 生成脚本时不用去翻符号表。
+bootloader 自己几乎不干什么，全是复用：
 
-## 还没做
+| 库 | 干什么 |
+|---|---|
+| `devices/soft-spi/soft_spi.h` | GPIO 位翻转的 SPI 主机 |
+| `devices/sd-spi/sd_spi.h` | SD 卡 SPI 模式：CRC7、命令帧、读块 |
+| `devices/sd-spi/fat32.h` | FAT32 只读：挂载、找文件、跟簇链读 |
+| `devices/std-uart/uart.h` | 串口（只想看进度时可以关掉） |
 
-* bootloader 本体（读 FAT32 的 `MAIN.EXE` → 搬 0x4000 → 跳）。
-  手上的积木：`devices/sd-spi/fat_read.c` 已经把"软 SPI 初始化 + 解析 BPB +
-  扫根目录 + 跟 FAT 链读文件"都跑通了，缺的只是把内容写到 0x4000 而不是打串口。
-* 头部/校验和。现在的格式下 bootloader 无法自检"这文件是不是我的"；
+**体积是要算计的**：bootloader 在 16KB 的 block0 里从 0 开始铺，栈从 0x4000 往下长，
+所以"镜像 + 栈 <= 16KB"。当前 11710 字节，栈余量 4674。`mkboot.sh` 会拦超限。
+
+两个瘦身开关（头文件里的 `static` 函数**没有死代码消除** —— cproc 会把没调用到的
+也发出来，所以用不到的部分必须显式关掉）：
+
+```c
+#define FAT32_NO_ROOTLIST 1   /* fat32.h 的根目录遍历（诊断用）*/
+#define UART_NO_RX 1          /* uart.h 的接收侧 */
+```
+
+这两个开关是**这个架构的税**：哪天 cproc 会丢弃未引用的 static 函数，它们就该删掉。
+
+## 6. 怎么验证
+
+```bash
+# 宿主机单测 FAT32 层（不需要板子/卡）：造 4 张镜像 + 37 条断言
+bash devices/sd-spi/test_fat32.sh
+
+# 诊断台：把卡/BPB/根目录每一步的原始值都打出来（bootloader 沉默时先跑它）
+python3 tops/dbg/dbg_host.py --port /dev/ttyUSB2 \
+    --prog devices/sd-spi/fat_read.c --no-run --no-verify
+#   [root] 根目录（短名 / 属性 / 首簇 / 大小）:
+#          <LFN>
+#          README.TXT  attr=0x20  首簇=4  大小=13
+#          <LFN>
+#          MAIN.EXE  attr=0x20  首簇=5  大小=156
+
+# 不用 bootloader 直接验载荷
+bash boot/smoke.sh && python3 boot/smoke_check.py
+```
+
+## 7. 还没做 / 下一步
+
+* **多文件 / 子目录**：现在只认根目录里的一个 8.3 短名。长文件名、子目录都没有
+  （`fat32.h` 里 LFN 项只是被跳过）。
+* **校验和 / 头部**：现在的格式下 bootloader 无法自检"这文件是不是我的"。
   要加就加在 `mkexe.sh` 里，别在 bootloader 里猜。
-* 压缩、多段加载、返回值。都没到那一步。
+* **回滚 / A-B 分区**：没有。卡一坏就起不来。
+* **压缩**：没有。
+* **上电缺省镜像**：bootloader 目前是下载进去的；要"上电就跑"得按 §0 末尾那条
+  把它并进 `ram_init` 重出比特流。
