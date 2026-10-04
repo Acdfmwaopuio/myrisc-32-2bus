@@ -139,18 +139,22 @@ emitf(char *s, Ins *i, Fn *fn, FILE *f)
 static void
 loadaddr(Con *c, char *rn, FILE *f)
 {
-	if (c->bits.i)
-		fprintf(f, "\tlui %s, %#"PRIx64"\n"
-			"\taddi %s, %s, %d\n",
-			rn,
-			((uint64_t)c->bits.i >> 12) & 0xFFFFF,
-			rn, rn,
-			(int)(c->bits.i & 0xFFF));
-	else
-		fprintf(f, "\tlui %s, %s\n"
-			"\taddi %s, %s, %s\n",
-			rn, str(c->sym.id),
-			rn, rn, str(c->sym.id));
+	assert(c->sym.type == SGlo);
+	/* `lui rn, sym` + `addi rn, rn, sym` 是汇编器认的"取符号地址"两步，
+	 * 常量偏移写成它支持的 `sym+N` 操作数（编成带 addend 的重定位，
+	 * HI20 的 +0x800 补偿由链接器在回填时一起加）。
+	 *
+	 * 这里原来在 c->bits.i != 0 时只发 `lui rn, <bits>`，**把符号整个丢掉**：
+	 * static 数组的常量下标访问 `&sec[13]` 被编译成 `&13`，读回来是随机
+	 * 内存。devices/sd-spi/fat_read.c 当初只能用 g8(p,o) 这种变量下标绕开
+	 * 它。修在汇编器里加 `label + N` 之后，这里才敢真的发偏移。 */
+	if (c->bits.i < -2147483647LL - 1 || c->bits.i > 2147483647LL)
+		die("global offset out of range");
+	fprintf(f, "\tlui %s, ", rn);
+	emitaddr(c, f);
+	fprintf(f, "\n\taddi %s, %s, ", rn, rn);
+	emitaddr(c, f);
+	fputc('\n', f);
 }
 
 static void

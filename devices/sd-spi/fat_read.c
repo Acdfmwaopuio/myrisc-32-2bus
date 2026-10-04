@@ -253,14 +253,20 @@ static int sd_init(void)
 static unsigned char sec[512];
 
 /*========================================================================
- * 取值助手：**只用变量下标**
+ * 取值助手（变量下标）
  *
- *   ⚠ 工具链 bug（实测，2026-10）：同一块 `static unsigned char sec[512]`，
- *     `sec[i]`（i 是变量）读出来是对的，`sec[0x0D]`（常量下标）读出来是错的
- *     —— 实测 sec[0x0D] 返回 0x10、sec[0x10] 返回 0x01（正好互换），
- *     而同一时刻打印 sec[0..31] 全是正确字节。所以下面的解析一律走
- *     这三个助手，把常量偏移当**变量**传进去，绕开那条坏路径。
- *     复现与证据见 fat_read.c 的 [raw]/[idx] 两行输出。
+ *   这三个助手把偏移当**变量**传进去，多字节字段的拼装也收在一处，所以
+ *   解析代码一直这么写。它们的来历不值一提，但有一条历史必须留在这：
+ *
+ *   ⚠ 2026-10 的工具链 bug：C 后端在常量下标（`sec[0x0D]`）时发的是
+ *     `lui rd, <偏移>` —— 把符号**整个丢掉了**，于是读的是绝对地址 0x0D
+ *     而不是 `sec+0x0D`，而且汇编、链接全程不报错。当时 `sec[0x0D]` 读出
+ *     0x10、`sec[0x10]` 读出 0x01（正好是把偏移当成了别的东西），只能靠
+ *     "只用变量下标"绕开。现在汇编器支持 `label + N` 操作数、后端发
+ *     `lui rd, sym+off` / `addi rd, rd, sym+off`，这条路是通的（汇编器那边
+ *     有 test_reloc_addend 盯着字节编码）。
+ *
+ *   main() 里留了一条 [chk ] 自检：拿常量下标和变量下标读同一个字节比对。
  *========================================================================*/
 static unsigned int g8(unsigned char *p, unsigned int o)
 {
@@ -389,16 +395,20 @@ int main(void)
 	uart_puts("\r\n");
 
 	f_vol     = g32(sec, 0x1Cu);		/* HiddSec */
-	f_spc     = g8 (sec, 0x0Du);
+	f_spc     = sec[0x0D];			/* 常量下标 */
 	f_rsvd    = g16(sec, 0x0Eu);
-	f_nfat    = g8 (sec, 0x10u);
+	f_nfat    = sec[0x10];			/* 常量下标 */
 	f_fatsz   = g32(sec, 0x24u);		/* FATSz32 */
 	f_rootclu = g32(sec, 0x2Cu);		/* RootClus */
-	uart_puts("[cmp ] 常量下标 sec[0x0d]=0x");
-	uart_hex((unsigned int)sec[0x0D], 2);
-	uart_puts("  变量下标 g8(sec,0x0d)=0x");
-	uart_hex(g8(sec, 0x0Du), 2);
-	uart_puts("\r\n");
+
+	/* 工具链自检：同一个字节，常量下标和变量下标必须读出一致的值。
+	 * 上面那两种写法混着用，正好把"常量下标"这条路径压在板上跑一遍 ——
+	 * 2026-10 的回归就是死在这里（见 g8 上面的注释）。 */
+	if (sec[0x0D] != g8(sec, 0x0Du) || sec[0x10] != g8(sec, 0x10u)) {
+		uart_puts("[chk ] !! 常量下标 != 变量下标，C 工具链回归了\r\n");
+	} else {
+		uart_puts("[chk ] 常量下标 == 变量下标，OK\r\n");
+	}
 
 	if (f_vol == 0u)
 		f_vol = 2048u;			/* 兜底：这张卡的卷就在 2048 */
