@@ -16,6 +16,7 @@ bash test-instr/autotest/run_br.sh       # 6 条条件分支 × 2 方向，单�
 bash test-instr/autotest/run_intr_cpu.sh # 中断（CPU 级：iret 返回地址等），单独跑
 bash test-instr/autotest/run_iret_branch.sh # 中断返回地址：**分支生效后立刻被中断**，单独跑
 bash test-instr/autotest/run_auipc.sh    # auipc：立即数取址 + PC 相对配对（auipc+addi），单独跑
+bash test-instr/autotest/run_pic.sh      # C 工具链生成的是位置无关代码（纯编译/链接，不用仿真）
 bash test-instr/autotest/run_timer_cpu.sh # 定时器（CPU 级：MMIO 地址 + irq0/irq1 接线）
 bash test-instr/autotest/run_ramwin.sh   # 宽 RAM + 窗口适配器对拍旧 hsb_ram
 bash test-instr/autotest/run_dma.sh      # DMA 控制器（组件级，自带内存+虚拟 GPIO）
@@ -53,6 +54,7 @@ AUTOTEST RESULT: PASS          # 或 FAIL (...)
 | `run_intr_cpu.sh` | `INTR_CPU RESULT: PASS` | `build/intr_cpu.log` | `build/intr_cpu.vcd` |
 | `run_iret_branch.sh` | `IRET_BR RESULT: PASS` | `build/iret_branch.log` | `build/iret_branch.vcd` |
 | `run_auipc.sh` | `AUIPC RESULT: PASS` | `build/auipc.log` | `build/auipc.vcd` |
+| `run_pic.sh` | `PIC RESULT: PASS` | 直接打 stdout（无日志/波形） | — |
 | `run_timer_cpu.sh` | `TIMER_CPU RESULT: PASS` | `build/timer_cpu.log` | `build/timer_cpu.vcd` |
 | `run_ramwin.sh` | `RAMWIN RESULT: PASS` | `build/ram_win.log` | — |
 | `run_dma.sh` | `DMA RESULT: PASS` | `build/dma.log` | — |
@@ -186,6 +188,43 @@ C 版实测 **19398 拍**（汇编版 12560 拍）—— 慢在运行时代码�
 
 > 拍数是**仿真值**（零延迟模型）。上机后要按 `doc/dma-design.md` §9.5 / P5
 > 用**同一份 `.asm`** 在真板上再量一次，才能验证时序余量和判据 B（CPU 零停摆）。
+
+#### PIC：C 工具链生成的是位置无关代码（`run_pic.sh`）
+
+不需要仿真也不需要板子 —— 这是**工具链属性**的测试，纯编译/链接四步：
+
+1. `cproc` + `qbe` 把 `pic_probe.c` 编成汇编
+2. 汇编里**不许有** `lui rd, <符号>`（绝对取址），必须有 `auipc rd, @符号`
+3. 同一份 `.mo` 用 `--text-base 0x4000` 和 `0x6000` 各链一次
+4. 两个镜像**逐字节相同** ← 这就是 PIC 的定义
+
+判据为什么是"逐字节相同"而不是"跑通了"：跑通只能说明在**链接的那个基址**上
+算对了。绝对取址的代码换个加载地址照样编得过、链得过，只是运行期悄悄指到老
+地方 —— 而北桥对未译码地址是"静默成功"（`done=ready=1`），症状往往不是崩，
+是数据不对。逐字节比对**直接**验证"与基址无关"，不用真去换个地址跑。
+
+改动本体在 `tools/cproc-qbe-cc/qbe-1.2/myrisc32/`：
+
+| 位置 | 原来 | 现在 |
+|---|---|---|
+| `emit.c` 的 `loadaddr()` | `lui rd, sym` + `addi rd, rd, sym`（**绝对**） | `auipc rd, @sym` + `addi rd, rd, @sym`（PC 相对） |
+| `crt0.s` 跳 `main` | `lui ra, main` + `addi ra, ra, main` + `jalr zero, ra, 0` | 一条 `jal zero, zero, @main` |
+
+`sp` **故意保持绝对**（`lui sp, 0x4` = 0x4000）：栈的位置是内存图的属性，不是
+代码位置的属性 —— 载荷在 0x4000 往上长、栈从 0x4000 往下长，两者在加载地址处
+相遇；换加载地址时栈不动是对的（那本来就是 loader 该决定的事）。
+
+##### PIC 的边界（这两条是**已知**的，不是漏测）
+
+1. **数据段里的符号指针不是 PIC 的**：`char *tbl[] = { "a" }` 这种会被 qbe 核心的
+   `emitdat()` 发成 `.quad sym` —— **绝对**地址。真实 RISC-V 靠动态装载器搬
+   `.data.rel.ro` 修它，而我们没有装载器。所以这类写法本仓库用不到（grep 过，
+   myrisc32 的 C 代码里没有；`boot/main.c` 用的是 `#define` 常量指针）。
+2. **本仓库的汇编器目前不认 `.quad`**：未知的 `.directive` 在 `parser.c` 里是
+   **静默跳过**的（连操作数一起），所以 `.quad <常数>` 一个字节都不发 ——
+   后面的符号会顶上来，**布局错乱**而不只是"值是 0"。
+   `long long` 全局量、文件作用域初始化的指针都会踩到。
+   要支持得先给汇编器加数据段重定位（`patch_field` 现在硬要求回填点是一条指令）。
 
 ### 中断/定时器相关的测试分四类，别混
 

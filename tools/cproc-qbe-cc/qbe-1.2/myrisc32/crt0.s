@@ -43,7 +43,13 @@
 .text
 	.align 4
 _start:
-	lui  sp, 0x4          // sp = 0x4000 = block0 顶端
-	lui  ra, main         // ra = main：lui + addi 拼出 32 位绝对地址
-	addi ra, ra, main
-	jalr zero, ra, 0      // 跳到 main
+	lui  sp, 0x4           // sp = 0x4000 = block0 顶端
+	                       //   ⚠ 这个**故意保持绝对**：栈的位置是内存图的属性，
+	                       //   不是代码位置的属性。载荷在 0x4000 往上长、栈从
+	                       //   0x4000 往下长，两者在加载地址处相遇；换加载地址
+	                       //   时栈不动是对的（那本来就是 loader 该决定的事）。
+	jal  zero, zero, @main // 跳到 main。**PC 相对**，rd=zero = 不要返回地址
+	                       //   原来是 `lui ra, main` + `addi ra, ra, main` +
+	                       //   `jalr zero, ra, 0` —— 那是绝对地址，会把镜像
+	                       //   焊死在链接基址上（而内存空洞"静默成功"，症状不是
+	                       //   崩，是数据悄悄不对）。jal 的 ±32K 由链接器兜底。

@@ -63,6 +63,21 @@ emitaddr(Con *c, FILE *f)
 		fprintf(f, "+%"PRIi64, c->bits.i);
 }
 
+/* 和 emitaddr 一样，只是前面多一个 `@` —— 那是本仓库汇编器里"PC 相对"的
+ * 记号（分支、jal 都用它）。只有配 auipc 的那一对才用它。
+ *
+ * ⚠ 两行（auipc 与 addi）**必须用完全相同的符号和 addend**：高 20 位与
+ *   低 12 位要从同一个 (sym+N) 算出来。不一致时拼出来是错地址，而且
+ *   "汇编能过、链接也不报错"——所以汇编器/链接器专门校验这一条
+ *   （见 tools/assembler/src/ldcore.c 的 REL_PCREL_LO12）。 */
+static void
+emitaddr_pcrel(Con *c, FILE *f)
+{
+	assert(c->sym.type == SGlo);
+	fputc('@', f);
+	emitaddr(c, f);
+}
+
 static void
 emitf(char *s, Ins *i, Fn *fn, FILE *f)
 {
@@ -140,20 +155,33 @@ static void
 loadaddr(Con *c, char *rn, FILE *f)
 {
 	assert(c->sym.type == SGlo);
-	/* `lui rn, sym` + `addi rn, rn, sym` 是汇编器认的"取符号地址"两步，
-	 * 常量偏移写成它支持的 `sym+N` 操作数（编成带 addend 的重定位，
-	 * HI20 的 +0x800 补偿由链接器在回填时一起加）。
+	/* `auipc rn, @sym` + `addi rn, rn, @sym` 是汇编器认的"PC 相对取符号地址"
+	 * 一对（见 doc/assembly_syntax.md 的「操作数格式」§3）：
+	 *     h = (D + 0x800) >> 12          D = (sym + N) - 本条 auipc 的地址
+	 *     l = D - (h << 12)
+	 * 两条合起来 rn == &sym，而且**与加载地址无关**。
 	 *
-	 * 这里原来在 c->bits.i != 0 时只发 `lui rn, <bits>`，**把符号整个丢掉**：
-	 * static 数组的常量下标访问 `&sec[13]` 被编译成 `&13`，读回来是随机
-	 * 内存。devices/sd-spi/fat_read.c 当初只能用 g8(p,o) 这种变量下标绕开
-	 * 它。修在汇编器里加 `label + N` 之后，这里才敢真的发偏移。 */
+	 * ⚠ 这里原来是 `lui rn, sym` + `addi rn, rn, sym` —— 那是**绝对**地址，
+	 *   链接期就被 --text-base 焊死了。同一个镜像换个加载地址，取到的还是
+	 *   老地方；而北桥对未译码地址是"静默成功"（done=ready=1），所以症状
+	 *   不是崩，是数据悄悄不对。改成这一对之后**代码本身是 PIC 的**。
+	 *
+	 * ⚠ 偏移（`sym+N`）两行都要带，且必须一致 —— 见 emitaddr_pcrel 的说明。
+	 *
+	 * ⚠ **数据段里的符号引用不在这里**：`char *tbl[] = {..}` 那种由 qbe
+	 *   核心的 emitdat() 发成 `.quad sym`，那是绝对地址（"代码 PIC、数据
+	 *   不 PIC"）。目前那类写法在本仓库里用不到；真要写，行为见
+	 *   tools/assembler/src/parser.c 对未知 .directive 的处理。
+	 *
+	 * 历史：更早这里在 c->bits.i != 0 时只发 `lui rn, <bits>`，**把符号整个
+	 *   丢掉**：`&sec[13]` 被编成 `&13`，读回来是随机内存。修在汇编器里加
+	 *   `label + N` 之后才敢真的发偏移 —— PC 相对这一版沿用同一个偏移路径。 */
 	if (c->bits.i < -2147483647LL - 1 || c->bits.i > 2147483647LL)
 		die("global offset out of range");
-	fprintf(f, "\tlui %s, ", rn);
-	emitaddr(c, f);
+	fprintf(f, "\tauipc %s, ", rn);
+	emitaddr_pcrel(c, f);
 	fprintf(f, "\n\taddi %s, %s, ", rn, rn);
-	emitaddr(c, f);
+	emitaddr_pcrel(c, f);
 	fputc('\n', f);
 }
 
@@ -629,10 +657,14 @@ emit_crt0(FILE *f)
 	fputs(".text\n", f);
 	fputs("\t.align 4\n", f);
 	fputs("_start:\n", f);
+	/* sp 保持绝对：**栈的位置是内存图的属性，不是代码位置的属性**。
+	 * 载荷在 0x4000 往上长、栈从 0x4000 往下长，两者在加载地址上相遇 ——
+	 * 换加载地址时栈不动是**对的**（那本来就是 loader 该决定的事）。 */
 	fputs("\tlui sp, 0x4\n", f);	/* sp = 0x4000 = block0 顶端 */
-	fputs("\tlui ra, main\n", f);
-	fputs("\taddi ra, ra, main\n", f);
-	fputs("\tjalr zero, ra, 0\n", f);
+	/* 跳到 main 直接用 `jal`（PC 相对，rd=zero 表示不要返回地址）。
+	 * 原来是 `lui ra, main` + `addi ra, ra, main` + `jalr zero, ra, 0` ——
+	 * 那是绝对地址，会把这个镜像焊死在链接基址上；三条也变成一条。 */
+	fputs("\tjal zero, zero, @main\n", f);
 	fputs("\n", f);
 }
 
