@@ -26,14 +26,22 @@ typedef enum {
     // 每条带偏移的指令都提前结束跳读
     TOK_PLUS,    // +
     // 数据段伪指令
+    // ⚠ 这一整段必须保持**连续**（TOK_DATA..TOK_ALIGN 闭区间）：parser.c 的
+    //   pass1 跳读循环用 `>= TOK_DATA && <= TOK_ALIGN` 判断"遇到数据伪指令就
+    //   收尾"。新的数据伪指令加在区间**之内**；TOK_GLOBL/TOK_LOCAL 这种
+    //   非数据伪指令才放到区间外。
     TOK_DATA,
     TOK_RODATA,
     TOK_TEXT,
     TOK_BYTE,
+    TOK_SHORT,
     TOK_WORD,
+    TOK_QUAD,
     TOK_ASCIZ,
     TOK_ASCII,
     TOK_ALIGN,
+    TOK_BALIGN,  // = .align：对齐到 N **字节**（qbe 的 emitlnk 发这个）
+    TOK_END,     // `.end` 标记，不产生字节
     TOK_STRING,  // "..." 字符串字面量
     // 可见性伪指令。必须放在 TOK_DATA..TOK_ALIGN 这个连续区间**之外** ——
     // parser.c 的 pass1 用 `>= TOK_DATA && <= TOK_ALIGN` 判断数据伪指令

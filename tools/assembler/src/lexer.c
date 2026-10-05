@@ -233,9 +233,21 @@ Token lexer_next_token(Lexer *lex) {
             tok.type = TOK_BYTE;
             strcpy(tok.lexeme, ".byte");
             return tok;
+        } else if (strcmp(word, "short") == 0) {
+            tok.type = TOK_SHORT;
+            strcpy(tok.lexeme, ".short");
+            return tok;
         } else if (strcmp(word, "word") == 0) {
             tok.type = TOK_WORD;
             strcpy(tok.lexeme, ".word");
+            return tok;
+        } else if (strcmp(word, "quad") == 0) {
+            /* `.quad`（8 字节）—— qbe 给 long long 全局量和"文件作用域初始化
+             * 指针"（`char *tbl[] = {..}`）发的就是它。原来这条不认识，落到
+             * 下面那个 IDENT 分支，再被 parser 当"未知 .directive"**静默跳过**
+             * —— 连操作数一起丢，后面的符号顶上来，布局直接错乱。 */
+            tok.type = TOK_QUAD;
+            strcpy(tok.lexeme, ".quad");
             return tok;
         } else if (strcmp(word, "asciz") == 0) {
             tok.type = TOK_ASCIZ;
@@ -248,6 +260,19 @@ Token lexer_next_token(Lexer *lex) {
         } else if (strcmp(word, "align") == 0) {
             tok.type = TOK_ALIGN;
             strcpy(tok.lexeme, ".align");
+            return tok;
+        } else if (strcmp(word, "balign") == 0) {
+            /* GNU 风格的对齐写法，qbe 的 emitlnk() 发的是它（`.balign 8`）。
+             * 语义和本汇编器的 `.align N` 一样：对齐到 N **字节**（不是 2^N）。
+             * 原来也是静默跳过 —— 而 `.quad` 恰恰需要 8 字节对齐。 */
+            tok.type = TOK_BALIGN;
+            strcpy(tok.lexeme, ".balign");
+            return tok;
+        } else if (strcmp(word, "end") == 0) {
+            /* `.end` 只是"到此为止"的标记，不产生字节。**显式认下来**是为了
+             * 让它别再走"未知 directive"那条路 —— 那条路现在是硬报错。 */
+            tok.type = TOK_END;
+            strcpy(tok.lexeme, ".end");
             return tok;
         } else if (strcmp(word, "globl") == 0 || strcmp(word, "global") == 0) {
             tok.type = TOK_GLOBL;
@@ -368,10 +393,14 @@ const char *token_type_str(TokenType type) {
         case TOK_RODATA:  return "tok_rodata";
         case TOK_TEXT:    return "tok_text";
         case TOK_BYTE:    return "tok_byte";
+        case TOK_SHORT:   return "tok_short";
         case TOK_WORD:    return "tok_word";
+        case TOK_QUAD:    return "tok_quad";
         case TOK_ASCIZ:   return "tok_asciz";
         case TOK_ASCII:   return "tok_ascii";
         case TOK_ALIGN:   return "tok_align";
+        case TOK_BALIGN:  return "tok_balign";
+        case TOK_END:     return "tok_end";
         case TOK_STRING:  return "tok_string";
         case TOK_GLOBL:   return "tok_globl";
         case TOK_LOCAL:   return "tok_local";

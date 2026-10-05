@@ -496,6 +496,81 @@ test_auipc() {
         -o /dev/null -f hex
 }
 
+# 数据伪指令：.byte/.short/.word/.quad 的宽度、.balign 的对齐，
+# 以及"不认识的伪指令"和"数据段的符号操作数"必须**硬报错**。
+#
+# 这组测试的由来（2026-10-06）：`.quad` 原来在 lexer 里不认识，而 parser 对
+# 未知的 `.directive` 是**静默跳过**的（连操作数一起）—— 于是 qbe 给 long long
+# 全局量和"文件作用域初始化指针"（`char *tbl[] = {..}`）发的 `.quad` 一个字节
+# 都不发。后果不只是"值是 0"，是**布局错乱**：后面的符号直接顶上来，两个全局量
+# 落到同一个地址，而汇编/链接全程没有任何提示。
+test_data_directives() {
+    bold "=== 数据伪指令（.byte/.short/.word/.quad/.balign）==="
+
+    # 宽度 + 小端 + .balign 真的补字节：
+    #   a: .quad 0x1122334455667788 -> 88 77 66 55 44 33 22 11   (8 字节)
+    #   b: .short 0xBEEF            -> EF BE                      (2 字节，共 10)
+    #   c: .balign 4                -> 10 补到 12：00 00
+    #      .byte 0xAA               -> AA
+    printf '.data\na:\n\t.quad 0x1122334455667788\nb:\n\t.short 0xBEEF\nc:\n\t.balign 4\n\t.byte 0xAA\n' \
+        > ${asm_test_prefix}/_data1.asm
+    local dbin="${asm_test_prefix}/_data1.bin"
+    if expect_ok "数据伪指令汇编" -i ${asm_test_prefix}/_data1.asm -o "$dbin"; then
+        local dgot
+        dgot=$(od -An -tx1 -N13 "$dbin" 2>/dev/null | tr -s ' \n' ' ' | sed -e 's/^ //' -e 's/ $//')
+        if [ "$dgot" = "88 77 66 55 44 33 22 11 ef be 00 00 aa" ]; then
+            ok ".quad/.short 小端 + .balign 补齐"
+        else
+            fail "数据伪指令 (期望 '88 77 66 55 44 33 22 11 ef be 00 00 aa'，实际 '$dgot')"
+        fi
+    fi
+
+    # ⚠ 这条是本次修复的**回归判据**：`.quad 0` 必须真的占 8 字节。
+    #   丢掉的话 `.byte 0xAA` 会紧跟在 a 后面 —— 文件只有 1 字节而不是 9，
+    #   "两个符号重叠"就是这么来的。
+    printf '.data\na:\n\t.quad 0\nb:\n\t.byte 0xAA\n' > ${asm_test_prefix}/_data2.asm
+    local qbin="${asm_test_prefix}/_data2.bin"
+    if expect_ok ".quad 占位" -i ${asm_test_prefix}/_data2.asm -o "$qbin"; then
+        local qsz qgot
+        qsz=$(stat -c%s "$qbin" 2>/dev/null || echo 0)
+        qgot=$(od -An -tx1 -N9 "$qbin" 2>/dev/null | tr -s ' \n' ' ' | sed -e 's/^ //' -e 's/ $//')
+        if [ "$qsz" = "9" ] && [ "$qgot" = "00 00 00 00 00 00 00 00 aa" ]; then
+            ok ".quad 真的发 8 字节（后面的符号不会顶上来）"
+        else
+            fail ".quad 占位 (期望 9 字节 '00 00 00 00 00 00 00 00 aa'，实际 $qsz 字节 '$qgot')"
+        fi
+    fi
+
+    # .byte/.word 的逗号列表（qbe 的 emit_str_as_bytes 就是 `.byte 97,98,...`）
+    printf '.data\n\t.byte 1,2,3\n\t.word 0x0A0B0C0D\n' > ${asm_test_prefix}/_data3.asm
+    local cbin="${asm_test_prefix}/_data3.bin"
+    if expect_ok "逗号列表" -i ${asm_test_prefix}/_data3.asm -o "$cbin"; then
+        local cgot
+        cgot=$(od -An -tx1 -N7 "$cbin" 2>/dev/null | tr -s ' \n' ' ' | sed -e 's/^ //' -e 's/ $//')
+        if [ "$cgot" = "01 02 03 0d 0c 0b 0a" ]; then
+            ok ".byte 逗号列表 + .word 小端"
+        else
+            fail "逗号列表 (期望 '01 02 03 0d 0c 0b 0a'，实际 '$cgot')"
+        fi
+    fi
+
+    # 数据段里的符号操作数：**硬报错**。它是绝对地址，要它工作得先有数据段
+    # 重定位，而且和 PIC 冲突 —— 宁可汇编期拦住，也不要运行期读到野指针。
+    echo '    .quad some_label' > ${asm_test_prefix}/_data_sym.asm
+    expect_fail "数据段的符号操作数必须报错" "不能写符号" \
+        -i ${asm_test_prefix}/_data_sym.asm -o /dev/null -f hex
+
+    # 不认识的伪指令：同一类问题（静默丢字节）的总闸。以前是 `advance(p)` 放过。
+    echo '    .fill 4,1,0' > ${asm_test_prefix}/_data_unk.asm
+    expect_fail "不认识的伪指令必须报错" "不认识的伪指令" \
+        -i ${asm_test_prefix}/_data_unk.asm -o /dev/null -f hex
+
+    # `.end` 是显式认下来的标记（老测试文件里有），不产生字节也不报错
+    printf '.text\n\t nop\n.end 0x00\n' > ${asm_test_prefix}/_data_end.asm
+    expect_ok ".end 不报错也不产字节" -i ${asm_test_prefix}/_data_end.asm \
+        -o /dev/null -f hex
+}
+
 test_hooks() {
     bold "=== 完整流水线 (PP → LEX → PARSE) ==="
     echo '#define BASE_ADDR 0x1000
@@ -552,6 +627,7 @@ test_error_handling
 test_hooks
 test_reloc_addend
 test_auipc
+test_data_directives
 
 test_abi_pseudo() {
     bold "=== ABI 别名 + 伪指令 ==="

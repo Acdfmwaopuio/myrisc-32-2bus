@@ -842,6 +842,38 @@ static bool parse_instruction(Parser *p, uint32_t *instr) {
     return true;
 }
 
+// 数值型数据伪指令的宽度（字节）。不是这四个之一返回 0。
+//   .byte=1  .short=2  .word=4  .quad=8
+// 两个 pass 共用，免得 pass1 的 pc 跟踪和 pass2 的实际发射对不上 ——
+// 那会让后面所有符号的地址整体偏移。
+static int data_width(TokenType t) {
+    switch (t) {
+    case TOK_BYTE:  return 1;
+    case TOK_SHORT: return 2;
+    case TOK_WORD:  return 4;
+    case TOK_QUAD:  return 8;
+    default:        return 0;
+    }
+}
+
+// 数据伪指令里的符号操作数（`.quad sym`）现在**明确不支持**：它是数据段里的
+// **绝对**地址，要它工作得先给汇编器加数据段重定位（patch_field 目前硬要求
+// 回填点是一条指令），而且它和"位置无关"是矛盾的 —— 真实 RISC-V 靠动态装载器
+// 搬 .data.rel.ro 修它，我们没有装载器。
+//
+// 所以这里**硬报错**而不是静默产 0：`char *tbl[] = {"a"}` 这类写法汇编期就
+// 拦住，比运行期读到一个野指针好查得多。
+static bool data_sym_error(Token *t, size_t line) {
+    fprintf(stderr,
+            "错误：行 %zu —— 数据伪指令里不能写符号（如 `.quad sym`）：\n"
+            "      那是数据段里的**绝对**地址，本汇编器还没有数据段重定位，\n"
+            "      而且它和位置无关代码（PIC）是矛盾的。\n"
+            "      文件作用域的初始化指针（`char *tbl[] = {\"a\"}`）就长这样，\n"
+            "      改成运行期赋值（`tbl[0] = ...`）或用 `-0x800` 这种常量。\n",
+            t ? t->line : line);
+    return false;
+}
+
 // ========== 第一趟扫描：收集符号 ==========
 static bool pass1_collect_symbols(Parser *p) {
     p->pos = 0;
@@ -874,8 +906,22 @@ static bool pass1_collect_symbols(Parser *p) {
                     advance(p);
                     advance(p);
                 } else if (tok->lexeme[0] == '.') {
-                    // 未知的 .directive（如 .balign）— 跳过
-                    advance(p);
+                    /* 未知的 .directive —— **必须硬报错，不能静默跳过**。
+                     *
+                     * 这里原来是 `advance(p)` 悄悄放过，于是"不认识"的伪指令
+                     * 连它的操作数一起被丢掉：`.quad sym` / `.quad 123` 一个
+                     * 字节都不发，后面的符号直接顶上来 —— 不是"值是 0"，是
+                     * **布局错乱**，而且汇编/链接全程无提示。（qbe 给 long long
+                     * 全局量和"文件作用域初始化指针"发的就是 .quad。）
+                     *
+                     * 要支持一条新伪指令，就在 lexer.c 的 .directive 分支表里
+                     * 认下来，再在这里加对应分支；**不要**退回静默跳过。 */
+                    fprintf(stderr,
+                            "错误：不认识的伪指令 '%s' (行 %zu)\n"
+                            "      能认的见 lexer.c 里 '.xxx' 那张分支表；"
+                            "不认识的宁可报错也不要静默丢字节\n",
+                            tok->lexeme, tok->line);
+                    return false;
                 } else {
                     // 未知指令
                     fprintf(stderr, "错误：未知指令 '%s' (行 %zu)\n",
@@ -912,24 +958,35 @@ static bool pass1_collect_symbols(Parser *p) {
                 break;
             }
             
-            // 数据伪指令：pass1 中正确跟踪 pc
-            case TOK_BYTE: {
+            // 数值型数据伪指令：pass1 只跟踪 pc
+            // ⚠ 这段必须和 pass2 的同名分支**逐字对应**（同样的操作数形式、
+            //   同样的宽度）—— 差一点 pass1 量出来的段长就是错的，后面所有
+            //   符号地址整体偏移。
+            case TOK_BYTE:
+            case TOK_SHORT:
+            case TOK_WORD:
+            case TOK_QUAD: {
+                int w = data_width(tok->type);
+                size_t dline = tok->line;
                 advance(p);
-                // 一个或多个 8-bit 立即数，逗号分隔
-                do {
+                for (;;) {
                     Token *t = current_token(p);
+                    // 符号/标签操作数（`.quad sym`）**必须在这里就报掉**：
+                    // 不报的话那个 token 会留在流里，被本 pass 的语句循环
+                    // 当成"未知指令" —— 报出来的原因和位置都对不上。
+                    // 缺操作数那种情况留给 pass2 报。
+                    if (t && t->type != TOK_IMM &&
+                        (t->type == TOK_IDENT || t->type == TOK_ERROR ||
+                         t->type == TOK_AT))
+                        return data_sym_error(t, dline);
                     if (!t || t->type != TOK_IMM) break;
-                    p->pc++;
+                    p->pc += (uint32_t)w;
                     advance(p);
-                } while (current_token(p) && current_token(p)->type == TOK_COMMA ? (advance(p), true) : false);
-                break;
-            }
-            case TOK_WORD: {
-                advance(p);
-                Token *t = current_token(p);
-                if (t && t->type == TOK_IMM) {
-                    p->pc += 4;
-                    advance(p);
+                    if (current_token(p) && current_token(p)->type == TOK_COMMA) {
+                        advance(p);
+                        continue;
+                    }
+                    break;
                 }
                 break;
             }
@@ -951,7 +1008,10 @@ static bool pass1_collect_symbols(Parser *p) {
                 }
                 break;
             }
-            case TOK_ALIGN: {
+            // .align / .balign —— 都是"对齐到 N 字节"（不是 2^N）。
+            // qbe 的 emitlnk() 发的是 .balign，两边必须一致。
+            case TOK_ALIGN:
+            case TOK_BALIGN: {
                 advance(p);
                 Token *t = current_token(p);
                 if (t && t->type == TOK_IMM) {
@@ -963,6 +1023,10 @@ static bool pass1_collect_symbols(Parser *p) {
                 }
                 break;
             }
+            // .end —— 只是"到此为止"的标记，不产生字节，也不改 pc
+            case TOK_END:
+                advance(p);
+                break;
             // .globl name / .local name —— 只收集名字，pass1 走完再统一施加
             // （`.globl foo` 可以出现在 `foo:` 之前）
             case TOK_GLOBL:
@@ -1074,33 +1138,34 @@ static bool pass2_generate_code(Parser *p) {
             }
             
             // 数据伪指令
-            case TOK_BYTE: {
+            // 数值型数据伪指令：真正发字节
+            // ⚠ 必须和 pass1 的同名分支逐字对应（同样的操作数形式与宽度），
+            //   否则 pass1 量出的段长和这里实际发的不一致，符号地址整体偏移。
+            case TOK_BYTE:
+            case TOK_SHORT:
+            case TOK_WORD:
+            case TOK_QUAD: {
+                int w = data_width(tok->type);
+                size_t dline = tok->line;
                 advance(p);
-                do {
+                for (;;) {
                     Token *t = current_token(p);
-                    if (!t || t->type != TOK_IMM) {
-                        fprintf(stderr, "错误：期望立即数 (行 %zu)\n", t ? t->line : 0);
+                    if (!t) {
+                        fprintf(stderr, "错误：%s 后面缺少操作数 (行 %zu)\n",
+                                tok->lexeme, dline);
                         return false;
                     }
-                    emit_byte(p, (uint8_t)(t->value.imm_val & 0xFF));
+                    if (t->type != TOK_IMM) return data_sym_error(t, dline);
+                    uint64_t v = (uint64_t)t->value.imm_val;   // 小端逐字节
+                    for (int i = 0; i < w; i++)
+                        emit_byte(p, (uint8_t)((v >> (8 * i)) & 0xFF));
                     advance(p);
-                } while (current_token(p) && current_token(p)->type == TOK_COMMA ? (advance(p), true) : false);
-                break;
-            }
-            
-            case TOK_WORD: {
-                advance(p);
-                Token *t = current_token(p);
-                if (!t || t->type != TOK_IMM) {
-                    fprintf(stderr, "错误：期望立即数 (行 %zu)\n", t ? t->line : 0);
-                    return false;
+                    if (current_token(p) && current_token(p)->type == TOK_COMMA) {
+                        advance(p);
+                        continue;
+                    }
+                    break;
                 }
-                uint32_t val = (uint32_t)(t->value.imm_val & 0xFFFFFFFF);
-                emit_byte(p, val & 0xFF);
-                emit_byte(p, (val >> 8) & 0xFF);
-                emit_byte(p, (val >> 16) & 0xFF);
-                emit_byte(p, (val >> 24) & 0xFF);
-                advance(p);
                 break;
             }
             
@@ -1133,7 +1198,9 @@ static bool pass2_generate_code(Parser *p) {
                 break;
             }
             
-            case TOK_ALIGN: {
+            // .align / .balign —— 对齐到 N 字节，用 0 填
+            case TOK_ALIGN:
+            case TOK_BALIGN: {
                 advance(p);
                 Token *t = current_token(p);
                 if (!t || t->type != TOK_IMM) {
@@ -1147,6 +1214,11 @@ static bool pass2_generate_code(Parser *p) {
                 advance(p);
                 break;
             }
+
+            // .end —— 标记，不产生字节
+            case TOK_END:
+                advance(p);
+                break;
             
             // .globl/.local 在 pass2 无事可做，但要连名字一起跳过
             case TOK_GLOBL:
