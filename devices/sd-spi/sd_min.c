@@ -5,19 +5,16 @@
  *   这一版**只留必需的**：初始化 -> CMD0 -> CMD8 -> ACMD41 -> CMD58 ->
  *   CMD17 读两个扇区。没有自检、没有回环、没有降速扫描。
  *
- *   接线（本板引脚号 -> gpio 位号）：
- *       pin 49 = gpio[2] = MISO   <- 卡 DAT0
- *       pin 55 = gpio[3] = MOSI   -> 卡 CMD
- *       pin 48 = gpio[4] = SCK    -> 卡 CLK
- *       pin 51 = gpio[5] = CS     -> 卡 DAT3
+ *   接线：TF 卡在**板载卡槽**、接 GPIO 第二口 P1（完整映射见 sd_pins.h）：
+ *       P1[0] = pin 83 = SCK    -> 卡 CLK  (SDIO_CLK) ★dbg.cst 里 PULL_MODE=UP
+ *       P1[1] = pin 82 = MOSI   -> 卡 CMD  (SDIO_CMD)
+ *       P1[2] = pin 84 = MISO   <- 卡 DAT0 (SDIO_D0)
+ *       P1[3] = pin 81 = CS     -> 卡 DAT3 (SDIO_D3)
  *===========================================================================*/
 
-#define SOSPI_MISO_BIT 2	/* pin 49 */
-#define SOSPI_MOSI_BIT 3	/* pin 55 */
-#define SOSPI_SCK_BIT  4	/* pin 48 */
-#define SOSPI_CS_BIT   5	/* pin 51 */
 #define SOSPI_DLY      0
 
+#include "sd_pins.h"			/* 引脚/寄存器映射，必须在 soft_spi.h 之前 */
 #include "../soft-spi/soft_spi.h"
 #include "../std-uart/uart.h"
 

@@ -20,16 +20,15 @@
  * 顺带，fat32.h 是可以脱离硬件单测的（它只依赖 sd_read_block 一个原语）：
  *   bash devices/sd-spi/test_fat32.sh
  *
- * 接线：pin49=gpio[2]=MISO  pin55=gpio[3]=MOSI  pin48=gpio[4]=SCK  pin51=gpio[5]=CS
- *       ⚠ SCK/MOSI/CS 必须有上拉（本板 GPIO 是准双向口，写 1 = 高阻）
+ * 接线：板载 TF 卡槽 -> GPIO P1（完整映射见 sd_pins.h）
+ *       P1[0]=pin83=SCK  P1[1]=pin82=MOSI  P1[2]=pin84=MISO  P1[3]=pin81=CS
+ *       ⚠ SCK 必须上拉（准双向口写 1 = 高阻；卡槽 CLK 板上没有上拉，dbg.cst 里
+ *         gpio1[0] 已 PULL_MODE=UP，其余几根靠板上 10K）
  *===========================================================================*/
 
-#define SOSPI_MISO_BIT 2
-#define SOSPI_MOSI_BIT 3
-#define SOSPI_SCK_BIT  4
-#define SOSPI_CS_BIT   5
 #define SOSPI_DLY      0
 
+#include "sd_pins.h"			/* 引脚/寄存器映射，必须在 soft_spi.h 之前 */
 #include "../soft-spi/soft_spi.h"
 #include "../std-uart/uart.h"
 #include "sd_spi.h"
@@ -50,7 +49,7 @@ static void dump_prefix(unsigned char *p, int n)
 /* ---- 卡：初始化 + 库看到的每一步原始值 ---- */
 static int card_up(void)
 {
-	uart_puts("[card] SPI 引脚 MISO=gpio[2] MOSI=gpio[3] SCK=gpio[4] CS=gpio[5]\r\n");
+	uart_puts("[card] SPI 引脚 MISO=P1[2]/pin84 MOSI=P1[1]/pin82 SCK=P1[0]/pin83 CS=P1[3]/pin81\r\n");
 
 	if (!sd_init()) {
 		uart_puts("[card] !! 初始化失败\r\n");

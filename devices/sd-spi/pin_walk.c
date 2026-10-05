@@ -7,13 +7,13 @@
  *   你把表笔点在卡的某个触点上，看它跟着哪一段报号跳 —— 就认出来了。
  *
  *   建议顺序：
- *     1) 卡先别插（或插着也行），表笔放 FPGA 排针上，确认 4 根都能跳
+ *     1) 卡先别插（或插着也行），表笔放卡槽触点/引出的 SDIO 上，确认 4 根都能跳
  *     2) 再把表笔移到卡的触点上，逐个触点试，记下"触点 N 跟着 pin XX 跳"
  *     3) 期望结果：
- *          触点 2 = DAT3/CS   <- FPGA pin 51
- *          触点 3 = CMD/MOSI  <- FPGA pin 55
- *          触点 5 = CLK       <- FPGA pin 48
- *          触点 7 = DAT0/MISO <- FPGA pin 49
+ *          触点 2 = DAT3/CS   <- FPGA pin 81 (P1[3])
+ *          触点 3 = CMD/MOSI  <- FPGA pin 82 (P1[1])
+ *          触点 5 = CLK       <- FPGA pin 83 (P1[0])
+ *          触点 7 = DAT0/MISO <- FPGA pin 84 (P1[2])
  *        （触点编号见 SD 规范；microSD 编号与全尺寸 SD 卡**不同**，别照抄）
  *
  *   注意：翻转时其余三根都保持在"释放"（= 上拉到高），所以不会打架。
@@ -22,19 +22,19 @@
 #include "../std-uart/uart.h"
 
 
-#define GPIO_ODR  (*(volatile unsigned int *)(-0x800))
-#define GPIO_IDR  (*(volatile unsigned int *)(-0x7FC))
+#define GPIO_ODR  (*(volatile unsigned int *)(-0x7F8))	/* 0xFFFF_F808 = GPIO P1 ODR */
+#define GPIO_IDR  (*(volatile unsigned int *)(-0x7F4))	/* 0xFFFF_F80C = GPIO P1 IDR */
 
 /* 定时器通道 0 -> 自由运行周期计数器（每拍减 1） */
 #define TMR_CTRL  (*(volatile unsigned int *)(-0x1400))
 #define TMR_LOAD  (*(volatile unsigned int *)(-0x13FC))
 #define TMR_COUNT (*(volatile unsigned int *)(-0x13F8))
 
-/* gpio 位号（见 tops/dbg/dbg.cst） */
-#define B_MISO 2		/* pin 49 */
-#define B_MOSI 3		/* pin 55 */
-#define B_SCK  4		/* pin 48 */
-#define B_CS   5		/* pin 51 */
+/* gpio 位号（GPIO P1，见 tops/dbg/dbg.cst / sd_pins.h） */
+#define B_SCK  0		/* P1[0] = pin 83 = SDIO_CLK */
+#define B_MOSI 1		/* P1[1] = pin 82 = SDIO_CMD */
+#define B_MISO 2		/* P1[2] = pin 84 = SDIO_D0  */
+#define B_CS   3		/* P1[3] = pin 81 = SDIO_D3  */
 
 static void cyc_init(void)
 {
@@ -101,10 +101,10 @@ int main(void)
 		for (k = 0; k < 4; k = k + 1) {
 			int bit;
 
-			if (k == 0) { bit = B_CS;   uart_puts("[>>] 现在翻 CS   = FPGA pin 51 (gpio[5])  -> 应到卡触点 2 (DAT3)\r\n"); }
-			if (k == 1) { bit = B_SCK;  uart_puts("[>>] 现在翻 SCK  = FPGA pin 48 (gpio[4])  -> 应到卡触点 5 (CLK)\r\n"); }
-			if (k == 2) { bit = B_MOSI; uart_puts("[>>] 现在翻 MOSI = FPGA pin 55 (gpio[3])  -> 应到卡触点 3 (CMD)\r\n"); }
-			if (k == 3) { bit = B_MISO; uart_puts("[>>] 现在翻 MISO = FPGA pin 49 (gpio[2])  -> 应到卡触点 7 (DAT0)\r\n"); }
+			if (k == 0) { bit = B_CS;   uart_puts("[>>] 现在翻 CS   = P1[3] = pin 81 = SDIO_D3  -> 卡触点 2 (DAT3)\r\n"); }
+			if (k == 1) { bit = B_SCK;  uart_puts("[>>] 现在翻 SCK  = P1[0] = pin 83 = SDIO_CLK -> 卡触点 5 (CLK)\r\n"); }
+			if (k == 2) { bit = B_MOSI; uart_puts("[>>] 现在翻 MOSI = P1[1] = pin 82 = SDIO_CMD -> 卡触点 3 (CMD)\r\n"); }
+			if (k == 3) { bit = B_MISO; uart_puts("[>>] 现在翻 MISO = P1[2] = pin 84 = SDIO_D0  -> 卡触点 7 (DAT0)\r\n"); }
 
 			for (rep = 0; rep < 4; rep = rep + 1) {
 				pin_set(bit, 1);

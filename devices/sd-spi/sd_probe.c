@@ -1,12 +1,12 @@
 /*=============================================================================
  * sd_probe.c -- 软件 SPI 探 TF 卡（SPI 模式），用户串口输出
  *
- *   接线（本板引脚号 -> gpio 位号，见 tops/dbg/dbg.cst）：
- *       pin 49 = gpio[2] = MISO   <- 卡的 DAT0
- *       pin 55 = gpio[3] = MOSI   -> 卡的 CMD
- *       pin 48 = gpio[4] = SCK    -> 卡的 CLK
- *       pin 51 = gpio[5] = CS     -> 卡的 DAT3
- *       （卡座上的 DAT1/DAT2 悬空或卡内部弱上拉即可，SPI 模式不用）
+ *   接线：TF 卡在**板载卡槽**、接 GPIO 第二口 P1（完整映射见 sd_pins.h）：
+ *       P1[0] = pin 83 = SCK    -> 卡的 CLK  (SDIO_CLK) ★dbg.cst 里 PULL_MODE=UP
+ *       P1[1] = pin 82 = MOSI   -> 卡的 CMD  (SDIO_CMD)
+ *       P1[2] = pin 84 = MISO   <- 卡的 DAT0 (SDIO_D0)
+ *       P1[3] = pin 81 = CS     -> 卡的 DAT3 (SDIO_D3)
+ *       （卡座上的 DAT1/DAT2 由板上 10K 上拉为高，SPI 模式不用）
  *
  *   ⚠⚠ 上电第一件事看 [1] 行：准双向口写 1 = 高阻，所以 SCK/MOSI/CS
  *       **必须有上拉**，否则从机看不到高电平。特别是 **SCK** —— SD 规范里
@@ -25,12 +25,9 @@
  *===========================================================================*/
 
 /* ---- 引脚 ---- */
-#define SOSPI_MISO_BIT 2	/* pin 49 */
-#define SOSPI_MOSI_BIT 3	/* pin 55 */
-#define SOSPI_SCK_BIT  4	/* pin 48 */
-#define SOSPI_CS_BIT   5	/* pin 51 */
 #define SOSPI_DLY      0	/* 0 = 最快；接线长/没上拉时可以调大 */
 
+#include "sd_pins.h"			/* 板载卡槽 -> GPIO P1，见该文件 */
 #include "../soft-spi/soft_spi.h"
 
 /* ---- MMIO ---- */
@@ -133,8 +130,8 @@ static int sd_read_block(unsigned int lba, unsigned char *buf)
 	return 1;
 }
 
-/* 把 CMD 线（= MOSI，pin 55）**当输入**采一个字节：
- *   释放 MOSI（准双向写 1 = 高阻），然后打 8 个 SCK 并读回 gpio[3]。
+/* 把 CMD 线（= MOSI，P1[1]/pin 82）**当输入**采一个字节：
+ *   释放 MOSI（准双向写 1 = 高阻），然后打 8 个 SCK 并读回 gpio1[1]。
  * 用途：CS 如果没接到卡的 DAT3，卡就不进 SPI 模式 —— 但它会在 **CMD** 上
  * 按 SD 模式应答。所以"CMD 线上有没有动静"能直接区分：
  *   有  -> 卡活着、在 SD 模式 -> **CS 没到卡**
@@ -175,7 +172,7 @@ int main(void)
 	uart_init();
 
 	uart_puts("\r\n\r\n=== sd_probe: 软件 SPI 探 TF 卡 ===\r\n");
-	uart_puts("MISO=pin49/gpio2  MOSI=pin55/gpio3  SCK=pin48/gpio4  CS=pin51/gpio5\r\n\r\n");
+	uart_puts("MISO=P1[2]/pin84  MOSI=P1[1]/pin82  SCK=P1[0]/pin83  CS=P1[3]/pin81（板载卡槽）\r\n\r\n");
 
 	/*---------------------------------------------------------------
 	 * [1] 线电平自检 —— 最要紧的一步
@@ -192,9 +189,9 @@ int main(void)
 	uart_puts("\r\n");
 	if (lm & 0x70u) {
 		uart_puts("    ⚠ 强拉低却读回 1:");
-		if (lm & 0x10u) uart_puts(" MOSI(pin55)");
-		if (lm & 0x20u) uart_puts(" SCK(pin48)");
-		if (lm & 0x40u) uart_puts(" CS(pin51)");
+		if (lm & 0x10u) uart_puts(" MOSI(pin82)");
+		if (lm & 0x20u) uart_puts(" SCK(pin83)");
+		if (lm & 0x40u) uart_puts(" CS(pin81)");
 		uart_puts("\r\n      -> 很可能是**卡在驱动这根线**（我们强低和卡的推挽在打架）\r\n");
 	}
 	if (!sospi_lines_ok(lm)) {
@@ -202,11 +199,11 @@ int main(void)
 		uart_puts("       准双向口写 1 = 高阻，SPI 的 SCK/MOSI/CS 必须有上拉。\r\n");
 		uart_puts("       需要上拉的脚（外部 4.7k 到 3V3）：\r\n");
 		if (!(lm & 4u))
-			uart_puts("         -> SCK  = pin 48 (gpio[4])   ★必须！SD 卡内部不给 CLK 上拉\r\n");
+			uart_puts("         -> SCK  = P1[0] = pin 83 (SDIO_CLK)  ★dbg.cst 里已 PULL_MODE=UP\r\n");
 		if (!(lm & 8u))
-			uart_puts("         -> CS   = pin 51 (gpio[5])\r\n");
+			uart_puts("         -> CS   = P1[3] = pin 81 (SDIO_D3)   （板上 10K，应能拉高）\r\n");
 		if (!(lm & 2u))
-			uart_puts("         -> MOSI = pin 55 (gpio[3])   （CMD 线，卡内部常有弱上拉）\r\n");
+			uart_puts("         -> MOSI = P1[1] = pin 82 (SDIO_CMD)  （板上 10K，应能拉高）\r\n");
 		uart_puts("       另一条路：tops/dbg/dbg.cst 里这几脚改成 PULL_MODE=UP 后重出比特流\r\n");
 		uart_puts("       （MISO 是输入，不参与判定。）\r\n");
 	} else {
@@ -256,11 +253,12 @@ int main(void)
 	}
 
 	/*---------------------------------------------------------------
-	 * [1b] 回环自检 —— **一根跳线把 MOSI(pin55) 和 MISO(pin49) 短接**
+	 * [1b] 回环自检 —— **一根跳线把 MOSI(P1[1]) 和 MISO(P1[2]) 短接**
 	 *      过了 = FPGA 侧（引脚 + 软件收发时序）完全正常，问题在卡那边
-	 *      ⚠ 短接前把卡的 DAT0 那根拔掉，免得卡和 MOSI 抢线
+	 *      ⚠ 这是给"外接线"排查用的；板载卡槽上就是把 pin82 和 pin84 短一下，
+	 *        短接前先把卡拔了，免得卡和 MOSI 抢线
 	 *-------------------------------------------------------------*/
-	uart_puts("[1b] loopback (跳线短接 MOSI pin55 <-> MISO pin49):\r\n");
+	uart_puts("[1b] loopback (跳线短接 MOSI pin82 <-> MISO pin84):\r\n");
 	{
 		unsigned int pat[4], got, bad = 0;
 
@@ -407,7 +405,7 @@ int main(void)
 	 * [3d] 把 CMD 线当输入采 —— 判断"卡在不在 SD 模式"
 	 *      有动静 = 卡活着但在 SD 模式 = **CS 没接到卡的 DAT3**
 	 *-------------------------------------------------------------*/
-	uart_puts("[3d] CMD(pin55) 线上的动静: ");
+	uart_puts("[3d] CMD(pin82) 线上的动静: ");
 	{
 		unsigned int v, nlow = 0, fl = 0x100u;
 
@@ -445,8 +443,8 @@ int main(void)
 	 *   这一条能分开两个一直分不清的可能：
 	 *     卡在响应片选（CS=1 / CS=0 读到不同电平）
 	 *        -> CS 是通的、卡在 SPI 模式；那它就该在 DAT0 上应答。既然我们在
-	 *           "MISO=pin49" 上读不到，就说明 **MOSI/MISO 接反了** ——
-	 *           我们当成 MOSI 的 pin55 其实是卡的 DAT0，释放后读它读到的
+	 *           "MISO=pin84" 上读不到，就说明 **MOSI/MISO 接反了** ——
+	 *           我们当成 MOSI 的 pin82 其实是卡的 DAT0，释放后读它读到的
 	 *           就是卡在驱动的电平。
 	 *     卡对片选毫无反应（两种情况一样）
 	 *        -> 卡没在响应 CS：要么它还在 SD 模式，要么那两根根本没接到卡上。
@@ -480,8 +478,8 @@ int main(void)
 		uart_puts("\r\n");
 		if (hm != lm2 || mi != li)
 			uart_puts("     -> **卡在响应片选**：CS 通了、卡在 SPI 模式。既然"
-				  " MISO(pin49) 读不到，\r\n        那 MOSI/MISO 很可能**接反了**"
-				  "（pin55 其实是卡的 DAT0）\r\n");
+				  " MISO(pin84) 读不到，\r\n        那 MOSI/MISO 很可能**接反了**"
+				  "（pin82 其实是卡的 DAT0）\r\n");
 		else
 			uart_puts("     -> 卡对片选没反应（像还在 SD 模式，或那两根没接到卡）\r\n");
 		sospi_end();

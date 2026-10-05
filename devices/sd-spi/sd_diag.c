@@ -13,12 +13,9 @@
  *     [F] CS 低 + 全速      + 只发一个字节 0x40
  *===========================================================================*/
 
-#define SOSPI_MISO_BIT 2
-#define SOSPI_MOSI_BIT 3
-#define SOSPI_SCK_BIT  4
-#define SOSPI_CS_BIT   5
 #define SOSPI_DLY      0
 
+#include "sd_pins.h"			/* 板载卡槽 -> GPIO P1，见该文件 */
 #include "../soft-spi/soft_spi.h"
 #include "../std-uart/uart.h"
 

@@ -36,9 +36,11 @@
  *   I2C 天生开漏，"发 1 = 释放"正好对；**但 SPI 的 SCK/MOSI/CS 是推挽信号**：
  *   写 1 时引脚悬空，如果没有上拉，从机**根本看不到高电平**。
  *
- *   ⚠ 板上 8 根 gpio 在 tops/dbg/dbg.cst 里全是 PULL_MODE=NONE（无内部上拉）。
- *     所以 SCK / MOSI / CS 三根**必须**有上拉（外部 4.7k，或从机模块自带的，
- *     或把 .cst 改成 PULL_MODE=UP 后重出比特流）。
+ *   ⚠ 本库现在的用法是**板载 TF 卡槽**（GPIO P1）：卡槽的 CLK 那根板上只串了
+ *     22R、**没有上拉**，所以 tops/dbg/dbg.cst 里 gpio1[0]（SCK）特意写成
+ *     PULL_MODE=UP；CMD/D0/D1/D2/D3 板上各有 10K 上拉，是 PULL_MODE=NONE。
+ *     也就是说：SCK 靠内部上拉，其余几根靠板上。
+ *     （更早那版是"外接模块，三根都得外部上拉"；那段前提仍适用于外接场景。）
  *
  *   ⚠ 特别注意 **SCK 没有上拉就完全没法用**：SD 规范里 CLK 是主机推挽驱动的，
  *     卡内部**不会**给 CLK 上拉（CMD/DAT0 卡内部通常有弱上拉，所以那两根可能
@@ -79,28 +81,29 @@
  * 可配置项
  *--------------------------------------------------------------------------*/
 #ifndef SOSPI_GPIO_ODR
-#define SOSPI_GPIO_ODR (*(volatile unsigned int *)(-0x800))	/* 0xFFFF_F800 */
+#define SOSPI_GPIO_ODR (*(volatile unsigned int *)(-0x7F8))	/* 0xFFFF_F808 = GPIO P1 ODR */
 #endif
 #ifndef SOSPI_GPIO_IDR
-#define SOSPI_GPIO_IDR (*(volatile unsigned int *)(-0x7FC))	/* 0xFFFF_F804 */
+#define SOSPI_GPIO_IDR (*(volatile unsigned int *)(-0x7F4))	/* 0xFFFF_F80C = GPIO P1 IDR */
 #endif
 
-/* 本板接线（tops/dbg/dbg.cst 的引脚号）：
- *   gpio[2] = pin 49  -> MISO
- *   gpio[3] = pin 55  -> MOSI
- *   gpio[4] = pin 48  -> SCK
- *   gpio[5] = pin 51  -> CS                                  */
+/* 本板接线：TF 卡走**板载卡槽**，接在 GPIO 的第二口 P1 上
+ * （tops/dbg/dbg.cst 的引脚号；完整映射见 devices/sd-spi/sd_pins.h）：
+ *   P1[0] = pin 83 -> SCK   （SDIO_CLK）★板上没上拉，必须 PULL_MODE=UP
+ *   P1[1] = pin 82 -> MOSI  （SDIO_CMD）
+ *   P1[2] = pin 84 -> MISO  （SDIO_D0）
+ *   P1[3] = pin 81 -> CS    （SDIO_D3）                                      */
 #ifndef SOSPI_MISO_BIT
 #define SOSPI_MISO_BIT 2
 #endif
 #ifndef SOSPI_MOSI_BIT
-#define SOSPI_MOSI_BIT 3
+#define SOSPI_MOSI_BIT 1
 #endif
 #ifndef SOSPI_SCK_BIT
-#define SOSPI_SCK_BIT 4
+#define SOSPI_SCK_BIT 0
 #endif
 #ifndef SOSPI_CS_BIT
-#define SOSPI_CS_BIT 5
+#define SOSPI_CS_BIT 3
 #endif
 
 #ifndef SOSPI_CPOL
@@ -108,6 +111,15 @@
 #endif
 #ifndef SOSPI_DLY
 #define SOSPI_DLY 0
+#endif
+
+/* 除 MISO/MOSI/SCK/CS 之外，还要**一直保持释放（= 高，交给板外/板上拉）**的位
+ * （按 ODR 位号拼掩码）。板载卡槽用得上：P1[4]=SDIO_D1、P1[5]=SDIO_D2 ——
+ * SPI 模式不用它们，但 SD 规范要求保持高；不放进这个掩码，ODR1 的复位值 0
+ * 就会一直把这两根强拉低，和卡/板上拉打架。
+ * 默认 0 = 没有这种脚（之前外接模块那套就是）。 */
+#ifndef SOSPI_EXTRA_HIGH
+#define SOSPI_EXTRA_HIGH 0u
 #endif
 
 /*----------------------------------------------------------------------------
@@ -132,7 +144,8 @@ static unsigned int sospi_cs_m   = 1u << SOSPI_CS_BIT;
  *     MOSI/SCK 也先给"释放"，CS 先给"释放"（取消选中）。 */
 static unsigned int sospi_odr =
 	(1u << SOSPI_MISO_BIT) | (1u << SOSPI_MOSI_BIT) | (1u << SOSPI_CS_BIT)
-	| (SOSPI_CPOL ? (1u << SOSPI_SCK_BIT) : 0u);
+	| (SOSPI_CPOL ? (1u << SOSPI_SCK_BIT) : 0u)
+	| (unsigned int)SOSPI_EXTRA_HIGH;
 
 static unsigned int sospi_dly_n  = SOSPI_DLY;	/* 半周期额外空转圈数（可运行期改） */
 
@@ -158,7 +171,8 @@ static void sospi_config(int miso_bit, int mosi_bit, int sck_bit, int cs_bit)
 	sospi_sck_m  = 1u << sck_bit;
 	sospi_cs_m   = 1u << cs_bit;
 	sospi_odr = sospi_miso_m | sospi_mosi_m | sospi_cs_m
-		  | (SOSPI_CPOL ? sospi_sck_m : 0u);
+		  | (SOSPI_CPOL ? sospi_sck_m : 0u)
+		  | (unsigned int)SOSPI_EXTRA_HIGH;
 	sospi_commit();
 }
 
