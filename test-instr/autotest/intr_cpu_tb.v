@@ -16,8 +16,8 @@
 //
 // 判据（核心是 iret 返回地址对不对）：
 //   主程序做 9 组 "sw 编号到日志 / 指针 +4"，编号 1..9 预置在寄存器里；
-//   ISR0 往日志里追加 0xAA，ISR1 把证据写到固定地址 0x3F8。
-//   正确结果 = "日志有结束符 0x7FF，去掉 0xAA 后恰好是 1,2,...,9，每个一次"。
+//   ISR0 把 0xAA 写到固定地址 0x3FC，ISR1 把 0xBB 写到固定地址 0x3F8。
+//   正确结果 = "日志有结束符 0x7FF，且恰好是 1,2,...,9，每个一次"。
 //   组内两条指令（sw / addi）任何一条被跳过或重跑，都会让编号缺一个或重一个：
 //       少编号 -> iret 返回 +4（中间那条被跳过）
 //       多编号 -> iret 返回 -4（某条被重跑）
@@ -25,6 +25,14 @@
 //   另外还数"数据区写事务"条数（ret-wr-cnt）：sw 是幂等的（写同一个值到同
 //   一个地址看不出区别），但**重跑一次就会在总线上多出一次写事务**，所以这条
 //   判据专门兜住"iret 返回 -4 且被重跑的是 sw"这种情况。
+//
+// ⚠ ISR0 的 marker **不在日志里**（2026-10-05 修）：原先 ISR0 是继续用主程序的
+//   r10 往日志里插 0xAA 的，那是个竞争 —— 一组是 `sw`/`addi` 两条，中断却可能
+//   落在这一组的两条**之间**；此时 r10 还指着主程序刚写过的格子，ISR0 就把它
+//   覆盖掉、再推进指针，于是主程序的编号永久丢失、日志里多出一个空洞。
+//   （实测：主程序 0x58 的 `sw r1` 已把 1 写进 0x300，中断在随后的边界被接受、
+//     iret_addr=0x5C 完全正确，但 ISR0 把 0x300 改成了 0xAA。）
+//   现在 ISR0 写独立的 0x3FC，日志**只有主程序写**，不再有竞争。
 //
 // 工程上要提醒的一点：00-0-interrupted-ifetch 被 mcode_packer.py 排除在打包之外，
 //   真正生效的是 mcode_ctrl_v2.v 里硬布线的 `ctrl_signal = 32'h00002003`。
@@ -49,10 +57,11 @@ module intr_cpu_tb;
    localparam [31:0]  ISR0_PC  = 32'h00000280;   // 配置给 irq0 的入口
    localparam [31:0]  FLAG0    = 32'h000003F0;   // 握手字：请求第一次中断
    localparam [31:0]  FLAG1    = 32'h000003F4;   // 握手字：请求第二次中断
+   localparam [31:0]  WIT0     = 32'h000003FC;   // ISR0 的独立证据字（不占日志）
    localparam [31:0]  WIT1     = 32'h000003F8;   // ISR1 的独立证据字
    localparam integer NID      = 9;              // 日志里的编号个数 1..NID
    // 数据区(0x300..0x3FF)期望的"写事务"条数：
-   //   NID 个编号 + ISR0 的 0xAA + 日志结束符 + flag0 + flag1 + ISR1 证据字
+   //   NID 个编号 + 日志结束符 + flag0 + flag1 + ISR0 证据字 + ISR1 证据字
    localparam integer EXP_WR   = NID + 5;
 
    reg clk = 0;
@@ -199,16 +208,16 @@ module intr_cpu_tb;
           term_at = i;
       nlog = (term_at >= 0) ? term_at : LOGMAX;
 
-      have_aa = 0; nids = 0;
+      // 日志现在**只有**主程序写（ISR0 的 marker 挪到了 0x3FC），所以
+      // 不需要再剔掉 0xAA —— 每一条都应该是编号。
+      nids = 0;
       for (i = 0; i < nlog; i = i + 1) begin
-         if (logv[i] === 32'h000000AA) have_aa = have_aa + 1;
-         else begin
-            if (nids < LOGMAX) ids[nids] = logv[i];
-            nids = nids + 1;
-         end
+         if (nids < LOGMAX) ids[nids] = logv[i];
+         nids = nids + 1;
       end
 
-      // ISR1 的证据在固定地址，不占日志
+      // 两个 ISR 的证据都在固定地址，都不占日志
+      have_aa = (memw(WIT0[15:0]) === 32'h000000AA);
       have_bb = (memw(WIT1[15:0]) === 32'h000000BB);
 
       order_ok = (nids == NID);
@@ -236,9 +245,9 @@ module intr_cpu_tb;
 
       // ---- 6 项判定 ----
       chk("intr-taken",
-          (have_aa >= 1),
-          (have_aa >= 1) ? "日志里有 0xAA：中断被进入、ISR0 执行了"
-                         : "日志里没有 0xAA：中断根本没被进入（看 interrupt_pending / exti 注入）");
+          have_aa,
+          have_aa ? "mem[0x3FC] == 0xAA：中断被进入、ISR0 执行了"
+                  : "mem[0x3FC] != 0xAA：中断根本没被进入（看 interrupt_pending / exti 注入）");
 
       chk("intr-entry",
           seen_isr_entry,
@@ -248,7 +257,7 @@ module intr_cpu_tb;
       chk("ret-seqn",
           (term_at >= 0) && order_ok,
           ((term_at < 0) ? "日志没有结束符 0x7FF：主流程没跑完"
-                         : (order_ok ? "去掉 0xAA 后恰好是 1..9：iret 返回地址正确"
+                         : (order_ok ? "日志恰好是 1..9：iret 返回地址正确"
                                      : "编号序列不是 1..9：iret 返回地址错了（+4 跳号 / -4 重跑）")));
 
       chk("ret-once",
