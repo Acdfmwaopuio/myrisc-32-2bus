@@ -258,6 +258,8 @@ static const char *reloc_name(RelocType t) {
         case REL_HI20:    return "HI20";
         case REL_LO12:    return "LO12";
         case REL_LO16:    return "LO16";
+        case REL_PCREL_HI20: return "PCREL_HI20";
+        case REL_PCREL_LO12: return "PCREL_LO12";
     }
     return "?";
 }
@@ -267,6 +269,8 @@ static bool reloc_by_name(const char *s, RelocType *out) {
     if (!strcmp(s, "HI20"))    { *out = REL_HI20;    return true; }
     if (!strcmp(s, "LO12"))    { *out = REL_LO12;    return true; }
     if (!strcmp(s, "LO16"))    { *out = REL_LO16;    return true; }
+    if (!strcmp(s, "PCREL_HI20")) { *out = REL_PCREL_HI20; return true; }
+    if (!strcmp(s, "PCREL_LO12")) { *out = REL_PCREL_LO12; return true; }
     return false;
 }
 

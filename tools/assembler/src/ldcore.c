@@ -132,6 +132,19 @@ static bool patch_field(Section *s, const Reloc *rel, int32_t val,
         i.u32 = w;
         i.fields.uimm20 = (uint32_t)val & 0xFFFFF;
         w = i.u32;
+    } else if (rel->type == REL_PCREL_HI20) {
+        // 和 HI20 同一个位域（auipc 与 lui 编码逐位同形），只是必须落在 auipc 上。
+        // 漏了这个检查的话，"lui rd, @sym" 这种写错的代码会被静默编码成一条
+        // 语义完全不同的指令。
+        if (s->bytes[bidx] != OPCODE_AUIPC) {
+            fprintf(stderr, "错误：%s:%u PCREL_HI20 重定位必须落在 auipc 上\n",
+                    diag, rel->line);
+            return false;
+        }
+        instr_lui_t i;
+        i.u32 = w;
+        i.fields.uimm20 = (uint32_t)val & 0xFFFFF;
+        w = i.u32;
     } else if (fmt == FMT_I) {
         instr_i_t i;
         i.u32 = w;
@@ -209,6 +222,66 @@ static bool apply_relocations(ObjFile **objs, size_t nobj, size_t self) {
                     // 这是既有缺陷，见设计文档 §4.2，改它会让字节变化
                     val = (int32_t)(SA & 0xFFFF);
                     break;
+                case REL_PCREL_HI20: {
+                    // auipc rd, @sym —— PC 相对的高 20 位。
+                    //   D = S - P；hi = (D + 0x800) >> 12（负 D 也是算术右移取整）
+                    // 20 位字段放的是补码，所以负数自然成立。
+                    int32_t d = (int32_t)SA - (int32_t)P;
+                    val = (int32_t)(((uint32_t)d + 0x800u) >> 12);
+                    break;
+                }
+                case REL_PCREL_LO12: {
+                    // addi rd, rd, @sym —— 配对 auipc 的低位那一半。
+                    // ⚠ 基址是**上一条**指令（配对的那条 auipc）的地址，
+                    //   不是本条自己的 —— 所以这对指令必须相邻。
+                    //   在这里硬校验而不是信任书写顺序：错了就报错，
+                    //   绝不静默算出一个偏 4 字节（甚至完全错）的地址。
+                    if (rel->bidx < 4) {
+                        fprintf(stderr,
+                                "错误：%s:%u PC 相对低位前面没有指令"
+                                "（必须紧跟在配对的 auipc 后面）\n",
+                                diag, rel->line);
+                        return false;
+                    }
+                    size_t hbidx = rel->bidx - 4;
+                    if (s->bytes[hbidx] != OPCODE_AUIPC) {
+                        fprintf(stderr,
+                                "错误：%s:%u PC 相对低位必须紧跟在配对的 auipc 后面"
+                                "（上一条的 opcode 是 0x%02X，不是 0x%02X）\n",
+                                diag, rel->line, s->bytes[hbidx], OPCODE_AUIPC);
+                        return false;
+                    }
+                    // 配对校验：那一条 auipc 上必须挂着一个 PCREL_HI20，而且
+                    // **符号与 addend 要和本条完全一致**。不一致的话高 20 位和
+                    // 低 12 位就是从两个不同的地址算出来的，拼起来是错的 ——
+                    // 而链接器本来完全看不出来（会静默跑飞）。
+                    const Reloc *hi_rel = NULL;
+                    for (size_t k = 0; k < s->nreloc; k++) {
+                        if (s->relocs[k].bidx == hbidx &&
+                            s->relocs[k].type == REL_PCREL_HI20) { hi_rel = &s->relocs[k]; break; }
+                    }
+                    if (!hi_rel) {
+                        fprintf(stderr,
+                                "错误：%s:%u 配对的 auipc 上没有 PCREL_HI20 重定位"
+                                "（高 20 位那条没写 @label？）\n", diag, rel->line);
+                        return false;
+                    }
+                    if (hi_rel->addend != rel->addend || strcmp(hi_rel->sym, rel->sym) != 0) {
+                        fprintf(stderr,
+                                "错误：%s:%u PC 相对配对的高/低位不一致："
+                                "auipc 是 '%s%+d'，addi 是 '%s%+d'"
+                                "（两者必须同符号同 addend）\n",
+                                diag, rel->line,
+                                hi_rel->sym, (int)hi_rel->addend,
+                                rel->sym, (int)rel->addend);
+                        return false;
+                    }
+                    uint32_t Phi = s->base + s->addrs[hbidx];
+                    int32_t  d   = (int32_t)SA - (int32_t)Phi;
+                    int32_t  hi  = (d + 0x800) >> 12;
+                    val = d - (hi << 12);        // 落在 [-0x800, 0x7FF]
+                    break;
+                }
                 default:
                     fprintf(stderr, "错误：%s:%u 未知重定位类型 %d\n",
                             diag, rel->line, (int)rel->type);

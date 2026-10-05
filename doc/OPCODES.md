@@ -65,9 +65,18 @@
      `abus_sel_past_pc`。
   2. 汇编器**不复用** `INSN_SEM_LUI`：`lui` 的标签路径发 `REL_HI20`
      （绝对地址，回填时带 `+0x800` 补偿），`auipc` 是 PC 相对，套上会偏
-     0x800。所以 `auipc` 目前**只支持立即数形式**，标签要等一个 PC 相对的
-     重定位类型（`S - P`）。
+     0x800。所以 auipc 的标签路径单开 `REL_PCREL_HI20`。
   负数偏移靠 32 位加回绕表达：`auipc rd, 0xFFFFF` 即 `rd = CUR_PC - 4096`。
+- `auipc` 的**标签形式是一对**，`@` 是 PC 相对的记号：
+  ```asm
+        auipc r5, @sym      # REL_PCREL_HI20：高 20 位
+        addi  r5, r5, @sym  # REL_PCREL_LO12：低 12 位，**必须紧挨着上一行**
+  ```
+  两条合起来 `r5 == &sym`。链接器对低位那条做三条硬校验（`ldcore.c`）：
+  必须紧跟一条 `auipc`、那条 auipc 上必须挂着 `PCREL_HI20`、且两行的
+  **符号与 addend 完全一致**。任何一条不满足都直接报错而不是静默算错。
+  语法细则见 `doc/assembly_syntax.md` 的「操作数格式」§3；回归见
+  `test-instr/autotest/run_auipc.sh` 的 check4/check5。
 - `not` 是**伪指令**，不占 opcode：预处理器把它展开为 `nor rd, rs1, r0`，
   见 `tools/assembler/src/preprocessor.c` 的 `pseudo_table`。
 - `shri` / `shr` 分别是 `shli` / `shl` 的别名，见 `tools/assembler/src/lexer.c` 的

@@ -16,6 +16,8 @@
 //   check1 addr-of-auipc   mem[0x100] == 0x00000040  （用错 bus 4 会得 0x44）
 //   check2 neighbour       mem[0x104] == 0x00000044  （相邻两条恰好差 4）
 //   check3 negative-imm    mem[0x108] == 0xFFFFF048  （0x48 - 4096，零扩展回绕）
+//   check4 pcrel-forward   mem[0x10C] == 0x00000800  （auipc+addi 一对取 @target）
+//   check5 pcrel-backward  mem[0x110] == 0x00000058  （同一对往回取 @symref，负位移）
 //
 // 说明：check 的 note 一律 ASCII —— `$display("%0s", <宽 reg>)` 打印多字节
 //   UTF-8 汉字会被截断成乱码，本仓库其它 tb 也踩过，这里不跟。
@@ -30,12 +32,14 @@
 
 module auipc_tb;
 
-   localparam integer N      = 3;
+   localparam integer N      = 5;
    localparam integer MAXC   = 3000;
-   localparam [31:0]  FIN_PC = 32'h00000058;   // auipc.asm 的 fin: beq r0,r0,@fin
+   localparam [31:0]  FIN_PC = 32'h00000070;   // auipc.asm 的 fin: beq r0,r0,@fin
    localparam [31:0]  EXP_A  = 32'h00000040;   // 第一条 auipc 的地址
    localparam [31:0]  EXP_B  = 32'h00000044;
    localparam [31:0]  EXP_C  = 32'hFFFFF048;   // 0x48 - 4096
+   localparam [31:0]  EXP_D  = 32'h00000800;   // auipc+addi 取 @target（正位移）
+   localparam [31:0]  EXP_E  = 32'h00000058;   // auipc+addi 取 @symref（负位移）
 
    reg clk = 0;
    reg rst = 1;
@@ -47,7 +51,7 @@ module auipc_tb;
    reg [8*256-1:0] vcdpath;
    integer         i, cyc, npass, nfail, timed_out;
 
-   reg [31:0]      wa, wb, wc;
+   reg [31:0]      wa, wb, wc, wd, we;
 
    // 宽 RAM 是字数组（soc.mem.ram.mem[字地址]），这里按字节读（小端）
    function [7:0] ramb;
@@ -128,9 +132,13 @@ module auipc_tb;
       wa = memw(16'h0100);
       wb = memw(16'h0104);
       wc = memw(16'h0108);
+      wd = memw(16'h010C);
+      we = memw(16'h0110);
 
-      $display("    cyc~%0d  mem[0x100]=0x%08X  mem[0x104]=0x%08X  mem[0x108]=0x%08X",
-               cyc, wa, wb, wc);
+      $display("    cyc~%0d", cyc);
+      $display("    mem[0x100]=0x%08X  mem[0x104]=0x%08X  mem[0x108]=0x%08X",
+               wa, wb, wc);
+      $display("    mem[0x10C]=0x%08X  mem[0x110]=0x%08X", wd, we);
 
       chk("addr-of-auipc",
           (wa === EXP_A),
@@ -149,6 +157,18 @@ module auipc_tb;
           (wc === EXP_C)
              ? "mem[0x108] == 0xFFFFF048: imm is zero-extended, 0x48-4096 wraps"
              : "mem[0x108] != 0xFFFFF048: immediate not zero-extended / no wrap");
+
+      chk("pcrel-forward",
+          (wd === EXP_D),
+          (wd === EXP_D)
+             ? "mem[0x10C] == 0x800: auipc+addi pair resolved @target (+0x7A8)"
+             : "mem[0x10C] != 0x800: PC-relative pair resolved the wrong address");
+
+      chk("pcrel-backward",
+          (we === EXP_E),
+          (we === EXP_E)
+             ? "mem[0x110] == 0x58: same pair pointing backwards (D = -12)"
+             : "mem[0x110] != 0x58: negative PC-relative delta is wrong");
 
       $display("AUIPC SUMMARY: %0d/%0d PASS, %0d FAIL", npass, N, nfail);
       if (nfail == 0)

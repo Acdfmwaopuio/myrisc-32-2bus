@@ -107,11 +107,11 @@ test_build_clean() {
 
 test_command_line() {
     bold "=== 命令行接口 ==="
-    output_contains "帮助信息" "用法" "$AS_BIN" -h
-    expect_fail   "无参数报错"  "错误" "$AS_BIN"
-    expect_fail   "缺-i报错"    "错误" "$AS_BIN" -o ${asm_test_prefix}/x.hex
-    expect_fail   "无效格式"    "错误" "$AS_BIN" -i "$TEST_DIR/test.asm" -o ${asm_test_prefix}/x.hex -f pdf
-    expect_fail   "缺-o报错"    "错误" "$AS_BIN" -i "$TEST_DIR/test.asm"
+    output_contains "帮助信息" "用法" -h
+    expect_fail   "无参数报错"  "错误"
+    expect_fail   "缺-i报错"    "错误" -o ${asm_test_prefix}/x.hex
+    expect_fail   "无效格式"    "错误" -i "$TEST_DIR/test.asm" -o ${asm_test_prefix}/x.hex -f pdf
+    expect_fail   "缺-o报错"    "错误" -i "$TEST_DIR/test.asm"
 }
 
 test_normal_assembly() {
@@ -207,7 +207,7 @@ addi r1, r0, 1
 
     # #error
     echo '#error "test abort"' > ${asm_test_prefix}/_pp_err.asm
-    expect_fail "#error" "预处理错误" "$AS_BIN" -i ${asm_test_prefix}/_pp_err.asm -o /dev/null -f hex
+    expect_fail "#error" "预处理错误" -i ${asm_test_prefix}/_pp_err.asm -o /dev/null -f hex
 
     # 注释剥离
     echo '// comment
@@ -225,10 +225,10 @@ addi r2, r0, 6' > ${asm_test_prefix}/_pp_comment.asm
 
 test_lexer() {
     bold "=== 词法分析 ==="
-    output_contains "输出 tok_org"  "tok_org"  "$AS_BIN" -i "$TEST_DIR/test.asm" --lex
-    output_contains "输出 tok_insn" "tok_insn" "$AS_BIN" -i "$TEST_DIR/test.asm" --lex
-    output_contains "输出 tok_imm"  "tok_imm"  "$AS_BIN" -i "$TEST_DIR/test.asm" --lex
-    output_not_contains "无 tok_comment" "tok_comment" "$AS_BIN" -i "$TEST_DIR/test.asm" --lex
+    output_contains "输出 tok_org"  "tok_org"  -i "$TEST_DIR/test.asm" --lex
+    output_contains "输出 tok_insn" "tok_insn" -i "$TEST_DIR/test.asm" --lex
+    output_contains "输出 tok_imm"  "tok_imm"  -i "$TEST_DIR/test.asm" --lex
+    output_not_contains "无 tok_comment" "tok_comment" -i "$TEST_DIR/test.asm" --lex
 }
 
 test_pseudo_instructions() {
@@ -284,11 +284,11 @@ test_error_handling() {
     bold "=== 错误处理 ==="
     local tmp
     echo 'bad_insn r1, r0, r2' > ${asm_test_prefix}/_err_bad.asm
-    expect_fail "未知指令报错" "未知指令" "$AS_BIN" -i ${asm_test_prefix}/_err_bad.asm -o /dev/null -f hex
+    expect_fail "未知指令报错" "未知指令" -i ${asm_test_prefix}/_err_bad.asm -o /dev/null -f hex
     echo 'addi r1' > ${asm_test_prefix}/_err_ops.asm
-    expect_fail "操作数不足报错" "错误" "$AS_BIN" -i ${asm_test_prefix}/_err_ops.asm -o /dev/null -f hex
+    expect_fail "操作数不足报错" "错误" -i ${asm_test_prefix}/_err_ops.asm -o /dev/null -f hex
     echo '.org notanumber' > ${asm_test_prefix}/_err_org.asm
-    expect_fail ".org 无效参数" "错误" "$AS_BIN" -i ${asm_test_prefix}/_err_org.asm -o /dev/null -f hex
+    expect_fail ".org 无效参数" "错误" -i ${asm_test_prefix}/_err_org.asm -o /dev/null -f hex
 }
 
 # `label + N` —— 重定位带 addend。
@@ -368,7 +368,7 @@ sec:
 
     # 只有 `+ 立即数` 一种形状；别的形状必须报错而不是悄悄算错
     echo '    addi r3, r3, sec+r4' > ${asm_test_prefix}/_addend_bad.asm
-    expect_fail "label+寄存器 报错" "立即数" "$AS_BIN" \
+    expect_fail "label+寄存器 报错" "立即数" \
         -i ${asm_test_prefix}/_addend_bad.asm -o /dev/null -f hex
 
     # 立即数的正号不能被这次改动吃掉（原来 `+5` 会走成空 lexeme 的 TOK_ERROR）
@@ -417,11 +417,83 @@ test_auipc() {
         fi
     fi
 
-    # 标签形式**故意不支持**：lui 的标签走 REL_HI20（绝对 + 0x800 补偿），
-    # auipc 是 PC 相对，套上会偏 0x800。要等一个 PC 相对重定位类型。
+    # 标签形式**不支持**：lui 的标签走 REL_HI20（绝对 + 0x800 补偿），
+    # auipc 是 PC 相对，套上会偏 0x800 —— 所以单开 REL_PCREL_HI20，
+    # 而且必须写 `@`（@ = PC 相对），裸标签会被当成别的意思拒掉。
     echo '    auipc r5, some_label' > ${asm_test_prefix}/_auipc_lbl.asm
-    expect_fail "auipc 标签形式明确报错" "只支持立即数" "$AS_BIN" \
+    expect_fail "auipc 裸标签报错（要写 @label）" "期望立即数或 @标签" \
         -i ${asm_test_prefix}/_auipc_lbl.asm -o /dev/null -f hex
+
+    # ── PC 相对取符号地址的一对 ─────────────────────────────────────
+    #   auipc rN, @sym        REL_PCREL_HI20
+    #   addi  rN, rN, @sym    REL_PCREL_LO12（必须紧跟上一行）
+    # 这个用例的数是手算过、也上过仿真（run_auipc.sh 的 check4/check5）的。
+    # **故意放在地址 0**：`.bin` 输出会把 .org 的空洞压掉（只写真实字节，
+    # 不是稀疏文件），所以 `od -j 0x40` 跳洞是读不到的。
+    # 本用例同时覆盖两条边：
+    #   D  = 0x800 - 0 = 0x800
+    #   hi = (0x800 + 0x800) >> 12 = 1        <- hi != 0
+    #   lo = 0x800 - (1<<12) = -0x800         <- lo < 0
+    #   -> 09 15 00 00   (auipc r5, 0x00001)
+    #      01 55 00 f8   (addi  r5, r5, -0x800)
+    printf '        auipc r5, @target\n        addi  r5, r5, @target\n.org 0x800\ntarget:\n        nop\n' \
+        > ${asm_test_prefix}/_auipc_pair.asm
+    local pbin="${asm_test_prefix}/_auipc_pair.bin"
+    if expect_ok "auipc+addi 配对汇编" -i ${asm_test_prefix}/_auipc_pair.asm -o "$pbin"; then
+        local pgot
+        pgot=$(od -An -tx1 -N8 "$pbin" 2>/dev/null | tr -s ' \n' ' ' | sed -e 's/^ //' -e 's/ $//')
+        if [ "$pgot" = "09 15 00 00 01 55 00 f8" ]; then
+            ok "PC 相对配对编码 (hi=(D+0x800)>>12=1, lo=D-(hi<<12)=-0x800)"
+        else
+            fail "PC 相对配对编码 (期望 '09 15 00 00 01 55 00 f8'，实际 '$pgot')"
+        fi
+    fi
+
+    # ⚠ 最要紧的一条：低位那条**前面不是 auipc** 时必须**硬报错**。
+    #   这里是 addi 前面只有一条 lui —— 若链接器放过它，算出来的地址会
+    #   以 lui 的地址为基址，静默偏掉，而且只在运行时才看得出来。
+    printf '.org 0x40\n        lui   r5, 0x12345\n        addi  r5, r5, @target\n.org 0x800\ntarget:\n        nop\n' \
+        > ${asm_test_prefix}/_auipc_lo_orphan.asm
+    expect_fail "低位没紧跟 auipc 必须报错" "必须紧跟在配对的 auipc 后面" \
+        -i ${asm_test_prefix}/_auipc_lo_orphan.asm -o /dev/null -f hex
+
+    # 反例之二：整个文件的第一条就是低位（前面**没有字节**可回看）
+    printf '        addi  r5, r5, @target\n.org 0x800\ntarget:\n        nop\n' \
+        > ${asm_test_prefix}/_auipc_lo_first.asm
+    expect_fail "低位在段首也必须报错" "前面没有指令" \
+        -i ${asm_test_prefix}/_auipc_lo_first.asm -o /dev/null -f hex
+
+    # 反例之三：两行的 addend 不一致。这时高 20 位和低 12 位是从**两个不同
+    # 的地址**算出来的，拼起来是错的 —— 而且"汇编能过、链接也不报错"，
+    # 只有跑起来地址才对不上。所以链接器专门校验这一条。
+    printf '        auipc r5, @target\n        addi  r5, r5, @target+4\n.org 0x800\ntarget:\n        nop\n' \
+        > ${asm_test_prefix}/_auipc_lo_mismatch.asm
+    expect_fail "高低位 addend 不一致必须报错" "高/低位不一致" \
+        -i ${asm_test_prefix}/_auipc_lo_mismatch.asm -o /dev/null -f hex
+
+    # 正的对照组：两行**都**带 +4 时应该正常，且 rd == &target + 4
+    #   D = (0x800+4) - 0 = 0x804；hi = (0x804+0x800)>>12 = 1；lo = 0x804-0x1000 = -0x7FC
+    #   -> 09 15 00 00   auipc r5, 1
+    #      01 55 04 F8   addi  r5, r5, -0x7FC
+    printf '        auipc r5, @target+4\n        addi  r5, r5, @target+4\n.org 0x800\ntarget:\n        nop\n' \
+        > ${asm_test_prefix}/_auipc_lo_sameadd.asm
+    local sbin="${asm_test_prefix}/_auipc_lo_sameadd.bin"
+    if expect_ok "两行都带 +4" -i ${asm_test_prefix}/_auipc_lo_sameadd.asm -o "$sbin"; then
+        local sgot
+        sgot=$(od -An -tx1 -N8 "$sbin" 2>/dev/null | tr -s ' \n' ' ' | sed -e 's/^ //' -e 's/ $//')
+        if [ "$sgot" = "09 15 00 00 01 55 04 f8" ]; then
+            ok "addend 一致时高/低位用同一个基址"
+        else
+            fail "addend 一致 (期望 '09 15 00 00 01 55 04 f8'，实际 '$sgot')"
+        fi
+    fi
+
+    # 只写高 20 位（不配对）也必须能编过 —— 它是合法的单条指令，
+    # 只是 rd 只有"4KB 页基址"的意义（低 12 位是 0）。
+    echo '    auipc r5, @target' > ${asm_test_prefix}/_auipc_hi_only.asm
+    printf '.org 0x800\ntarget:\n    nop\n' >> ${asm_test_prefix}/_auipc_hi_only.asm
+    expect_ok "只写 auipc（高 20 位）" -i ${asm_test_prefix}/_auipc_hi_only.asm \
+        -o /dev/null -f hex
 }
 
 test_hooks() {

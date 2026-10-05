@@ -403,7 +403,15 @@ static bool handle_sem_alu_i(Parser *p, uint8_t opcode, uint32_t *instr, size_t 
             lbl = token_label(tok);
             advance(p);
             if (!parse_addend(p, &add, line)) return false;
-            if (!emit_reloc(p, REL_PCREL16, lbl, add, line)) return false;
+            /* @ = PC 相对。绝大多数指令这里是 16 位 PC 相对偏移（PCREL16）；
+               只有 **addi** 例外 —— 它是 `auipc rd, @sym` 的低位那一半，
+               重定位要相对**上一条** auipc 的地址算（见 object.h 的
+               REL_PCREL_LO12 与 ldcore.c 的硬校验）。 */
+            if (opcode == OPCODE_ADDI) {
+                if (!emit_reloc(p, REL_PCREL_LO12, lbl, add, line)) return false;
+            } else {
+                if (!emit_reloc(p, REL_PCREL16, lbl, add, line)) return false;
+            }
             imm = 0;              // 占位，由 ldcore_link() 回填
             break;
         }
@@ -723,7 +731,7 @@ static bool handle_sem_lui(Parser *p, uint8_t opcode, uint32_t *instr, size_t li
     return true;
 }
 
-// AUIPC 指令: `auipc rd, imm20` — 2 操作数
+// AUIPC 指令: `auipc rd, imm20` 或 `auipc rd, @label` — 2 操作数
 // 编码: opcode[7:0] | rd[11:8] | uimm20[31:12]   ← 和 lui **逐位同形**
 // 语义: rd = CUR_PC + (uimm20 << 12)
 //
@@ -731,8 +739,12 @@ static bool handle_sem_lui(Parser *p, uint8_t opcode, uint32_t *instr, size_t li
 //   lui 的标签路径发的是 REL_HI20（**绝对**地址），而 ldcore 回填 REL_HI20 时
 //   会施加 +0x800 补偿（配 lui+addi 那对用的，见 ldcore.c 里 REL_HI20 那支）。
 //   auipc 是 **PC 相对**，套上那个补偿每个符号都会偏 0x800 —— 而且不报错，
-//   只是跑飞。所以这里不复用，也**暂时不支持标签**：PC 相对标签要一个新重定位
-//   类型（回填 S - P_auipc），等真要做 PIC 时再加。
+//   只是跑飞。所以这里单开一支，标签走新加的 REL_PCREL_HI20。
+//
+// 标签形式必须配一条 `addi rd, rd, @同样的符号` 才构成完整地址（低位在那边，
+// 见 REL_PCREL_LO12 与 handle_sem_alu_i 的 TOK_AT 分支）：
+//     auipc r5, @sym        # 高 20 位
+//     addi  r5, r5, @sym    # 低 12 位，**必须紧挨着上一行**
 static bool handle_sem_auipc(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
     uint8_t rd;
     if (!parse_reg(p, &rd)) {
@@ -743,20 +755,36 @@ static bool handle_sem_auipc(Parser *p, uint8_t opcode, uint32_t *instr, size_t 
         fprintf(stderr, "错误: 期望 ',' (行 %zu)\n", line);
         return false;
     }
-    Token *tok = current_token(p);
-    if (!tok || tok->type != TOK_IMM) {
-        fprintf(stderr,
-                "错误: auipc 目前只支持立即数形式（标签要 PC 相对重定位，尚未实现）"
-                " (行 %zu)\n", line);
-        return false;
-    }
-    /* 20 位字段就是加数的 bit[31:12]；负数靠 32 位加回绕表达
-       （uimm20=0xFFFFF -> +0xFFFFF000 -> 即 -4096） */
     instr_lui_t i = {0};
     i.fields.opcode = opcode;
     i.fields.rdr    = rd;
-    i.fields.uimm20 = (uint32_t)tok->value.imm_val & 0xFFFFF;
-    advance(p);
+
+    Token *tok = current_token(p);
+    if (tok && tok->type == TOK_IMM) {
+        /* 20 位字段就是加数的 bit[31:12]；负数靠 32 位加回绕表达
+           （uimm20=0xFFFFF -> +0xFFFFF000 -> 即 -4096） */
+        i.fields.uimm20 = (uint32_t)tok->value.imm_val & 0xFFFFF;
+        advance(p);
+    } else if (tok && tok->type == TOK_AT) {
+        /* PC 相对符号：与分支的 @label 同一个记号（@ = "PC 相对"），
+           只是 auipc 只要高 20 位，低位由紧随的 addi 补。 */
+        advance(p);
+        tok = current_token(p);
+        if (!tok || !token_label(tok)) {
+            fprintf(stderr, "错误: @ 后需要标签名 (行 %zu)\n", line);
+            return false;
+        }
+        const char *lbl = token_label(tok);
+        advance(p);
+        int32_t add;
+        if (!parse_addend(p, &add, line)) return false;
+        if (!emit_reloc(p, REL_PCREL_HI20, lbl, add, line)) return false;
+        i.fields.uimm20 = 0;          // 占位，由 ldcore_link() 回填
+    } else {
+        fprintf(stderr, "错误: 期望立即数或 @标签 (行 %zu)\n", line);
+        return false;
+    }
+
     *instr = i.u32;
     return true;
 }

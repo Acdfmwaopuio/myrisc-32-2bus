@@ -15,7 +15,13 @@
 #   mem[0x100] == 0x40（写成 bus 4 得 0x44）
 #   mem[0x108] == 0xFFFFF048（写成 bus 4 得 0xFFFFF04C）
 #
-# 退出码：0 = 3 项检查全过；1 = 有失败/超时/编译错误
+# 另外两项覆盖汇编器/链接器的 **PC 相对配对**（`auipc rd, @sym` + `addi rd, rd, @sym`）：
+#   mem[0x10C] == 0x800（@target，正位移，跨 4KB 页）
+#   mem[0x110] == 0x58 （@symref，往回指，负位移）
+# 那一对的三条硬校验（必须相邻 / 必须挂在 auipc 上 / 符号与 addend 一致）在
+# tools/assembler/test/test_runner.sh 的 test_auipc 里，这里不重复跑。
+#
+# 退出码：0 = 5 项检查全过；1 = 有失败/超时/编译错误
 # 产物都在 test-instr/autotest/build/（已被根 .gitignore 忽略）
 #   build/auipc.vcd   波形（含 pc_pointing / past_pc / mc_mpc / alu_res）
 #   build/auipc.log   运行日志

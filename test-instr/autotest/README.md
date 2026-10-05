@@ -15,7 +15,7 @@ bash test-instr/autotest/run_jmp.sh      # jal / jalr，单独跑
 bash test-instr/autotest/run_br.sh       # 6 条条件分支 × 2 方向，单独跑
 bash test-instr/autotest/run_intr_cpu.sh # 中断（CPU 级：iret 返回地址等），单独跑
 bash test-instr/autotest/run_iret_branch.sh # 中断返回地址：**分支生效后立刻被中断**，单独跑
-bash test-instr/autotest/run_auipc.sh    # auipc：rd = **本条指令**地址 + (imm20<<12)，单独跑
+bash test-instr/autotest/run_auipc.sh    # auipc：立即数取址 + PC 相对配对（auipc+addi），单独跑
 bash test-instr/autotest/run_timer_cpu.sh # 定时器（CPU 级：MMIO 地址 + irq0/irq1 接线）
 bash test-instr/autotest/run_ramwin.sh   # 宽 RAM + 窗口适配器对拍旧 hsb_ram
 bash test-instr/autotest/run_dma.sh      # DMA 控制器（组件级，自带内存+虚拟 GPIO）

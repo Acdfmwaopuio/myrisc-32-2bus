@@ -124,6 +124,8 @@ addi ra, r2, -16
 | `subi` | `subi rd, rs1, imm16` | rd = rs1 - sext(imm16) | I-type |
 | `shli` | `shli rd, rs1, imm16` | rd = rs1 << (imm16[4:0]) | I-type |
 | `roli` | `roli rd, rs1, imm16` | rd = rotl(rs1, imm16[4:0]) | I-type |
+| `lui`  | `lui rd, imm20` / `lui rd, label` | rd = imm20 << 12（绝对地址的高 20 位，配 `addi rd, rd, label`） | I-type |
+| `auipc`| `auipc rd, imm20` / `auipc rd, @label` | rd = **本条指令地址** + (imm20 << 12)；PC 相对取址（`@label` 形式要配一条 `addi`，见「操作数格式」§3） | I-type |
 | `add`  | `add rd, rs1, rs2` | rd = rs1 + rs2 | R-type |
 | `sub`  | `sub rd, rs1, rs2` | rd = rs1 - rs2 | R-type |
 | `shl`  | `shl rd, rs1, rs2` | rd = rs1 << rs2[4:0] (方向由 rs2[5] 决定) | R-type |
@@ -330,7 +332,7 @@ sw   a0, data(zero)     ; mem[data 的绝对地址] = a0
 
 计算相对于当前 PC 的偏移量：`offset = label_addr - pc`
 
-**适用指令**：`addi`, `lw`, `sw`, `beq`, `bneq`, `bgt`, `bge`, `blt`, `ble`, `jal`
+**适用指令**：`lw`, `sw`, `beq`, `bneq`, `bgt`, `bge`, `blt`, `ble`, `jal`
 
 （**不含 `jalr`**：它的基址是寄存器，`@label` 的 PC 相对偏移在它身上没有意义。）
 
@@ -341,6 +343,34 @@ lw   a0, @data(zero)    ; a0 = mem[pc + 4 + (data - (pc + 4))]
 ```
 
 **注意**：分支指令（`beq` / `bneq` / `bgt` / `blt`）**必须**使用 `@label` 或立即数（只能是相对偏移），不能使用字面量标签。
+
+> ⚠ **`addi` 是个例外**：它的 `@label` 是下面 §3 那对 PC 相对取址的**低位那一半**，
+> 不是"加一个 16 位 PC 相对偏移"。单独写 `addi rd, rd, @label`（前面不是 auipc）
+> 会在**链接期直接报错**，不会静默算错。
+
+#### 3. `@label` 配对：`auipc` + `addi`（PC 相对取符号地址）
+
+`lui` + `addi` 取的是**绝对**地址（链接期定死）。要让同一份代码放到任何地址都能
+跑（PIC），用这一对：
+
+```asm
+        auipc r5, @sym      ; 高 20 位：r5 = 本条地址 + ((sym - 本条地址 + 0x800) >> 12 << 12)
+        addi  r5, r5, @sym  ; 低 12 位：补上剩下的（有符号）
+                            ; 两条合起来 r5 == &sym，且与加载地址无关
+```
+
+三条硬规则：
+
+1. **低位那条必须紧挨着配对的那条 `auipc`** —— 它的基址是**上一条**指令的地址。
+   链接器会回看前 4 字节的 opcode 硬校验，不是 `auipc` 就报错；低位出现在段首
+   （前面没有字节可回看）同样报错。RISC-V 靠 `%pcrel_lo(1b)` 显式指回去，
+   本汇编器没那套语法，用"必须相邻"换掉它。
+2. **两行的符号和 `+N`（addend）必须完全一样**。链接器会校验这一条：
+   不一致时高 20 位与低 12 位是从**两个不同的地址**算出来的，拼起来是错的，
+   而"汇编能过、链接也不报错"，只有跑起来地址才对不上，所以宁可硬报错。
+   （一致时 `@sym+4` 两行都写是合法的，`rd` 就是 `&sym + 4`。）
+3. 只写 `auipc rd, @label` 不配对也是合法的 —— 但那时 `rd` 只有"4KB 页基址"的
+   意义（低 12 位是 0），别当成 `&sym`。
 
 ---
 

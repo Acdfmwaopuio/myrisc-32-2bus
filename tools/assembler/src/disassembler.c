@@ -114,9 +114,15 @@ int disasm_instruction(FILE *out, uint32_t addr, uint32_t instr, const DisasmOpt
                     written += fprintf(out, "    %s r%d, 0x%05X\n", mnemonic, rd, (unsigned)uimm20);
                 }
                 if (sem == INSN_SEM_AUIPC) {
-                    /* rd = 本条指令地址 + (uimm20<<12)，32 位回绕 */
-                    uint32_t tgt = (uint32_t)(addr + (uimm20 << 12));
-                    written += fprintf(out, "    ; -> 0x%08X\n", (unsigned)tgt);
+                    /* rd = 本条指令地址 + (uimm20<<12)（32 位回绕）。
+                       ⚠ 这个值是相对**本反汇编器认的基址**（就是上面那行
+                       `// @...`）算的。文件里不带地址信息时（裸 .bin）基址按 0
+                       算，所以别把它当绝对地址读 —— 要看的是"本条地址 + 偏移"
+                       这个关系，以及紧随其后那条 addi 补的低 12 位。 */
+                    uint32_t off = uimm20 << 12;
+                    uint32_t tgt = (uint32_t)addr + off;
+                    written += fprintf(out, "    ; rd = 0x%08X = 本条地址 + 0x%X\n",
+                                       (unsigned)tgt, (unsigned)off);
                 }
             } else if (sem == INSN_SEM_JUMP) {
                 /* JAL/JALR: show target address (PC + offset) */

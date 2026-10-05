@@ -27,6 +27,22 @@ typedef enum {
     REL_HI20,      // lui rd, label
     REL_LO12,      // addi rd, rs1, label；lw rd, label(rs1)
     REL_LO16,      // sw rs2, label(rs1)  ← 与 LO12 不一致的现状，见设计文档 §4.2
+
+    // ---- PC 相对取址的一对：auipc + addi（2026-10-06，配 auipc 指令）----
+    //   auipc rd, @sym      -> REL_PCREL_HI20
+    //   addi  rd, rd, @sym  -> REL_PCREL_LO12
+    // 两条合起来才是完整的 rd = sym：
+    //   hi = (D + 0x800) >> 12            D = S + addend - P_hi
+    //   lo = D - (hi << 12)               ∈ [-0x800, 0x7FF]，addi 的 16 位装得下
+    //   rd = P_hi + (hi<<12) + lo = S
+    //
+    // ⚠ LO12 那条必须**紧跟在配对的 auipc 后面**：它要用的基址是**上一条**指令
+    //   的地址（P_hi = P_lo - 4），不是它自己的。ldcore 会回看前 4 字节的 opcode
+    //   硬校验，不是 auipc 就报错 —— 宁可硬错，也不要静默算出一个偏 4 字节的地址。
+    //   （RISC-V 用 `%pcrel_lo(1b)` 显式指回 auipc；本汇编器没那套语法，
+    //    用"必须相邻"换掉它，代价是这对指令不能被拆开。）
+    REL_PCREL_HI20,
+    REL_PCREL_LO12,
 } RelocType;
 
 #define MAX_SYM_LEN 64
