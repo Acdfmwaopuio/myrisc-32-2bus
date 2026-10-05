@@ -13,12 +13,17 @@ module myrisc32_soc#
     output	uart1_tx,
     input	uart1_rx,
     input [4:0]	exti,
-    inout [7:0]	gpio, //8 位准双向 GPIO（设备 7）：+0x00 ODR（写 0 强拉低 / 写 1 释放）
-                          //                    +0x04 IDR（引脚真实电平）
+    inout [7:0]	gpio, //8 位准双向 GPIO P0（设备 7）：+0x00 ODR（写 0 强拉低 / 写 1 释放）
+                          //                        +0x04 IDR（引脚真实电平）
                           //基址 0xFFFF_F800（偏移 -0x800），弱上拉在板级 .cst 里
+    //GPIO 的第二口 P1（**同一个设备 7**，不是新设备）：+0x08 ODR / +0x0C IDR。
+    //北桥按 addr[14:10] 把整个 0xFFFF_F800 槽都译给设备 7，所以加这一口不必动北桥。
+    //本板卡把 P1[5:0] 接板载 TF 卡槽、P1[7:6] 引排针，见 tops/dbg/dbg.cst。
+    inout [7:0]	gpio1,
     //GPIO 的 ODR 镜像（组合输出，**不是**引脚电平）：板级拿它去驱动 LED 之类，
     // 不必走"读引脚"那条会被准双向高阻态搅乱的路。不用就地悬空。
     output [7:0] gpio_odr,
+    output [7:0] gpio1_odr,
     //调试链路（板载 USB-UART：pin 70 -> dbg_rx, pin 69 <- dbg_tx）。
     //不定义 DBG 时整块调试逻辑被裁掉，dbg_tx 恒为 1（串口空闲高）、dbg_rx 不用；
     //所以现有的 tb / pico_top 不改一行也不受影响。
@@ -108,7 +113,8 @@ module myrisc32_soc#
    wire [31:0] tp_addr,    tp_wdata, tp_rdata;
    wire [3:0]  tp_byte_en;
    wire        timer_irq0, timer_irq1, timer_tick0, timer_tick1;
-   wire [7:0]  gpio_idr;		// gpio_reg 的 IDR 镜像（= 同步后的引脚真实电平）
+   wire [7:0]  gpio_idr;		// gpio_reg P0 的 IDR 镜像（= 同步后的引脚真实电平）
+   wire [7:0]  gpio1_idr;		// gpio_reg P1 的 IDR 镜像（暂时没人读，留着给外设/调试）
 
    // DMA 的状态/中断（irq 走 nb_irq_lines[7]，见文件末尾）
    // dma_busy 目前**只连不读**：留作将来"冻结 DMA"（§7.6 的 Q6）和调试观察用。
@@ -481,9 +487,12 @@ module myrisc32_soc#
 	     .req_rdata(gpio_rdata),
 	     .req_ready(gpio_ready),
 	     .req_done(gpio_done),
-	     .gpio(gpio),
-	     .odr_out(gpio_odr),
-	     .idr_out(gpio_idr)		// 给定时器的计数输入用，见下面 cnt_in0/1
+	     .gpio0(gpio),
+	     .gpio1(gpio1),
+	     .odr0_out(gpio_odr),
+	     .idr0_out(gpio_idr),	// 给定时器的计数输入用，见下面 cnt_in0/1
+	     .odr1_out(gpio1_odr),
+	     .idr1_out(gpio1_idr)
 	     );
 
    // ---- 设备 9：总线控制寄存器（OWN / PERR）----

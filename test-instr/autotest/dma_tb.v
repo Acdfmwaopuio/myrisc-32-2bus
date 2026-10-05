@@ -152,7 +152,7 @@ module dma_tb;
       .req_valid(m_valid && gpio_sel), .req_we(m_we),
       .req_addr(m_addr), .req_wdata(m_wdata),
       .req_rdata(gpio_rdata), .req_ready(gpio_ready), .req_done(gpio_done),
-      .gpio(gpio_pin)
+      .gpio0(gpio_pin)
    );
 
    // 弱上拉的仿真模型（板上是 .cst 的 PULL_MODE=UP）

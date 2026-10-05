@@ -66,6 +66,13 @@ module pico_dbg_top
    input  uart1_rx,
    output uart1_tx,
    inout  [7:0] gpio,
+   // GPIO 的第二口 P1（同一 GPIO 设备的 +0x08 ODR / +0x0C IDR）：
+   //   P1[0]=pin83 SDIO_CLK / P1[1]=pin82 SDIO_CMD / P1[2]=pin84 SDIO_D0
+   //   P1[3]=pin81 SDIO_D3  / P1[4]=pin85 SDIO_D1  / P1[5]=pin80 SDIO_D2
+   //   P1[6]=pin30 / P1[7]=pin31（引到排针）
+   // 即 P1[3:0] 正好是一整套 SPI（SCK/MOSI/MISO/CS），P1[5:4] 是 SPI 模式
+   // 不用、但要保持高的 D1/D2。详见 tops/dbg/dbg.cst 与 devices/sd-spi/sd_pins.h。
+   inout  [7:0] gpio1,
    //gpio[3:0] 的 ODR 镜像 -> 板载 LED0..LED3（低电平点亮：ODR=0 亮）
    output [3:0] led
    );
@@ -112,6 +119,7 @@ module pico_dbg_top
       .rst(rst_n),
       .exti(5'b0),
       .gpio(gpio),
+      .gpio1(gpio1),
       .gpio_odr(gpio_odr),
       //调试链路
       .dbg_rx(dbg_rx),

@@ -62,3 +62,44 @@ IO_PORT "led[2]"  PULL_MODE=NONE IO_TYPE=LVCMOS33;
 
 IO_LOC  "led[3]"  18;
 IO_PORT "led[3]"  PULL_MODE=NONE IO_TYPE=LVCMOS33;
+
+// ---- GPIO P1（同一 GPIO 设备的第二口：+0x08 ODR / +0x0C IDR）----
+//
+// 低 6 位 = **板载 TF 卡槽 J7**（和 nestang / litex 用的同一组引脚）：
+//   P1[0]=pin83 SDIO_CLK -> SCK    ★板上只串了 22R(R49)、没有上拉，必须内部上拉
+//   P1[1]=pin82 SDIO_CMD -> MOSI   （板上 R55 10K 上拉）
+//   P1[2]=pin84 SDIO_D0  -> MISO   （板上 R56 10K 上拉）
+//   P1[3]=pin81 SDIO_D3  -> CS     （板上 R54 10K 上拉）
+//   P1[4]=pin85 SDIO_D1            （板上 R57 10K 上拉；SPI 模式不用，软件保持释放）
+//   P1[5]=pin80 SDIO_D2            （板上 R53 10K 上拉；SPI 模式不用，软件保持释放）
+// 高 2 位引到排针（本 dbg 设计未用这两根，纯引出）。
+//
+// ⚠ 为什么只有 P1[0] 用 PULL_MODE=UP：
+//   本 SoC 的 GPIO 是准双向口，"写 1 = 释放（高阻）"，而 SD 规范里 **CLK 是主机
+//   推挽驱动的、卡内部不给它上拉** —— 卡槽那根偏偏也只在板上串了 22R，没有任何
+//   上拉。不使能内部上拉，SCK 写 1 后就是悬空，卡根本看不到高电平
+//   （devices/soft-spi/soft_spi.h 顶部记着这个坑）。其余几根板上都有 10K 上拉，
+//   所以保持 NONE（内部上拉在此多余）。
+IO_LOC  "gpio1[0]"  83;
+IO_PORT "gpio1[0]"  PULL_MODE=UP IO_TYPE=LVCMOS33;
+
+IO_LOC  "gpio1[1]"  82;
+IO_PORT "gpio1[1]"  PULL_MODE=NONE IO_TYPE=LVCMOS33;
+
+IO_LOC  "gpio1[2]"  84;
+IO_PORT "gpio1[2]"  PULL_MODE=NONE IO_TYPE=LVCMOS33;
+
+IO_LOC  "gpio1[3]"  81;
+IO_PORT "gpio1[3]"  PULL_MODE=NONE IO_TYPE=LVCMOS33;
+
+IO_LOC  "gpio1[4]"  85;
+IO_PORT "gpio1[4]"  PULL_MODE=NONE IO_TYPE=LVCMOS33;
+
+IO_LOC  "gpio1[5]"  80;
+IO_PORT "gpio1[5]"  PULL_MODE=NONE IO_TYPE=LVCMOS33;
+
+IO_LOC  "gpio1[6]"  30;
+IO_PORT "gpio1[6]"  PULL_MODE=NONE IO_TYPE=LVCMOS33;
+
+IO_LOC  "gpio1[7]"  31;
+IO_PORT "gpio1[7]"  PULL_MODE=NONE IO_TYPE=LVCMOS33;
