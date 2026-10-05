@@ -43,7 +43,7 @@ fi
 
 echo "== [2/3] 编译仿真 =="
 . "$DIR/rtl_srcs.sh"          # RTL 源文件清单（唯一一份，见该文件头）
-if ! TMPDIR="$BUILD" iverilog -g2012 -D test -D sim -I "$RTL_DIR" \
+if ! TMPDIR="$BUILD" iverilog -g2012 -D test -D sim ${EXTRA_DEFS:-} -I "$RTL_DIR" \
         -s dma_e2e_tb -o "$BUILD/dma_e2e.vvp" \
         "$DIR/dma_e2e_tb.v" "${RTL_SRCS[@]}"; then
     echo "DMA_E2E RESULT: FAIL (compile error)"

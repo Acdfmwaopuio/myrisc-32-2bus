@@ -38,8 +38,12 @@ if ! "$AS" -i "$DIR/test_ir.asm" -o "$BUILD/test_ir.hex" -f hex; then
 fi
 
 echo "== [2/3] 编译仿真 =="
+# EXTRA_DEFS：给 A/B 实验透传额外的 -D，不改脚本本身。例：
+#   EXTRA_DEFS="-D BUS_PIPE" bash test-instr/autotest/run.sh
+# 注意它和下面这行的 -D 一样是传给 iverilog 的，所以只放**综合期开关**。
+DEFS="-D test -D USE_MULDIV ${EXTRA_DEFS:-}"
 . "$DIR/rtl_srcs.sh"          # RTL 源文件清单（唯一一份，见该文件头）
-if ! TMPDIR="$BUILD" iverilog -g2012 -D test -D USE_MULDIV -I "$RTL_DIR" \
+if ! TMPDIR="$BUILD" iverilog -g2012 $DEFS -I "$RTL_DIR" \
         -s autotest_tb -o "$BUILD/autotest.vvp" "$DIR/tb.v" "${RTL_SRCS[@]}"; then
     echo "AUTOTEST RESULT: FAIL (compile error)"
     exit 1

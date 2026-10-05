@@ -44,7 +44,7 @@ if ! "$AS" -i "$DIR/timer_cpu.asm" -o "$BUILD/timer_cpu.hex" -f hex; then
 fi
 
 echo "== [2/3] 编译仿真 =="
-if ! TMPDIR="$BUILD" iverilog -g2012 -D test -D USE_MULDIV -I "$RTL_DIR" \
+if ! TMPDIR="$BUILD" iverilog -g2012 -D test -D USE_MULDIV ${EXTRA_DEFS:-} -I "$RTL_DIR" \
         -s timer_cpu_tb -o "$BUILD/timer_cpu.vvp" \
         "$DIR/timer_cpu_tb.v" "${RTL_SRCS[@]}"; then
     echo "TIMER_CPU RESULT: FAIL (compile error)"

@@ -46,7 +46,7 @@ fi
 
 echo "== [2/3] 编译仿真 =="
 . "$DIR/rtl_srcs.sh"          # RTL 源文件清单（唯一一份，见该文件头）
-if ! TMPDIR="$BUILD" iverilog -g2012 -D test -D USE_MULDIV -I "$RTL_DIR" \
+if ! TMPDIR="$BUILD" iverilog -g2012 -D test -D USE_MULDIV ${EXTRA_DEFS:-} -I "$RTL_DIR" \
         -s iret_branch_tb -o "$BUILD/iret_branch.vvp" \
         "$DIR/iret_branch_tb.v" "${RTL_SRCS[@]}"; then
     echo "IRET_BR RESULT: FAIL (compile error)"

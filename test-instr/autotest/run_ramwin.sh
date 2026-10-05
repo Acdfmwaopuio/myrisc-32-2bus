@@ -25,7 +25,7 @@ RTL_DIR="$ROOT/rtl-design"
 LEG_DIR="$ROOT/legacy"
 
 echo "== [1/2] 编译仿真 =="
-if ! TMPDIR="$BUILD" iverilog -g2012 -D test -I "$RTL_DIR" \
+if ! TMPDIR="$BUILD" iverilog -g2012 -D test ${EXTRA_DEFS:-} -I "$RTL_DIR" \
         -s ram_win_tb -o "$BUILD/ram_win.vvp" \
         "$DIR/ram_win_tb.v" "$RTL_DIR/ram_win_adapter.v" "$RTL_DIR/wide_ram.v" \
         "$LEG_DIR/handshake_bus_ram_64K.v" "$LEG_DIR/virt_sram.v"; then

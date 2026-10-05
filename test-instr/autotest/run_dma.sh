@@ -25,7 +25,7 @@ mkdir -p "$BUILD"
 RTL_DIR="$ROOT/rtl-design"
 
 echo "== [1/2] 编译仿真 =="
-if ! TMPDIR="$BUILD" iverilog -g2012 -D sim -I "$RTL_DIR" \
+if ! TMPDIR="$BUILD" iverilog -g2012 -D sim ${EXTRA_DEFS:-} -I "$RTL_DIR" \
         -s dma_tb -o "$BUILD/dma.vvp" \
         "$DIR/dma_tb.v" \
         "$RTL_DIR/dma_ctrl.v" "$RTL_DIR/wide_ram.v" \
