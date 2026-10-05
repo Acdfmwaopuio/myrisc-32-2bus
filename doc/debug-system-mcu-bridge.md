@@ -100,7 +100,7 @@
 | 0x04 | `PC` | 读：`pc_pointing`；写：配合 `CTRL.seq_reset` 设 PC |
 | 0x05 | `MPC` | 微地址 |
 | 0x06 | `OPCODE_STEP` | opcode[15:8] + micro-step[7:0]（把 `ifdef test` 里的 `step` 常开） |
-| 0x07 | `FLAGS` | `isr_running` / `iret_addr` 低 16 位 |
+| 0x07 | `FLAGS` | `isr_running` / `iret_addr` 低 16 位（`iret_addr` 的**真身**在 `intr_ctrl` 的 MMIO `0x3E0`，CPU 侧只是透读 `cpu.iret_addr_in`） |
 | 0x08 | `REGA` / 0x09 `REGV` / 0x0A `REGWD` | 寄存器扫描与写入（`regf` 现成的 `regA/regV`） |
 | 0x10 | `MEM_ADDR` / 0x11 `MEM_WDATA` / 0x12 `MEM_CTRL` / 0x13 `MEM_RDATA` / 0x14 `MEM_STATUS` | 单笔内存访问 |
 | 0x18 | `MC_ADDR` / 0x19 `MC_DATA` / 0x1A `MC_CTRL`(bank+we) / 0x1B `MC_STATUS` | 微码写入 |

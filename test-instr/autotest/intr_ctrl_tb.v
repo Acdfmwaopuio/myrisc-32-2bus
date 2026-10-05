@@ -50,14 +50,14 @@
 //
 // 输出：
 //   每条: "  PASS/FAIL  <name>  <说明>"
-//   汇总: "INTRCTRL SUMMARY: <pass>/20 PASS, <fail> FAIL"
+//   汇总: "INTRCTRL SUMMARY: <pass>/24 PASS, <fail> FAIL"
 //   结论: "INTRCTRL RESULT: PASS" / "INTRCTRL RESULT: FAIL (...)"
 //=============================================================================
 `timescale 1ns/1ps
 
 module intr_ctrl_tb;
 
-   localparam integer NCHK = 20;
+   localparam integer NCHK = 24;
 
    reg clk = 0;
    reg rst = 1;
@@ -76,12 +76,18 @@ module intr_ctrl_tb;
    wire [3:0]  intr_id;
    wire [31:0] isr_entry;
 
+   // 中断返回地址（寄存器本体在 DUT 里）：CPU 侧的两个组合输入 + 回送的寄存器值
+   reg  [31:0] cpu_pc = 0;
+   reg         iret_capture = 0;
+   wire [31:0] iret_addr;
+
    intr_ctrl dut(.clk(clk), .rst(rst),
                  .req_valid(req_valid), .req_ready(req_ready), .req_done(req_done),
                  .req_write(req_write), .req_addr(req_addr), .req_wdata(req_wdata),
                  .req_rdata(req_rdata), .status(status),
                  .irq_lines(irq_lines),
-                 .intr(intr), .intr_id(intr_id), .isr_entry(isr_entry));
+                 .intr(intr), .intr_id(intr_id), .isr_entry(isr_entry),
+                 .cpu_pc(cpu_pc), .iret_capture(iret_capture), .iret_addr(iret_addr));
 
    reg [8*256-1:0] vcdpath;
    integer         npass = 0, nfail = 0;
@@ -130,6 +136,19 @@ module intr_ctrl_tb;
    task clr_irqs;
       begin
          bus_wr(32'h0c, 32'h000000FF);
+      end
+   endtask
+
+   // ---- 脉冲一次"硬件捕获"：模拟 CPU 在中断被接受那一拍给的组合信号 ----
+   //   在 negedge 摆好、posedge 被 DUT 采，避开与 posedge 采样 DUT 的竞争。
+   task hw_capture;
+      input [31:0] pc;
+      begin
+         @(negedge clk);
+         cpu_pc = pc; iret_capture = 1'b1;
+         @(posedge clk);              // ← DUT 在这一拍把它记下来
+         @(negedge clk);
+         iret_capture = 1'b0;
       end
    endtask
 
@@ -388,6 +407,47 @@ module intr_ctrl_tb;
       chk("swtrig-clear",
           (lvl_before === 1'b1) && (intr === 1'b0),
           $sformatf("写 0x0c=0x01 前 intr=%b、写后 intr=%b（期望 1 → 0）", lvl_before, intr));
+
+      // ── 21) iret_addr：复位默认值 ──
+      //   前面 20 项从没碰过 0x3E0，也没给过捕获脉冲，所以它应该还是复位值。
+      bus_rd(32'h3e0, rd);
+      chk("addr-reset",
+          (rd === 32'h0),
+          $sformatf("复位后 0x3E0 读回 0x%08X（期望 0）", rd));
+
+      // ── 22) iret_addr：软件读写（上下文切换就靠这一条写）──
+      bus_wr(32'h3e0, 32'hA5A55A5A);
+      bus_rd(32'h3e0, rd);
+      chk("addr-rw",
+          (rd === 32'hA5A55A5A),
+          $sformatf("写 0x3E0=0xA5A55A5A 后读回 0x%08X（期望回环）", rd));
+
+      // ── 23) iret_addr：硬件捕获（中断被接受那一拍）──
+      hw_capture(32'h12345678);
+      bus_rd(32'h3e0, rd);
+      chk("addr-capture",
+          (rd === 32'h12345678) && (iret_addr === 32'h12345678),
+          $sformatf("给 cpu_pc=0x12345678 + 一拍脉冲后：0x3E0 读回 0x%08X、DUT 输出 0x%08X",
+                    rd, iret_addr));
+
+      // ── 24) iret_addr：同拍"硬件捕获 + 软件写" → 硬件优先 ──
+      //   实际不可能撞（捕获要求 CPU 在取指），这条只锁住优先级不被动摇。
+      @(negedge clk);
+      cpu_pc       = 32'h11112222;
+      iret_capture = 1'b1;
+      req_valid    = 1'b1;
+      req_write    = 1'b1;
+      req_addr     = 32'h000003E0;
+      req_wdata    = 32'h33334444;
+      @(posedge clk);                 // ← 两者在这一拍同时被 DUT 看到
+      @(negedge clk);
+      iret_capture = 1'b0;
+      req_valid    = 1'b0;
+      repeat (2) @(posedge clk);      // status 回 st_ready
+      bus_rd(32'h3e0, rd);
+      chk("addr-prio",
+          (rd === 32'h11112222),
+          $sformatf("同拍 捕获=0x11112222 / 写=0x33334444 → 读回 0x%08X（期望捕获赢）", rd));
 
       $display("    (实测: 边沿触发 12 拍窗口内 intr 高 %0d 拍; 软件触发 %0d 拍; 到达 DUT 的写 0x10 事务 %0d 条)",
                edge_ticks, sw_ticks, mon_wr10);

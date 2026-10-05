@@ -15,9 +15,12 @@
 //     与门控时钟"钳在 1"完全一样。所以换 `ce` 是纯等价变换，
 //     验收判据是 test-instr/autotest 的 IPC 表**逐位不变**。
 //
-//   ⚠ 正负沿都要盖住：本文件用 posedge（iret_addr/isr_running/alu_res/data_temp），
+//   ⚠ 正负沿都要盖住：本文件用 posedge（isr_running/alu_res/data_temp），
 //     子模块里 regf/pcptr/instr_reg/mcode_ctrl 的 mpc/div32/mul32 用 negedge。
 //     一个 ce 对两个沿都成立（它在整个周期内稳定），所以不用拆成两个。
+//
+//     （iret_addr 原来也在这个 posedge 名单里，2026-10-05 搬到 intr_ctrl.v 了 ——
+//      见那边的文件头「iret_addr 的归属」。）
 //
 //   ⚠ rst 一律放在 ce 外面：复位必须无条件生效，否则"停机状态下复位"会复位不掉。
 //=============================================================================
@@ -33,6 +36,11 @@ module cpu #
      input			    intr,
      input [7:0]		    irq_lines,	  //中断接口
      input [data_digits - 1:0]	    isr_entry,	  // 中断入口
+
+     //中断返回地址：寄存器本体在 intr_ctrl（见 intr_ctrl.v 文件头「iret_addr 的归属」）
+     input [data_digits - 1:0]	    iret_addr_in, // 由 intr_ctrl 持有并回送（iret 微码 + 调试口读它）
+     output wire [data_digits - 1:0] cpu_pc,	  // 取指地址，**组合直通**给 intr_ctrl
+     output wire		    iret_capture, // 中断被接受那一拍（**组合**，不能打拍）
 
     //handshake总线(自制),其中clk rst共用cpu本体的
     //对外接口
@@ -95,7 +103,6 @@ module cpu #
       req_rdata[31:24] = req_byte_en[3] ? req_rdata_in[31:24] : 0;      
    end
       
-   reg [31:0] iret_addr;
    reg	      isr_running;
       
    /*
@@ -108,42 +115,42 @@ module cpu #
  wire interrupt_pending = //取指令时进行中断检测
       mc_mpc == 0 && intr && !isr_running;
    
-   // iret_addr —— 中断返回地址的影子寄存器。
+   // ---- 中断返回地址：本体已搬到 intr_ctrl.v（2026-10-05）----
+   //   本文件不再持有 iret_addr。这里只做两件事：
+   //     * 把**当前取指地址**和**"中断被接受那一拍"的脉冲**组合直通给 intr_ctrl，
+   //       由它寄存 —— 这样寄存器和 MMIO 0x3E0 只有一个真相。
+   //     * 把 intr_ctrl 的那个寄存器当输入用：iret 微码（bus_sel=2）和调试口
+   //       dbg_idx=0x18 都读 iret_addr_in。
    //
-   // ⚠ 采样时机（2026-10-05 修）：这里以前写的是 `!interrupt_pending && !isr_running`，
-   //   也就是"中断被接受的那一拍**跳过**更新"。但 iret_addr 与 pcptr 的 data 在
-   //   **同一个 posedge** 上更新、两边都取旧值，所以它恒定**滞后 PC 一拍**。
-   //   而 pcptr 只在"跳转生效"那一拍改写 PC，跳转写 PC 的微指令又恰好是该指令的
-   //   **最后一条**微指令 —— mpc 紧接着回到 0，也就是中断唯一能被接受的指令边界。
-   //   两者一叠加：跳转生效后立刻被中断时，跳过那一拍更新留下的正好是**跳转前的
-   //   fall-through 地址** —— iret 返回到分支的下一句，跳转等于没发生。
-   //
-   //   正确语义是"在中断被接受的那一拍，把当时（已经更新好的）PC 记下来"。
-   //   因为 interrupt_pending 本身就蕴含 !isr_running，去掉 `!interrupt_pending &&`
-   //   正好就是这个语义：接受那一拍 isr_running 还是 0，会采样；下一拍它置 1，
-   //   影子随即冻结。平时（!isr_running）照旧连续采样，其余行为不变。
-   //   回归：test-instr/autotest/run_iret_branch.sh
-   always@(posedge clk) //属于状态更新
-      if(rst)
-	iret_addr = 0;
-      else if (ce) begin
-	 if(!isr_running)
-	   iret_addr <= pc_pointing; //备份pc（中断被接受那一拍也必须采）
-      end
+   //   ⚠ 这两个输出必须是**组合直通**，绝不能在 CPU 里先打一拍：
+   //     iret_addr 与 pcptr 的 data 本来就在同一个 posedge 更新、都取旧值；
+   //     要是再串一拍，跳转生效后立刻被中断时记下的就是跳转**之前**的
+   //     fall-through —— iret 会返回到分支的下一句。
+   //     回归：test-instr/autotest/run_iret_branch.sh（专门守这条）。
+   //   ⚠ `& ce` 是为了保持原来 `else if (ce)` 的语义：调试停机时 mpc 冻结、
+   //     可能正好停在 0，不门住的话那一拍会每拍重复捕获。
+   assign cpu_pc       = pc_pointing;
+   assign iret_capture = interrupt_pending & ce;
    
    localparam opcode_iret = 8'h50;
    
    wire iret_pending = mc_opcode == opcode_iret && 
 	mc_mpc == 0;
    
+   // ⚠ 非阻塞（2026-10-05）：iret_capture = interrupt_pending & ce 现在是**组合**
+   //   输出、要被另一个模块（intr_ctrl）在同一个 posedge 采样。若这里还用阻塞
+   //   赋值，isr_running 的新值会在 active 区里对别的模块可见 —— 谁先执行完全
+   //   不可控，跨模块同沿采样就成了竞争。写成 `<=` 后，"中断被接受那一拍
+   //   isr_running 仍是 0"这个语义由寄存器本身保证，与执行顺序无关。
+   //   （这正是 regf.v / intr_ctrl.v 那批单沿化在做的事：把"沿上寄存"写明确。）
    always@(posedge clk)
      if(rst)
-       isr_running = 0;
+       isr_running <= 1'b0;
      else if (ce) begin
        if(iret_pending)
-	 isr_running = 0;
+	 isr_running <= 1'b0;
        else if(interrupt_pending)
-	 isr_running = 1;
+	 isr_running <= 1'b1;
      end
    
    //IF-DE-EX-MA-WB
@@ -328,7 +335,7 @@ module cpu #
          0: bus[i] = 32'b0;
 	 default: bus[i] = 32'b0;
          1:  bus[i] = req_rdata;
-         2:  bus[i] = iret_addr;
+         2:  bus[i] = iret_addr_in;
          3:  bus[i] = isr_entry;
          4:  bus[i] = pc_pointing;
          5:  bus[i] = 4;
@@ -362,7 +369,7 @@ assign bbus = bus[1];
 	8'h16:   dbg_val = {26'h0, alu_LQF, alu_GQF, alu_LTF,
 			    alu_GTF, alu_RZF, alu_PQF};
 	8'h17:   dbg_val = {29'h0, is_ifetch, isr_running, interrupt_pending};
-	8'h18:   dbg_val = iret_addr;
+	8'h18:   dbg_val = iret_addr_in;                      // 真身在 intr_ctrl 的 MMIO 0x3E0
 	8'h19:   dbg_val = data_temp[0];
 	8'h1A:   dbg_val = data_temp[1];
 	8'h1B:   dbg_val = alu_res;

@@ -216,6 +216,17 @@ module myrisc32_soc#
    //
    //   ⚠ DM / 北桥 / 内存必须留在自由时钟上（现在它们和 CPU 本来就是同一个时钟，
    //     这条约束自动成立，不需要再靠"门控只加在 cpu 上"来维持）。
+   //
+   // ---- 中断返回地址（iret_addr）：寄存器在 intr_ctrl，CPU 只借用一个输入 ----
+   //   这两根去 intr_ctrl、一根回 CPU：
+   //     cu_cpu_pc       CPU 取指地址     → intr_ctrl  （**组合直通**，供硬件捕获）
+   //     cu_iret_capture 接受中断那一拍    → intr_ctrl  （**组合**单周期脉冲）
+   //     cu_iret_addr    intr_ctrl 的寄存器 → CPU        （iret 微码 bus_sel=2 / 调试口 0x18）
+   //   ⚠ 前两根必须组合直通 —— 见 cpu_2bus_ver.v 里 assign 处的说明。
+   wire [31:0] cu_cpu_pc;
+   wire        cu_iret_capture;
+   wire [31:0] cu_iret_addr;
+
    cpu cu(
 	  .clk(clk),
 	  .ce(cpu_ce),
@@ -233,6 +244,9 @@ module myrisc32_soc#
 	  .intr(nb_intr),
 	  .irq_lines(nb_irq_lines),
 	  .isr_entry(nb_isr_entry),
+	  .iret_addr_in(cu_iret_addr),
+	  .cpu_pc(cu_cpu_pc),
+	  .iret_capture(cu_iret_capture),
 	  //调试口
 	  .dbg_idx(dbg_idx),
 	  .dbg_val(dbg_state),
@@ -424,7 +438,11 @@ module myrisc32_soc#
 		.isr_entry(nb_isr_entry),
 		.req_rdata(ic_rdata),
 		.req_done(ic_done),
-		.req_ready(ic_ready)
+		.req_ready(ic_ready),
+		// 中断返回地址：寄存器在本模块，MMIO 0x3E0 可读可写
+		.cpu_pc(cu_cpu_pc),
+		.iret_capture(cu_iret_capture),
+		.iret_addr(cu_iret_addr)
 		);
 
    // ---- 设备 6：片上串口 uart_dev ----

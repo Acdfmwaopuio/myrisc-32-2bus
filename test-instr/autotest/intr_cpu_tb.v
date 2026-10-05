@@ -48,7 +48,7 @@
 
 module intr_cpu_tb;
 
-   localparam integer N        = 7;
+   localparam integer N        = 9;
    localparam [31:0]  MARK     = 32'h000000AA;
    localparam integer MAXC     = 20000;
    localparam [15:0]  LOG_BASE = 16'h0300;
@@ -59,10 +59,17 @@ module intr_cpu_tb;
    localparam [31:0]  FLAG1    = 32'h000003F4;   // 握手字：请求第二次中断
    localparam [31:0]  WIT0     = 32'h000003FC;   // ISR0 的独立证据字（不占日志）
    localparam [31:0]  WIT1     = 32'h000003F8;   // ISR1 的独立证据字
+   localparam [31:0]  WIT_PC   = 32'h000003E4;   // ISR0 通过 MMIO 0x3E0 读到的"被中断的 PC"
+   localparam [31:0]  WIT_REDIR= 32'h000003DC;   // "iret 被重定向"证据（landing 写 0xCC）
    localparam integer NID      = 9;              // 日志里的编号个数 1..NID
-   // 数据区(0x300..0x3FF)期望的"写事务"条数：
-   //   NID 个编号 + 日志结束符 + flag0 + flag1 + ISR0 证据字 + ISR1 证据字
-   localparam integer EXP_WR   = NID + 5;
+   // 数据区(0x300..0x3FF)期望的"写事务"条数。
+   // ⚠ tb 只数**低位 RAM** 的被写（req_addr[31:8] == 0x000003）：ISR1 那条
+   //   `sw 0x3E0(r11)` 走的是 MMIO（r11 = 0xFFFF_F000 → 0xFFFF_F3E0），
+   //   **不算**在数据区里。所以这里比条目数少 1。
+   //   NID 个编号 + 日志结束符 + flag0 + flag1
+   //   + ISR0 证据字 + ISR0 读到的 iret_addr 备份 + ISR1 证据字
+   //   + landing 的重定向证据字
+   localparam integer EXP_WR   = NID + 7;
 
    reg clk = 0;
    reg rst = 1;
@@ -83,6 +90,9 @@ module intr_cpu_tb;
    integer         nlog, term_at, have_aa, have_bb, nids, dup, order_ok;
    integer         nwr;                 // 数据区写事务计数（见 ret-wr-cnt）
    reg             wr_seen;
+   reg [31:0]      pc_at_intr = 32'h0;  // 中断被接受那一拍的 PC（独立观测，给 iret-read 对拍）
+   reg             pc_at_intr_seen = 0; // 只记第一次（ISR0 那次）
+   reg [31:0]      v_pc, v_redir;       // iret-read / iret-redir 用的证据字
    reg [31:0]      logv [0:LOGMAX-1];
    reg [31:0]      ids  [0:LOGMAX-1];
 
@@ -112,12 +122,22 @@ module intr_cpu_tb;
          wr_seen = 1'b1;
       end else
          wr_seen = 1'b0;
+
+      // "被中断的 PC"的**独立观测**：走 CPU 的 PC 总线，不碰 iret_addr 寄存器。
+      // 用来和 ISR0 通过 MMIO 0x3E0 读到的值对拍（iret-read），这样就不必
+      // 把某个 PC 数值写死进 tb。只记第一次（ISR0 那次）；interrupt_pending
+      // 是被接受那一拍的单周期脉冲，且它组合依赖的 isr_running 现在是非阻塞
+      // 赋值，所以这一拍读 pc_pointing 没有同沿竞争。
+      if (soc.cu.interrupt_pending && !pc_at_intr_seen) begin
+         pc_at_intr      <= soc.cu.pc_pointing;
+         pc_at_intr_seen <= 1'b1;
+      end
    end
 
    task chk;
-      input [8*16-1:0] nm;
-      input            ok;
-      input [8*72-1:0] note;
+      input string nm;
+      input        ok;
+      input string note;
       begin
          if (ok) begin
             npass = npass + 1;
@@ -149,7 +169,7 @@ module intr_cpu_tb;
          intr_cpu_tb.soc.cu.isr_entry,
          intr_cpu_tb.soc.cu.interrupt_pending,
          intr_cpu_tb.soc.cu.isr_running,
-         intr_cpu_tb.soc.cu.iret_addr,
+         intr_cpu_tb.soc.ic.iret_addr,
          intr_cpu_tb.soc.nb_intr,
          intr_cpu_tb.soc.nb_irq_lines,
          intr_cpu_tb.soc.ic.irqs,
@@ -237,7 +257,7 @@ module intr_cpu_tb;
       $write("\n");
 
       $display("    状态: iret_addr=0x%08X isr_running=%b int=0x%08X(mask %b) iret=%b",
-               soc.cu.iret_addr, soc.cu.isr_running, soc.cu.isr_entry,
+               soc.ic.iret_addr, soc.cu.isr_running, soc.cu.isr_entry,
                soc.ic.isr_en, soc.cu.iret_pending);
       $display("    中断源: exti=%b irq_lines=%b ic.irqs=%b global_en=%b",
                exti, soc.nb_irq_lines, soc.ic.irqs, soc.ic.isr_global_en);
@@ -279,6 +299,24 @@ module intr_cpu_tb;
           have_bb,
           have_bb ? "mem[0x3F8] == 0xBB：iret 之后还能再次进入中断"
                   : "mem[0x3F8] != 0xBB：iret 之后再也没进中断（看 isr_running 有没有清零）");
+
+      // ---- 中断返回地址（intr_ctrl 的 MMIO 0x3E0）：软件读 + 软件改 ----
+      v_pc    = memw(WIT_PC[15:0]);
+      v_redir = memw(WIT_REDIR[15:0]);
+
+      chk("iret-read",
+          pc_at_intr_seen && (v_pc === pc_at_intr),
+          $sformatf("ISR0 lw 0x3E0 -> 0x%08X ; tb saw accept pc=0x%08X ; expect equal",
+                    v_pc, pc_at_intr));
+
+      // 用 if/else 而不是三元：iverilog 里 `cond ? "字面量" : $sformatf(...)`
+      // 会报 "Data types bool and string of ternary do not match"。
+      if (v_redir === 32'h000000CC)
+        chk("iret-redir", 1'b1,
+            "ISR1 wrote 0x3E0=0x200, iret landed on landing (wrote 0xCC)");
+      else
+        chk("iret-redir", 1'b0,
+            $sformatf("mem[0x3DC]=0x%08X, expect 0xCC: iret was NOT redirected", v_redir));
 
       $display("    寄存器速查: r1=%08X r2=%08X r8=%08X r9=%08X r10=%08X r14=%08X r15=%08X",
                soc.cu.rf.regs[1], soc.cu.rf.regs[2], soc.cu.rf.regs[8],

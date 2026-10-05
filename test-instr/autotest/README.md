@@ -190,7 +190,7 @@ C 版实测 **19398 拍**（汇编版 12560 拍）—— 慢在运行时代码�
 | 类别 | 文件 | 跑什么 | 结论行 |
 |------|------|--------|--------|
 | **组件测试** | `intr_ctrl_tb.v`（`make intr_ctrl_tb`） | 只例化 `intr_ctrl`，直接打 `req_*` 握手口；不碰 CPU / 微码 / 汇编 | `INTRCTRL RESULT` |
-| **CPU 级测试** | `intr_cpu.asm` + `intr_cpu_tb.v` + `run_intr_cpu.sh` | 整个 SoC + 微码；tb 驱动 `exti`，验中断入口 / `iret_addr` 返回地址 / `isr_running` | `INTR_CPU RESULT` |
+| **CPU 级测试** | `intr_cpu.asm` + `intr_cpu_tb.v` + `run_intr_cpu.sh` | 整个 SoC + 微码；tb 驱动 `exti`，验中断入口 / `iret_addr` 返回地址 / `isr_running` / **MMIO `0x3E0` 读回被中断的 PC 与改写返回地址** | `INTR_CPU RESULT` |
 | **CPU 级·分支后被中断** | `iret_branch.asm` + `iret_branch_tb.v` + `run_iret_branch.sh` | 整个 SoC + 微码；程序在 `0x200` 是 `beq r0,r0,@self` 无限自循环，**每个指令边界的前一拍都是那条分支**，所以中断必然落在"跳转刚生效"那一拍；验 `iret_addr` 的采样时机 | `IRET_BR RESULT` |
 | **定时器 CPU 级** | `timer_cpu.asm` + `timer_cpu_tb.v` + `run_timer_cpu.sh` | 整个 SoC + 微码；tb **不驱动 exti**，只让定时器到期，验 MMIO 地址（0xFFFF_EC00/+0x10）、`irq0`/`irq1` 接线、ISR 进入与 `iret` | `TIMER_CPU RESULT` |
 | 手动轨迹 | `tbs/cputb-exti.v` + `test-instr/test-intr.asm`（`make test_intr`） | 整个 SoC，`exti` 常高，只打逐拍 PC / 指令，无断言 | 无 |
@@ -404,11 +404,13 @@ ISR0 证据字 + ISR1 证据字。它是唯一能抓住"重跑 `sw`"的判据。
 > 被接受、`iret_addr=0x5C` **完全正确**（0x5C 正是 0x58 的下一条），但 ISR0
 > 把 0x300 改成了 0xAA —— 日志成 `AA, 0, 2, 3, …`。
 > 现在 ISR0 写独立的 `0x3FC`，`r10` 只有主程序碰，竞争消失。
-> 上面那两个"±4 故障"照样抓得住 —— 负例对照实测：注入
-> `iret_addr <= pc_pointing + 4` → `ret-seqn` FAIL（6/7）；注入 `- 4` →
-> `ret-wr-cnt` FAIL（15 ≠ 14）。
+> 上面那两个"±4 故障"照样抓得住 —— `+4` 会让某个编号缺失（`ret-seqn` FAIL），
+> `-4` 重跑 `sw` 是多一次写事务（`ret-wr-cnt` FAIL）。
+> 同一类"采样滞后一拍"在**捕获侧**的负例对照见 `run_iret_branch.sh`：
+> 把 `cpu_pc` 在 CPU 里先打一拍再给 `intr_ctrl` → `iret_branch` 立刻回到
+> 2/4 FAIL（`iret_addr=0x204`，fall-through 被执行）。
 
-7 项检查：
+9 项检查：
 
 | 检查 | 期望 |
 |------|------|
@@ -416,12 +418,43 @@ ISR0 证据字 + ISR1 证据字。它是唯一能抓住"重跑 `sw`"的判据。
 | `intr-entry` | `pc_pointing` 到达过 0x280（配置的 `isr_entry`） |
 | `ret-seqn` | 日志有结束符 0x7FF，且恰好是 1..9 |
 | `ret-once` | 1..9 没有编号重复 |
-| `ret-wr-cnt` | 数据区写事务 = 14 次 |
+| `ret-wr-cnt` | 数据区（低位 RAM）写事务 = 16 次 |
 | `ret-marker` | `r15 == 0xAA`（第二次中断返回后主流程走到末尾） |
 | `intr2-taken` | `mem[0x3F8] == 0xBB`（`iret` 之后还能再次进入中断 → `isr_running` 清零了） |
+| `iret-read` | ISR0 用 `lw 0x3E0` 读到的值 == tb 独立观测到的"接受那一拍 PC"（软件能读回被中断的 PC） |
+| `iret-redir` | `mem[0x3DC] == 0xCC`（ISR1 写 `0x3E0` 之后 `iret` 真的落到 `landing`） |
 
 > `ret-seqn` / `ret-once` / `ret-wr-cnt` 在**中断根本没进去**时会"空过"
 > （日志本来就完整）。所以 `intr-taken` 是它们的前提；套件结论看 `INTR_CPU RESULT` 那一行。
+
+### 中断返回地址（`iret_addr`）：寄存器在 `intr_ctrl`，MMIO `0x3E0` 可读可写
+
+`iret_addr` 的**本体在 `intr_ctrl.v`**（2026-10-05 从 `cpu_2bus_ver.v` 搬过来），
+CPU 只是借用一个输入；MMIO `0x3E0` 可读可写。它补上了抢占式多线程缺的那两块：
+
+```asm
+isr:
+        lw    r1, 0x3E0(r9)     ; ① 读被中断的 PC -> 存进当前线程的 TCB
+        ... 保存本线程其余寄存器 ...
+        ... 调度器选下一个线程，恢复它的寄存器 ...
+        lw    r2, [TCB_B+0]
+        sw    r2, 0x3E0(r9)     ; ② 换返回地址 = 下一个线程的 PC
+        iret                    ; ③ 一跳切过去，顺带清 isr_running、重开中断
+```
+
+**不需要新 opcode、不需要改微码** —— `iret` 微码（`50-iret` = `0x00002002`）
+一个字节都没动，只是 `bus_sel=2` 的来源换成了 `intr_ctrl` 的输出。
+
+上面 `iret-read` / `iret-redir` 两项就是端到端验 ①②③：
+
+- `iret-read` 不信任何写死的 PC —— tb 从 **CPU 的 PC 总线**独立抓"接受中断那一拍
+  的 `pc_pointing`"，再和 ISR 通过 MMIO 读到的值对拍；
+- `iret-redir` 让 ISR1 把 `0x3E0` 改成 `0x200`（`landing`）。重定向生效才会执行
+  到 `landing` 并写下 `0xCC`；没生效的话 `iret` 正常返回 `wait2`，那格保持 0。
+
+⚠ 硬件捕获与软件写**同一拍不可能撞**：捕获要求 CPU 的 `mc_mpc==0`（正在取指），
+而软件写 `0x3E0` 是在执行 `sw`（`mc_mpc != 0`）；且捕获蕴含 `!isr_running`，
+ISR 期间根本不会再捕获。优先级仍写死为"捕获优先"（`intr_ctrl_tb` 的 `addr-prio` 锁住）。
 
 判据：`grep '^INTR_CPU RESULT: PASS' build/intr_cpu.log`；波形 `build/intr_cpu.vcd`
 （额外导出了 `intr` / `isr_entry` / `interrupt_pending` / `isr_running` /
@@ -514,7 +547,7 @@ GPIO 的 **IDR**（引脚真实电平、且已两级同步）而不是 ODR（那
 | `run_mem.sh`（lui/lw/lb/sw/sb） | **5/5 PASS** |
 | `run_jmp.sh`（jal/jalr） | **9/9 PASS** |
 | `run_br.sh`（6 条条件分支 × 2 方向） | **12/12 PASS** |
-| `run_intr_cpu.sh`（中断进入 + iret 返回） | **7/7 PASS** |
+| `run_intr_cpu.sh`（中断进入 + iret 返回 + iret_addr 读写） | **9/9 PASS** |
 | `run_iret_branch.sh`（分支生效后被中断：iret_addr 采样时机） | **4/4 PASS** |
 | `run_timer_cpu.sh`（定时器 MMIO + irq0/irq1 + gpio 计数输入，整机级） | **12/12 PASS** |
 | `run_ramwin.sh`（宽 RAM + 适配器 vs 旧 hsb_ram） | **339/339 PASS** |

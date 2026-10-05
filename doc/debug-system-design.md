@@ -389,7 +389,8 @@ cpu cu(.clk(clk), .ce(cpu_ce), ...);   // 不再有 cpu_clk 这个新时钟域
 
 **正负沿都要盖住。** CPU 两个沿都在用：`regf`（经 `~clk`）、`pcptr`（`posedge ~clk`）、
 `instr_reg`、`mcode_ctrl_v2` 的 `mpc`、`div32`/`mul32` 各有一块在 `negedge`；
-`alu_res`、`data_temp`、`iret_addr`、`isr_running`、`ctrl_signal`、`opcode` 在 `posedge`。
+`alu_res`、`data_temp`、`isr_running`、`ctrl_signal`、`opcode` 在 `posedge`
+（`iret_addr` 2026-10-05 搬到 `intr_ctrl.v` 了，不在 CPU 里 —— 见 §3.4 的 `18` 行）。
 一个 `ce` 对两个沿同时成立（它在一个周期内稳定），所以不用拆成两个 enable。
 
 **这同时就是"写寄存器 / 改 PC"的解法**：给目标元件一个**单独**的 enable。
@@ -506,7 +507,7 @@ cpu 新增:  input [7:0] dbg_idx ;  output [31:0] dbg_val
 | `15` | `IR` | `ir_instruct_out` | 当前指令字 |
 | `16` | `FLAGS` | `{LQF,GQF,LTF,GTF,RZF,PQF}` | |
 | `17` | `CPUSTAT` | `{is_ifetch, isr_running, interrupt_pending}` | |
-| `18` | `IRET_ADDR` | `iret_addr` | |
+| `18` | `IRET_ADDR` | `cpu.iret_addr_in`（**真身在 `intr_ctrl` 的 MMIO `0x3E0`**，2026-10-05 搬过去；这里只是透读同一个寄存器） | |
 | `19/1A` | `DTMP0/1` | `data_temp[0/1]` | |
 | `1B` | `ALU_RES` | `alu_res` | |
 | `1C/1D/1E` | `BUS_ADDR/WDATA/CTL` | `req_addr` / `req_wdata` / `{valid,we,byte_en,done,ready}` | 抓"卡在哪笔总线事务上" |

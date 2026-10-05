@@ -19,6 +19,50 @@
 //   另外把 status 的复位收进状态机本身：单沿化之前两个 always 块分别在不同
 //   边沿写 status（复位在 negedge 块），挪到同一沿后就成了同拍竞争，所以这里
 //   只留**一个**驱动者。
+//
+// 地址分区（2026-10-05 定，方案 A —— 见 test-instr/autotest/README.md）
+// ---------------------------------------------------------------------------
+//   本模块占 1KB 窗口（soc_v2.v 接的是 `{22'h0, ic_addr[9:0]}`，即 **0 基偏移**）：
+//
+//     0x000 - 0x01F   中断控制器控制/状态寄存器（8 槽）
+//                     0x00 global_en / 0x04 isr_en / 0x08 trig_type
+//                     0x0c irqs(W1C,R) / 0x10 sw-trigger(W),intr_id(R)
+//                     0x14 isr_entry(R) / 0x18,0x1C **留空**
+//     0x020 - 0x3DF   ISR 向量表 4*N_IRQ（现在 N_IRQ=8 -> 0x20..0x3F）
+//     0x3E0 - 0x3FF   附属寄存器区（本模块里"不是控制器配置"的状态）
+//                     0x3E0 iret_addr (R/W)  <- 第一个占用者
+//
+//   分区规则是"按尺寸由谁决定分段"：控制块固定小、从低地址起；向量表尺寸
+//   ∝ N_IRQ、紧跟其后向上长；附属寄存器固定但会陆续增补，**贴窗口顶部**，
+//   这样加中断源和加附属寄存器都不会互相侵占。
+//
+//   ⚠ 控制块那 8 槽是**稀缺资源**（N_IRQ>32 时 isr_en/isr_trig_type/irqs 各要
+//     加一个"高位字"），所以 iret_addr 这种不属于控制器配置的东西不放那儿。
+//   ⚠ N_IRQ 上限受向量表与附属区不重叠的约束：N_IRQ <= (0x3E0-0x20)/4 = 240。
+//
+// iret_addr 的归属（2026-10-05 从 cpu_2bus_ver.v 搬过来）
+// ---------------------------------------------------------------------------
+//   **寄存器本体在本模块**，是唯一真相。CPU 侧只拿一个输入用，不留副本。
+//
+//     硬件侧（捕获）：CPU 在**中断被接受的那一拍**给出 cpu_pc + iret_capture，
+//       本模块在同一个 posedge 把它记下来。⚠ 这两个信号必须是**组合直通**的，
+//       不能在 CPU 里先打一拍 —— cpu_2bus_ver.v 的 iret_addr 与 pcptr 的 data
+//       本来就在同一个 posedge 更新，若再串一拍，跳转生效后立刻被中断时记下的
+//       就是跳转**之前**的 fall-through，iret 会返回到分支的下一句。
+//       回归：test-instr/autotest/run_iret_branch.sh。
+//
+//     软件侧（读写）：MMIO 0x3E0 可读可写。读 = 取被中断的 PC 存进 TCB；
+//       写 = 换返回地址，下一次 iret 就落到那里 —— 这就是抢占式上下文切换
+//       缺的那块（配合 iret 顺带清 isr_running / 重开中断，不需要新 opcode）。
+//
+//     回给 CPU：iret 微码的 abus_sel_iret_addr（bus_sel=2）与调试口 dbg_idx 0x18
+//       都读本模块的 iret_addr 输出。
+//
+//     优先级：硬件捕获优先于软件写。两者同一拍**不可能**撞 —— iret_capture
+//       要求 CPU 的 mc_mpc==0（正在取指），而软件写 0x3E0 是在执行 sw
+//       （mc_mpc != 0）；且 iret_capture 蕴含 !isr_running，ISR 期间根本不会再
+//       捕获，所以 ISR 里的软件写绝不会被覆盖。写死优先级只是防将来改成分级
+//       中断时"静默丢现场"。
 //=============================================================================
 module intr_ctrl#(
     parameter 
@@ -45,7 +89,12 @@ module intr_ctrl#(
     // 中断输出到 CPU
     output wire			 intr,	    // 中断信号
     output reg [3:0]		 intr_id,   // 当前中断源 ID
-    output wire [31:0]		 isr_entry  // ISR 入口地址
+    output wire [31:0]		 isr_entry, // ISR 入口地址
+
+    // 中断返回地址（寄存器本体在本模块，见文件头「iret_addr 的归属」）
+    input wire [data_digits-1:0] cpu_pc,       // CPU 取指地址（**组合直通**）
+    input wire			 iret_capture, // 中断被接受那一拍的单周期脉冲（组合）
+    output reg [data_digits-1:0] iret_addr     // 返回地址寄存器；MMIO 0x3E0 读写
 );
       
    reg [31:0] isr_addr [N_IRQ-1:0]; //isr 入口地址
@@ -77,6 +126,8 @@ else `assign_irqid(7);
    assign req_done = status == st_done;
 
    localparam isr_addr_start =  32'h00000020;
+   // 附属寄存器区贴窗口顶部（见文件头的「地址分区」）
+   localparam [15:0] iret_addr_off = 16'h03E0;
 
    wire	      is_access_isr_vec_table = 
 	      (req_addr >= isr_addr_start) &&
@@ -111,8 +162,16 @@ else `assign_irqid(7);
 	   irqs <= 0; irq_trig <= 0;
 	   isr_global_en <= 0;
 	   past_irq_line_stat <= 0;
+	   iret_addr <= 0;
 	end // if (rst)
 	else begin
+	   // ---- 中断返回地址：硬件捕获优先，其次软件写（见文件头「优先级」）----
+	   if(iret_capture)
+	     iret_addr <= cpu_pc;
+	   else if(status == st_ready && req_valid && req_write &&
+		   req_addr == iret_addr_off)
+	     iret_addr <= req_wdata;
+
 	   irqs <= irqs | irq_trig; //采集触发脉冲（复位拍不能走这句）
 	   // 检测中断发生，变成触发脉冲
 	   for(k = 0; k < N_IRQ; k = k + 1)begin
@@ -148,6 +207,7 @@ else `assign_irqid(7);
 		       8'h14: req_rdata <= isr_entry; //当前中断入口，只读
 		       // 避免在ISR中花费时间通过中断号查找
 		       
+		       16'h03E0: req_rdata <= iret_addr; //中断返回地址，可读可写
 		       default:
 			 if(is_access_isr_vec_table)
 			   req_rdata <= isr_addr[isr_index];

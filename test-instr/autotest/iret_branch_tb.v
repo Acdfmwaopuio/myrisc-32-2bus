@@ -96,11 +96,12 @@ module iret_branch_tb;
    // ---- 中断注入 + 观测 ----
    // 见到 CPU 进入 0x200 自循环后拉高 exti[0]（一直保持）；ISR 期间抓 iret_addr。
    //
-   // ⚠ 抓 iret_addr 必须比 isr_running 上升**晚一拍**：cpu_2bus_ver.v 里
-   //   isr_running 用的是**阻塞赋值**（`isr_running = 1`），在同一个 posedge 的
-   //   active 区里它的新值对别的 always 块可见、而 iret_addr 的更新是 NBA；
-   //   同沿去读会读到更新前的旧值。iret_addr 在整个 ISR 期间是冻结的，晚一拍
-   //   读到的就是同一个值，所以这里用 isr_active（isr_running 打一拍）触发。
+   // ⚠ 抓 iret_addr 比 isr_running 上升**晚一拍**（用 isr_active 触发）。
+   //   isr_active 是个纯保险：2026-10-05 之后 cpu_2bus_ver.v 的 isr_running
+   //   已经改成**非阻塞**赋值了，同沿去读不会再撞上 active 区的顺序问题；
+   //   而且 iret_addr 的寄存器本体也搬到了 intr_ctrl（见文件头）。
+   //   但这条 tb 正是用来守"捕获时机"的，晚一拍读到的还是同一个冻结值，
+   //   留一层缓冲不亏。
    always @(posedge clk) begin
       if (soc.cu.pc_pointing === SELF_PC) armed <= 1'b1;
       if (armed) exti[0] <= 1'b1;
@@ -111,7 +112,7 @@ module iret_branch_tb;
       isr_active <= soc.cu.isr_running;
 
       if (isr_active && !iret_captured) begin
-         iret_seen     <= soc.cu.iret_addr;   // 冻结中，晚一拍读同样有效
+         iret_seen     <= soc.ic.iret_addr;   // 冻结中，晚一拍读同样有效
          iret_captured <= 1'b1;
       end
       if (!soc.cu.isr_running && isr_seen)
@@ -132,7 +133,7 @@ module iret_branch_tb;
          iret_branch_tb.soc.cu.mc_ctrl_signal,
          iret_branch_tb.soc.cu.interrupt_pending,
          iret_branch_tb.soc.cu.isr_running,
-         iret_branch_tb.soc.cu.iret_addr,
+         iret_branch_tb.soc.ic.iret_addr,
          iret_branch_tb.soc.cu.isr_entry,
          iret_branch_tb.soc.nb_irq_lines,
          iret_branch_tb.soc.ic.irqs,

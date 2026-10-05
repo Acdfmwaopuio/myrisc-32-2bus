@@ -49,6 +49,9 @@
 //
 // 数据地址：
 //   0x300..0x33F  运行日志（**只有** 9 个编号 + 结束符 0x7FF）
+//   0x3DC         "iret 被重定向"证据（landing 写 0xCC；没重定向则保持 0）
+//   0x3E0         iret_addr（intr_ctrl 的 MMIO：读=被中断的 PC，写=换返回地址）
+//   0x3E4         ISR0 通过 MMIO 读到的 iret_addr（tb 拿它和 pc_at_intr 对拍）
 //   0x3F0 / 0x3F4 握手字（tb 拉中断用）
 //   0x3F8         ISR1 的独立证据字
 //   0x3FC         ISR0 的独立证据字（不占日志）
@@ -58,8 +61,11 @@
 //   check2 intr-entry   pc 到达过 0x280（配置的 isr_entry）
 //   check3 ret-seqn     日志有结束符 0x7FF，且恰为 1..9
 //   check4 ret-once     1..9 里没有编号重复
-//   check5 ret-marker   r15 == 0xAA
-//   check6 intr2-taken  mem[0x3F8] == 0xBB（iret 之后还能再次进入中断）
+//   check5 ret-wr-cnt   数据区(低位 RAM)写事务 = 16
+//   check6 ret-marker   r15 == 0xAA
+//   check7 intr2-taken  mem[0x3F8] == 0xBB（iret 之后还能再次进入中断）
+//   check8 iret-read    mem[0x3E4] == 中断被接受那一拍的 PC（软件能读回被中断的 PC）
+//   check9 iret-redir   mem[0x3DC] == 0xCC（软件写 0x3E0 之后 iret 真的落到那儿）
 //=============================================================================
 
 .org 0x00000000
@@ -130,6 +136,20 @@ end:
         beq   r0, r0, @end
 
 //=============================================================================
+// landing @0x200：**只有"iret 被重定向"才会执行到这里**
+//   ISR1 把 iret_addr 改成 0x200 再 iret，于是控制流不回到被中断处、而是落到这。
+//   这里写 0xCC 到 0x3DC 作为证据，然后汇入 fin:。
+//   如果重定向**没生效**，iret 会正常返回到 wait2 里 —— 那条路也会走到 fin:
+//   （因为 ISR1 已把 r14 置成 0xBB），但 0x3DC 保持 0，check8 就会 FAIL。
+//   放在 0x200 是因为主程序只到 ~0x0C0、ISR0 在 0x280，中间这段本来就空着。
+//=============================================================================
+.org 0x200
+landing:
+        li    r13, 0xCC
+        sw    r13, 0x3DC(r0)        // 重定向成功的证据（正常返回时这格保持 0）
+        beq   r0, r0, @fin          // 汇入原流程（fin: 置 marker）
+
+//=============================================================================
 // ISR0 @0x280：把 0xAA 写到**独立地址 0x3FC**（不占日志，见文件头的竞争说明），
 //   关掉 irq0（isr_en=0b10）并**清掉它的挂起位**，保留 irq1 给第二次中断。
 //   只用 r8 / r11，**不碰 r10**，也不碰 r1..r7 / r9 / r12..r15
@@ -143,6 +163,8 @@ isr0:
         li    r8, 0xAA
         sw    r8, 0x3FC(r0)         // 独立证据字：ISR0 已进入（不动 r10）
         li    r11, -0x1000
+        lw    r8, 0x3E0(r11)        // ① 软件读回"被中断的 PC"（MMIO 0x3E0）
+        sw    r8, 0x3E4(r0)         //    存成独立证据字，tb 拿它和 pc_at_intr 对拍
         li    r8, 2
         sw    r8, 0x04(r11)         // isr_en = 0b10：关 irq0，留 irq1（挡新脉冲）
         li    r8, 1
@@ -162,4 +184,9 @@ isr1:
         li    r8, 0xBB
         sw    r8, 0x3F8(r0)         // 独立证据字：ISR1 已进入
         li    r14, 0xBB             // 主程序在 wait2 里等这个值
+        // ---- ② 软件改返回地址：下一次 iret 落到 @landing 而不是被中断处 ----
+        //   这是抢占式上下文切换缺的那块：读 0x3E0 存 TCB、写 0x3E0 换线程。
+        //   （真正切线程时这里写的是 TCB 里存的下一个线程的 PC。）
+        li    r8, 0x200             // @landing
+        sw    r8, 0x3E0(r11)        // iret_addr = 0x200
         iret
