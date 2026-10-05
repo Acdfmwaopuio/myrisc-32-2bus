@@ -8,6 +8,9 @@
 #   make dbg-sim                     DM 的仿真自查（不需要板子，39 项检查）
 #   make user_flags="-D CLK_DIV2"    CPU 时钟二分频到 13.5MHz（⚠ 实测板上不出时钟，仅作对照）
 #   make user_flags="-D USE_USART"   带上片上 usart
+#   make full                        全功能：**用户 UART + 乘除法**
+#                                    （等价于 user_flags="-D USE_MULDIV -D USE_USART"，
+#                                      省得每次敲那串引号；`make full just_run` 也行）
 #
 #   make user_flags="-D DBG_BOOT_HALT"
 #                                     **上电就让 CPU 停着**，等调试器发话。
@@ -66,6 +69,47 @@ board_asm := $(ROOT)/tops/dbg/prog/led_flow.s
 # soc_v2 里那句 `clk | dbg_stop` 整条撤掉，也就没有需要推全局网的门控时钟了。
 # （历史：门控结果不推 BUFG 会让 nextpnr 直接报 hold 违约出不了比特流，
 #   clk-skew -1.96ns。那条记录留在 doc/debug-system-design.md §7.3。）
+
+# ── `make full`：用户 UART + 乘除法 ──────────────────────────────────────
+# 必须在下面那行 `extra_flags :=` **之前**，因为它把 $(user_flags) 在这一刻
+# 就拼死了。
+#
+# ⚠ 为什么按 MAKECMDGOALS 判、而不是写 target-specific 的 user_flags：
+#   `:=` 是立即展开 —— 解析到 extra_flags 那行时 $(user_flags) 已经被替换成
+#   当时的值；target-specific 变量要等执行 recipe 才生效，赶不上。
+#   所以只能在解析期就把 user_flags 补上。这样 `make full`、
+#   `make full just_run`、`make full build_save=1` 三种用法都成立
+#   （target-specific 的写法只有第一种成立）。
+#   `override` 是为了在有人同时给了 `user_flags=...` 时**追加**而不是被顶掉。
+ifeq ($(filter full,$(MAKECMDGOALS)),full)
+override user_flags += -D USE_MULDIV -D USE_USART
+endif
+
 extra_flags := -D DBG $(user_flags)
 
 include $(ROOT)/Makefile
+
+# `make full` 落地到默认那条 bit 链（综合 -> 布线 -> 打包）。
+# ⚠ `make full check` 会连综合一起做（full 依赖 bit）；只想语法检查请用
+#   `make check user_flags="-D USE_MULDIV -D USE_USART"`。
+.PHONY: full
+full: bit
+
+# ── 换开关要能触发重综合 ────────────────────────────────────────────────
+# 根 Makefile 里的 `$(synth_file)` **只依赖源码**，不依赖 extra_flags。于是
+# "先按默认综合过、再 make full" 会得到 `Nothing to be done for 'bit'` ——
+# 跑的还是旧比特流，而现象是"开关好像没生效"，这种坑很难往这儿想。
+#
+# 做法：把 extra_flags 编成一个短标签（md5 前 8 位）当 stamp 的**文件名**。
+#   · 开关变了   -> 算出的是另一个文件名 -> 那个 stamp 不存在 -> 建出来（比
+#                   syn.json 新）-> 逼 syn.json 重做一次；
+#   · 开关没变   -> stamp 一直在、也不算 out of date -> 不会平白重综合。
+# 注意**不要**给 stamp 挂 FORCE：那会让它每次都被"重做"，于是 syn.json
+# 每次都被判成过期（recipe 跑过 = make 认为目标更新了），就变成每次都重综合。
+# stamp 放 BUILD_DIR 下，跟着 build_save 走（默认 /tmp，不入库）。
+FLAG_TAG   := $(shell printf '%s' '$(extra_flags)' | md5sum | cut -c1-8)
+FLAG_STAMP := $(BUILD_DIR)/.flags.$(FLAG_TAG)
+$(FLAG_STAMP):
+	@mkdir -p $(BUILD_DIR)
+	@printf '%s\n' '$(extra_flags)' > $@
+$(synth_file): $(FLAG_STAMP)
