@@ -48,6 +48,41 @@ python3 tops/dbg/dbg_host.py --port /dev/ttyUSB2 \
 cd tops/dbg && make build_save=1 prog=../../boot/build/bootloader.hex
 ```
 
+## 0b. 两条后端：SPI 模式 / SD 原生模式 4-bit
+
+搬运逻辑只有一份，卡的后端是**编译期二选一** —— `boot/bootloader.c` 里只有
+一处 `#include` 不同（`sd_spi.h` 和 `sd_native.h` 的接口是刻意对齐的：
+`sd_init` / `sd_read_block` / `sd_ccs` / `sd_t_*` 同名同义）：
+
+| 后端 | 编译 | 实测吞吐 |
+|---|---|---|
+| SPI 模式（默认） | `bash boot/mkboot.sh` | 4.16 KB/s |
+| **SD 原生模式 4-bit** | `MKBOOT_DEFS="-D BOOT_SD_NATIVE" bash boot/mkboot.sh boot/bootloader.c boot/build/bootloader_native.hex` | **41.2 KB/s** |
+
+两种都跑同一条 `bootcheck.py` 验整条链路：
+
+```bash
+python3 boot/bootcheck.py --port /dev/ttyUSB1                                         # SPI 版
+python3 boot/bootcheck.py --port /dev/ttyUSB1 --hex boot/build/bootloader_native.hex  # 4-bit 版
+```
+
+串口会打出行尾的 `[t ] 卡阶段 N 拍 = N ms（后端名）` —— 这个数**不是**传输时间
+（载荷才 156 字节），而是"初始化 + 挂载 FAT + 几个 512B 块"的开销，正好是两条
+后端差得最明显的地方。
+
+### ⚠⚠ 换协议必须给卡断电（两个方向都是）
+
+**SPI 模式和 SD 原生模式之间不能来回切**，必须把 TF 卡拔出来再插回去（插槽
+VDD 跟着插拔通断，等于给卡 POR）：
+
+* 卡一旦在 CS(DAT3) 拉低时收过 CMD0 就进入 SPI 模式，**一直待到断电**；
+* 反过来，用 4-bit 原生模式读过之后，再发 SPI 的 CMD0 卡也**完全不响应**
+  （实测：`sd_t_cmd0_r1 = 0xFF` —— SPI 的 CMD0 一个字节都没回，注意 P1 的
+  空闲电平是正常的 0x3E，所以不是接线问题）。
+
+所以调试时**别把两条后端的程序交替跑**，每次都要重新拔插一次卡。
+另外 `devices/sd-native/` 下的独立程序（`sd_probe.c` / `fat_read.c`）同理。
+
 ## 1. main.exe 的格式（= bootloader 的实现契约）
 
 | 项 | 值 | 说明 |

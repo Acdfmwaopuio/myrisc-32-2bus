@@ -51,11 +51,27 @@
  *   所以载荷必须 <= 16KB，超了尾部就落进空洞 —— 那种 bug 运行期完全没症状。
  *===========================================================================*/
 
-/* 软 SPI 挂在 GPIO 的**第二口 P1**（板载 TF 卡槽 J7）：P1[0]=SCK/P1[1]=MOSI/
- * P1[2]=MISO/P1[3]=CS，寄存器 0xFFFF_F808/F80C。引脚号、位号、电气前提
- * （只有 SCK 需要内部上拉）全在 sd_pins.h 里 —— 它是单一真相，本文件不再自己
- * `#define` 一套（旧版在这里写死过 P0 的 2/3/4/5，SPI 搬家用后就成了错的）。 */
+/* 卡的后端：编译期二选一。
+ *
+ *   默认                SPI 模式（soft_spi.h + sd_spi.h）
+ *   -D BOOT_SD_NATIVE   SD **原生模式 4-bit**（sd_native.h）
+ *
+ * 两个后端的接口是**刻意对齐**的（sd_init / sd_read_block / sd_ccs / sd_t_*），
+ * 所以下面的搬运逻辑一行都不用分叉 —— 只有这一处 #include 不同。这也是当初
+ * 把 sd_spi.h 和 sd_native.h 做成同一组接口名（而不是各起一套）的全部意义。
+ *
+ * ⚠ 用原生模式时卡必须**刚拔插过**：SPI 模式是单向门，见 sd_native.h 顶部。
+ *
+ * 引脚：两者都是板载卡槽 J7、都挂 GPIO 第二口 P1，映射是 sd_pins.h 的单一
+ * 真相（本文件不再自己 #define 一套 —— 旧版在这里写死过 P0 的 2/3/4/5，
+ * SPI 搬家到 P1 之后就成了错的）。sd_native.h 自己会带 sd_pins.h。 */
+#ifdef BOOT_SD_NATIVE
+#include "../devices/sd-native/sd_native.h"
+#else
 #include "../devices/sd-spi/sd_pins.h"
+#include "../devices/soft-spi/soft_spi.h"
+#include "../devices/sd-spi/sd_spi.h"
+#endif
 
 /* 两个"瘦身开关"：头文件里的 static 函数没有死代码消除（cproc 会把没调用到
  * 的也发出来），所以用不到的部分必须显式关掉，否则白占 block0 的空间。
@@ -64,14 +80,19 @@
 #define FAT32_NO_ROOTLIST 1
 #define UART_NO_RX 1
 
-#include "../devices/soft-spi/soft_spi.h"
 #include "../devices/std-uart/uart.h"
-#include "../devices/sd-spi/sd_spi.h"
 #include "../devices/sd-spi/fat32.h"
 
 /*----------------------------------------------------------------------------
  * 配置
  *--------------------------------------------------------------------------*/
+/* 后端名字，只用来打印 —— 板上跑的时候一眼能看出是哪条路 */
+#ifdef BOOT_SD_NATIVE
+#define BOOT_BACKEND "SD 原生模式 4-bit"
+#else
+#define BOOT_BACKEND "SPI 模式"
+#endif
+
 #define BOOT_FILE    "MAIN.EXE"
 #define PAYLOAD_ADDR 0x4000u
 #define PAYLOAD_MAX  0x4000u		/* 16KB，见文件头的内存图 */
@@ -84,6 +105,12 @@
 #define SPIN_LONG  (SPIN_STEP * 6u)	/* 错误码之间的停顿 ≈ 0.85s */
 
 typedef void (*entry_t)(void);
+
+/* 自由运行定时器（定时器通道 0，每拍减 1）。只用来量"卡阶段"花了多久 ——
+ * 这是两条后端差距最大的地方，打在串口上比讲道理直观。 */
+#define TMR_CTRL  (*(volatile unsigned int *)(-0x1400))
+#define TMR_LOAD  (*(volatile unsigned int *)(-0x13FC))
+#define TMR_COUNT (*(volatile unsigned int *)(-0x13F8))
 
 /*----------------------------------------------------------------------------
  * LED：板载 LED0..LED3 = **P0** 的 ODR 低 4 位（低电平点亮）
@@ -134,20 +161,28 @@ int main(void)
 {
 	unsigned char buf[512];
 	unsigned int size, off, n, toggle;
+	unsigned int t0, ticks;
 
 	uart_init();
 	leds(0);
 
+	TMR_LOAD  = 0xFFFFFFFFu;
+	TMR_COUNT = 0xFFFFFFFFu;
+	TMR_CTRL  = 1u;
+
 	uart_puts("\r\n\r\n=== bootloader: 从 TF 卡加载 " BOOT_FILE " ===\r\n");
+	uart_puts("后端: " BOOT_BACKEND "\r\n");
 
 	for (;;) {
+		t0 = TMR_COUNT;
+
 		/* ---- 1. 卡 ---- */
 		if (!sd_init()) {
 			fail(1u, "SD 卡初始化失败（CMD0/ACMD41 没起来：查接线、上拉、供电）");
 			continue;
 		}
 		leds(LED0);
-		uart_puts("[1/5] 卡就绪  CMD0=0x");
+		uart_puts("[1/5] 卡就绪(" BOOT_BACKEND ")  CMD0=0x");
 		uart_hex(sd_t_cmd0_r1, 2);
 		uart_puts("  CMD8=0x"); uart_hex(sd_t_cmd8_r1, 2);
 		uart_puts("  ACMD41 轮数="); uart_dec(sd_t_acmd41_loops);
@@ -217,6 +252,14 @@ int main(void)
 		for (off = 0; off < 8u; off = off + 1)
 			uart_hex((unsigned int)((unsigned char *)(unsigned int)PAYLOAD_ADDR)[off], 2);
 		uart_puts(" ...\r\n");
+
+		/* 卡阶段总耗时（从 sd_init 到搬完）。156 字节的载荷下这个数**不是**
+		 * 传输时间，而是"初始化 + 挂载 FAT + 几个 512B 块"的开销 ——
+		 * 正好是两条后端差得最明显的地方。27MHz 下 ÷27000 = 毫秒。 */
+		ticks = t0 - TMR_COUNT;
+		uart_puts("[t ] 卡阶段 "); uart_dec(ticks);
+		uart_puts(" 拍 = "); uart_dec(ticks / 27000u);
+		uart_puts(" ms（" BOOT_BACKEND "）\r\n");
 
 		/* ---- 成功：两颗一起快闪 3 下 ---- */
 		for (off = 0; off < 3u; off = off + 1) {
