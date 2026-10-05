@@ -108,12 +108,27 @@ module cpu #
  wire interrupt_pending = //取指令时进行中断检测
       mc_mpc == 0 && intr && !isr_running;
    
+   // iret_addr —— 中断返回地址的影子寄存器。
+   //
+   // ⚠ 采样时机（2026-10-05 修）：这里以前写的是 `!interrupt_pending && !isr_running`，
+   //   也就是"中断被接受的那一拍**跳过**更新"。但 iret_addr 与 pcptr 的 data 在
+   //   **同一个 posedge** 上更新、两边都取旧值，所以它恒定**滞后 PC 一拍**。
+   //   而 pcptr 只在"跳转生效"那一拍改写 PC，跳转写 PC 的微指令又恰好是该指令的
+   //   **最后一条**微指令 —— mpc 紧接着回到 0，也就是中断唯一能被接受的指令边界。
+   //   两者一叠加：跳转生效后立刻被中断时，跳过那一拍更新留下的正好是**跳转前的
+   //   fall-through 地址** —— iret 返回到分支的下一句，跳转等于没发生。
+   //
+   //   正确语义是"在中断被接受的那一拍，把当时（已经更新好的）PC 记下来"。
+   //   因为 interrupt_pending 本身就蕴含 !isr_running，去掉 `!interrupt_pending &&`
+   //   正好就是这个语义：接受那一拍 isr_running 还是 0，会采样；下一拍它置 1，
+   //   影子随即冻结。平时（!isr_running）照旧连续采样，其余行为不变。
+   //   回归：test-instr/autotest/run_iret_branch.sh
    always@(posedge clk) //属于状态更新
       if(rst)
 	iret_addr = 0;
       else if (ce) begin
-	 if(!interrupt_pending && !isr_running)
-	   iret_addr <= pc_pointing; //备份pc
+	 if(!isr_running)
+	   iret_addr <= pc_pointing; //备份pc（中断被接受那一拍也必须采）
       end
    
    localparam opcode_iret = 8'h50;

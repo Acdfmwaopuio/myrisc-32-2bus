@@ -14,6 +14,7 @@ bash test-instr/autotest/run_mem.sh      # lui / lw / lb / sw / sb，单独跑
 bash test-instr/autotest/run_jmp.sh      # jal / jalr，单独跑
 bash test-instr/autotest/run_br.sh       # 6 条条件分支 × 2 方向，单独跑
 bash test-instr/autotest/run_intr_cpu.sh # 中断（CPU 级：iret 返回地址等），单独跑
+bash test-instr/autotest/run_iret_branch.sh # 中断返回地址：**分支生效后立刻被中断**，单独跑
 bash test-instr/autotest/run_timer_cpu.sh # 定时器（CPU 级：MMIO 地址 + irq0/irq1 接线）
 bash test-instr/autotest/run_ramwin.sh   # 宽 RAM + 窗口适配器对拍旧 hsb_ram
 bash test-instr/autotest/run_dma.sh      # DMA 控制器（组件级，自带内存+虚拟 GPIO）
@@ -39,7 +40,7 @@ AUTOTEST RESULT: PASS          # 或 FAIL (...)
 
 判据就一行：`grep '^AUTOTEST RESULT: PASS' build/autotest.log`。
 
-十四套测试的结论行互不重名（**唯一例外**见下表脚注），脚本各自 `grep` 自己那一行：
+十五套测试的结论行互不重名（**唯一例外**见下表脚注），脚本各自 `grep` 自己那一行：
 
 | 套件 | 结论行 | 日志 | 波形 |
 |------|--------|------|------|
@@ -49,6 +50,7 @@ AUTOTEST RESULT: PASS          # 或 FAIL (...)
 | `run_jmp.sh` | `JMP RESULT: PASS` | `build/jmp.log` | `build/jmp.vcd` |
 | `run_br.sh` | `BR RESULT: PASS` | `build/br.log` | `build/br.vcd` |
 | `run_intr_cpu.sh` | `INTR_CPU RESULT: PASS` | `build/intr_cpu.log` | `build/intr_cpu.vcd` |
+| `run_iret_branch.sh` | `IRET_BR RESULT: PASS` | `build/iret_branch.log` | `build/iret_branch.vcd` |
 | `run_timer_cpu.sh` | `TIMER_CPU RESULT: PASS` | `build/timer_cpu.log` | `build/timer_cpu.vcd` |
 | `run_ramwin.sh` | `RAMWIN RESULT: PASS` | `build/ram_win.log` | — |
 | `run_dma.sh` | `DMA RESULT: PASS` | `build/dma.log` | — |
@@ -189,6 +191,7 @@ C 版实测 **19398 拍**（汇编版 12560 拍）—— 慢在运行时代码�
 |------|------|--------|--------|
 | **组件测试** | `intr_ctrl_tb.v`（`make intr_ctrl_tb`） | 只例化 `intr_ctrl`，直接打 `req_*` 握手口；不碰 CPU / 微码 / 汇编 | `INTRCTRL RESULT` |
 | **CPU 级测试** | `intr_cpu.asm` + `intr_cpu_tb.v` + `run_intr_cpu.sh` | 整个 SoC + 微码；tb 驱动 `exti`，验中断入口 / `iret_addr` 返回地址 / `isr_running` | `INTR_CPU RESULT` |
+| **CPU 级·分支后被中断** | `iret_branch.asm` + `iret_branch_tb.v` + `run_iret_branch.sh` | 整个 SoC + 微码；程序在 `0x200` 是 `beq r0,r0,@self` 无限自循环，**每个指令边界的前一拍都是那条分支**，所以中断必然落在"跳转刚生效"那一拍；验 `iret_addr` 的采样时机 | `IRET_BR RESULT` |
 | **定时器 CPU 级** | `timer_cpu.asm` + `timer_cpu_tb.v` + `run_timer_cpu.sh` | 整个 SoC + 微码；tb **不驱动 exti**，只让定时器到期，验 MMIO 地址（0xFFFF_EC00/+0x10）、`irq0`/`irq1` 接线、ISR 进入与 `iret` | `TIMER_CPU RESULT` |
 | 手动轨迹 | `tbs/cputb-exti.v` + `test-instr/test-intr.asm`（`make test_intr`） | 整个 SoC，`exti` 常高，只打逐拍 PC / 指令，无断言 | 无 |
 
@@ -497,7 +500,8 @@ GPIO 的 **IDR**（引脚真实电平、且已两级同步）而不是 ODR（那
 | `run_mem.sh`（lui/lw/lb/sw/sb） | **5/5 PASS** |
 | `run_jmp.sh`（jal/jalr） | **9/9 PASS** |
 | `run_br.sh`（6 条条件分支 × 2 方向） | **12/12 PASS** |
-| `run_intr_cpu.sh`（中断进入 + iret 返回） | **7/7 PASS** |
+| `run_intr_cpu.sh`（中断进入 + iret 返回） | **6/7 PASS** ⚠ 见下 |
+| `run_iret_branch.sh`（分支生效后被中断：iret_addr 采样时机） | **4/4 PASS** |
 | `run_timer_cpu.sh`（定时器 MMIO + irq0/irq1 + gpio 计数输入，整机级） | **12/12 PASS** |
 | `run_ramwin.sh`（宽 RAM + 适配器 vs 旧 hsb_ram） | **339/339 PASS** |
 | `run_dma.sh`（DMA 控制器组件级） | **54/54 PASS** |
@@ -505,6 +509,13 @@ GPIO 的 **IDR**（引脚真实电平、且已两级同步）而不是 ODR（那
 | `run_owner.sh`（北桥所有权 + 违规通道，11 个设备端口） | **36/36 PASS** |
 | `run_dma_e2e.sh`（CPU 程序真的用 DMA，整机级，汇编版） | **20/20 PASS** |
 | `run_dma_c.sh`（同上，**C 版**；结果字与汇编版逐项一致） | **20/20 PASS** |
+
+> ⚠ **`run_intr_cpu.sh` 的 6/7 是既有失败，与 `run_iret_branch.sh` 无关。**
+> 2026-10-05 实测：HEAD 上 `ret-seqn` FAIL（日志 `0x300` 起是
+> `AA, 0, 2,3,4,5,6,7,8,9` —— 第 1 个编号位置上是 0，且 `ret-wr-cnt` 是 14/14）。
+> 把 `cpu_2bus_ver.v` 的 `iret_addr` 采样改回旧写法（即撤回本次修复）后**同样 6/7**，
+> 所以不是本次改动引入的。上表原先记的 7/7 早于 2026-10-02 那批「CPU 核/intr_ctrl
+> 单沿化」实验（`00f81d0` / `b7d5471` / `907c475`），疑似那批留下的，尚未定位。
 
 ### 修过的问题：多拍指令必须「等待字 + 占位字」
 
