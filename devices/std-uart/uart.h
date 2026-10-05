@@ -89,6 +89,17 @@
  * 配置
  *--------------------------------------------------------------------------*/
 
+/* ⚠⚠ **板上比特流没带 `-D USE_USART` 时，整个 uart_dev 不在设计里**（见
+ *   tops/dbg/Makefile 的 extra_flags）。那时候这些寄存器落到北桥的未译码空洞
+ *   —— 读回恒 0、写进去没人收。后果不是"打不出字"，而是 `uart_putc` 的
+ *   `while (!tx_ready)` **永远出不来**：程序在第一条打印上就死住，现象是
+ *   "LED 不闪、什么也没有"。
+ *   这种板上跑任何带串口的程序，都要 `#define UART_NO_TX 1` 编译（下面的
+ *   TX 侧会变成空操作），诊断改从 RAM 里的全局变量读（boot/bootloader.c 的
+ *   `sd_t_cmd0_r1`、`fs_vol` 那几个追踪量就是为这个留的）。 */
+
+#ifndef UART_NO_TX
+
 /* 写 DIV。**每个用串口的程序都要调**（复位值 116 是按 13.5MHz 算的）。 */
 static void uart_init(void)
 {
@@ -184,6 +195,20 @@ static void uart_hexbuf(const unsigned char *p, int n)
 			uart_putc(' ');
 	}
 }
+
+#else /* UART_NO_TX：TX 侧全部空操作，见上面的说明 */
+
+static void uart_init(void) { }
+static void uart_set_div(unsigned int div) { }
+static void uart_putc(int c) { }
+static void uart_puts(const char *s) { }
+static void uart_hex4(unsigned int d) { }
+static void uart_hex(unsigned int v, int digits) { }
+static void uart_dec(unsigned int u) { }
+static void uart_dec_signed(int v) { }
+static void uart_hexbuf(const unsigned char *p, int n) { }
+
+#endif /* UART_NO_TX */
 
 /*----------------------------------------------------------------------------
  * 接收

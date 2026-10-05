@@ -35,7 +35,12 @@ BUILD="$ROOT/boot/build"
 mkdir -p "$BUILD"
 
 echo "== 1/3 cproc : $(basename "$SRC") -> .ssa =="
-"$CPROC" -emit-qbe "$SRC" -o "$BUILD/_boot.ssa"
+# MKBOOT_DEFS 用来加编译期开关，眼下主要一条是 `-D UART_NO_TX` ——
+# 板上比特流没带 `-D USE_USART` 时 uart_dev 整块不在设计里，uart_putc 会死在
+# "等 tx_ready"（STAT 恒 0）上，这时得编一份哑串口的镜像。
+# 见 devices/std-uart/uart.h 顶部与 boot/README.md。
+# shellcheck disable=SC2086
+"$CPROC" ${MKBOOT_DEFS:-} -emit-qbe "$SRC" -o "$BUILD/_boot.ssa"
 
 echo "== 2/3 qbe   : .ssa -> .asm（crt0 从 $CRT0 取，栈顶=0x4000）=="
 MYRISC32_CRT0="$CRT0" "$QBE" -o "$BUILD/_boot.asm" "$BUILD/_boot.ssa"
