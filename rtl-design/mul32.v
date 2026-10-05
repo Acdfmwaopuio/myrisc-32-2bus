@@ -72,7 +72,25 @@ module multiplier_32
 
    //本次迭代的加法结果（当乘数最低位为 1 时，把被乘数加到高 32 位）。
    //原设计把它存进 pipline_add 跨半周期传递；单沿化后就是个纯组合中间量。
-   wire [63:0] add_result = {prod_hi + multiplicand, prod_lo};
+   //
+   // ⚠ **进位不能丢**（2026-10-05 修）：原来写的是
+   //      wire [63:0] add_result = {prod_hi + multiplicand, prod_lo};
+   //   那是 32 位加法，进位被丢掉。而移位加乘法需要**进位触发器** —— 教科书
+   //   写法是 {C,A,Q} 共 65 位一起右移，丢了 C 之后右移也补不回 A 的 MSB。
+   //
+   //   实测（test-instr/autotest/mul32_tb.v，307 个向量，含边界 + 伪随机）：
+   //       低 32 位  0 次错   -> 所以 mulu/muliu 一直是好的
+   //       高 32 位 133 次错  -> 43%
+   //   也就是说 **alu.v 的 OP_MULH 一直在算错值**，只是目前没有任何指令能
+   //   到达它（1B-mulu / 06-muliu 都只用 alu_op_mulul 取低 32 位），属于潜伏 bug：
+   //   哪天加 mulhu 做 64 位乘法/定点就会静默错 43%。
+   //
+   //   修法：加法做成 33 位保住进位、add_result 加宽到 65 位 —— 下面那句
+   //   `product = add_result >> 1`（product 是 64 位 reg，赋值时截断）正好把
+   //   进位送进 product[63]。
+   //   ⚠ 只加宽加法**不够**：不能在这里自己再 >>1 一次，因为后面已经移过了。
+   wire [32:0] hi_sum     = {1'b0, prod_hi} + {1'b0, multiplicand};
+   wire [64:0] add_result = {hi_sum, prod_lo};
 
    //  ⚠ ce=0 时必须冻住：`start` 是 `operate` 的组合函数，逻辑冻结拦不住它，
    //    只有把内部状态压住才是真的停（doc §3.1b 说的就是这两块）。

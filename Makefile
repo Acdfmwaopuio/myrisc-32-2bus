@@ -2,7 +2,7 @@
         just_run flash board_clean clean clean-vvp \
         cputb-remote test_intr commit test_hscb_ram build_asm test_c_language \
         usart_ctrl_tb full_c_compile fifo vpi cputb-dbgr-v2-vpi \
-        cputb-dbgr-v2-vpi-run usart1_tty_use dbg-sim jal-tb intr_ctrl_tb \
+        cputb-dbgr-v2-vpi-run usart1_tty_use dbg-sim jal-tb intr_ctrl_tb mul32_tb \
         timer_tb timer_pair_tb timer_cpu hex2words
 
 # 仓库根相对当前 Makefile 的位置。
@@ -135,6 +135,19 @@ test_intr: hex2words
 # 中断控制器 intr_ctrl 单元测试：不跑 CPU，直接驱动它的 req_* 握手口。
 # 只编译 intr_ctrl.v 一个文件，所以不依赖微码/汇编/总线。
 # 结论行 "INTRCTRL RESULT: PASS/FAIL" 在 $(SIM_DIR)/intr_ctrl.log，退出码 0/1。
+# 乘法器组件测试：**64 位积的两个半部分**分别统计。
+#   ISA 层面的 mulu/muliu 只取低 32 位，所以高半部分错了 run_muldiv.sh 抓不到；
+#   而 alu.v 的 OP_MULH 取的就是高半部分。详见 test-instr/autotest/mul32_tb.v 文件头。
+#   只编译 mul32.v 一个文件，不依赖微码/汇编/总线，任何目录都能跑。
+mul32_tb:
+	iverilog -g 2012 -s mul32_tb \
+	    -o "$(SIM_DIR)/mul32_tb.vvp" \
+	    "$(RTL_DIR)/mul32.v" "$(ROOT)/test-instr/autotest/mul32_tb.v"
+	vvp "$(SIM_DIR)/mul32_tb.vvp" 2>&1 | tee "$(SIM_DIR)/mul32_tb.log"
+	@grep -q "^MUL32 RESULT: PASS" "$(SIM_DIR)/mul32_tb.log" \
+	    && echo "==> mul32_tb: PASS" \
+	    || { echo "==> mul32_tb: FAIL"; exit 1; }
+
 intr_ctrl_tb:
 	iverilog $(rtl_inc) -g 2012 -s intr_ctrl_tb \
 	    -o "$(SIM_DIR)/intr_ctrl_tb.vvp" \
