@@ -19,14 +19,20 @@
  *   裸二进制、加载地址 = 入口 = 0x4000、长度 = 文件大小。
  *   所以搬运这一步没有头部要解析 —— 从第 0 字节铺到第 size-1 字节就完事。
  *
- * LED 怎么用（只有两颗能用，这是个硬约束）
- * ----------------------------------------
- *   `pico_dbg_top.v:124` 是 `assign led = gpio_odr[3:0]`，而本板的软 SPI 接线是
- *       MISO = gpio[2]   MOSI = gpio[3]   SCK = gpio[4]   CS = gpio[5]
- *   —— 也就是说 **LED2 就是 MISO、LED3 就是 MOSI**。去写 gpio_odr[3:2] 等于
- *   把 SPI 两根线按在地上，所以本程序**只碰 gpio_odr[1:0]**（LED0/LED1）。
- *   （想要 4 颗灯做状态显示，得改 `assign led = gpio_odr[5:2]` 或另开一个
- *     LED 寄存器重出比特流 —— 那是人的活。）
+ * LED 怎么用
+ * ----------
+ *   `pico_dbg_top.v:132` 是 `assign led = gpio_odr[3:0]` —— 板载 LED0..LED3
+ *   镜像的是 **P0** 的 ODR 低 4 位（低电平点亮）。
+ *
+ *   ⚠ 以前写这里有陷阱：软 SPI 当时挂在 **P0** 上，MISO/MOSI/SCK/CS 正好是
+ *     P0 的 gpio[2..5]，也就是 **LED2 就是 MISO、LED3 就是 MOSI**，动
+ *     gpio_odr[3:2] 等于把 SPI 两根线按在地上，所以只能碰低两位。
+ *     现在 SPI 搬到 **P1**（板载卡槽）了，P0 上没有任何 SPI 线，这个冲突
+ *     不存在了 —— 但 `leds()` 还是只碰低两位，因为两颗灯够用了。
+ *
+ *   ⚠⚠ **别再用 `sospi_odr` 当 LED 的影子**：那个影子现在存的是 **P1** 的
+ *     电平，拿它去 commit 会把 SCK/MOSI 按死。LED 直接写 P0 的 ODR
+ *     （见下面 `GPIO0_ODR`）。
  *
  *   LED0 = 状态码，闪 n 下停一会儿，然后重试：
  *       1 下  SD 卡没起来（查线 / 上拉 / 供电 / 卡插没插）
@@ -45,11 +51,11 @@
  *   所以载荷必须 <= 16KB，超了尾部就落进空洞 —— 那种 bug 运行期完全没症状。
  *===========================================================================*/
 
-#define SOSPI_MISO_BIT 2
-#define SOSPI_MOSI_BIT 3
-#define SOSPI_SCK_BIT  4
-#define SOSPI_CS_BIT   5
-#define SOSPI_DLY      0
+/* 软 SPI 挂在 GPIO 的**第二口 P1**（板载 TF 卡槽 J7）：P1[0]=SCK/P1[1]=MOSI/
+ * P1[2]=MISO/P1[3]=CS，寄存器 0xFFFF_F808/F80C。引脚号、位号、电气前提
+ * （只有 SCK 需要内部上拉）全在 sd_pins.h 里 —— 它是单一真相，本文件不再自己
+ * `#define` 一套（旧版在这里写死过 P0 的 2/3/4/5，SPI 搬家用后就成了错的）。 */
+#include "../devices/sd-spi/sd_pins.h"
 
 /* 两个"瘦身开关"：头文件里的 static 函数没有死代码消除（cproc 会把没调用到
  * 的也发出来），所以用不到的部分必须显式关掉，否则白占 block0 的空间。
@@ -80,19 +86,21 @@
 typedef void (*entry_t)(void);
 
 /*----------------------------------------------------------------------------
- * LED：只能动 gpio_odr[1:0]（见文件头）
+ * LED：板载 LED0..LED3 = **P0** 的 ODR 低 4 位（低电平点亮）
  *
- * ⚠ 直接 `GPIO_ODR = x` 是**写全部 8 位**，会把 MISO/MOSI/SCK/CS 一起改掉。
- *   所以必须走 soft_spi 的 odr 影子做读改写 —— 那里面存着 SPI 四根线的
- *   当前电平（尤其 MISO 恒为 1 = 释放，写成 0 就把整根线按死）。
+ * ⚠ 一定要写 P0 的 ODR（0xFFFF_F800），**不是** soft_spi 的 `sospi_odr` ——
+ *   那个影子现在存的是 P1（SPI 四根线）的电平，拿它 commit 会把 SCK/MOSI 按死。
+ *
+ * 高 4 位一律写 1（释放）：P0[1:0] 是定时器的计数输入脚，别顺手把它们拽低。
  *--------------------------------------------------------------------------*/
 #define LED0 1u
 #define LED1 2u
 
+#define GPIO0_ODR (*(volatile unsigned int *)(-0x800))	/* 0xFFFF_F800 = GPIO P0 */
+
 static void leds(unsigned int on)
 {
-	sospi_odr = (sospi_odr & ~0x3u) | ((~on) & 0x3u);	/* 低电平点亮 */
-	sospi_commit();
+	GPIO0_ODR = 0xF0u | ((~on) & 0x0Fu);	/* 低电平点亮；高 4 位释放 */
 }
 
 static void spin(unsigned int n)
