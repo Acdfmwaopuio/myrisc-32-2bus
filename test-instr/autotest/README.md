@@ -15,6 +15,7 @@ bash test-instr/autotest/run_jmp.sh      # jal / jalr，单独跑
 bash test-instr/autotest/run_br.sh       # 6 条条件分支 × 2 方向，单独跑
 bash test-instr/autotest/run_intr_cpu.sh # 中断（CPU 级：iret 返回地址等），单独跑
 bash test-instr/autotest/run_iret_branch.sh # 中断返回地址：**分支生效后立刻被中断**，单独跑
+bash test-instr/autotest/run_auipc.sh    # auipc：rd = **本条指令**地址 + (imm20<<12)，单独跑
 bash test-instr/autotest/run_timer_cpu.sh # 定时器（CPU 级：MMIO 地址 + irq0/irq1 接线）
 bash test-instr/autotest/run_ramwin.sh   # 宽 RAM + 窗口适配器对拍旧 hsb_ram
 bash test-instr/autotest/run_dma.sh      # DMA 控制器（组件级，自带内存+虚拟 GPIO）
@@ -51,6 +52,7 @@ AUTOTEST RESULT: PASS          # 或 FAIL (...)
 | `run_br.sh` | `BR RESULT: PASS` | `build/br.log` | `build/br.vcd` |
 | `run_intr_cpu.sh` | `INTR_CPU RESULT: PASS` | `build/intr_cpu.log` | `build/intr_cpu.vcd` |
 | `run_iret_branch.sh` | `IRET_BR RESULT: PASS` | `build/iret_branch.log` | `build/iret_branch.vcd` |
+| `run_auipc.sh` | `AUIPC RESULT: PASS` | `build/auipc.log` | `build/auipc.vcd` |
 | `run_timer_cpu.sh` | `TIMER_CPU RESULT: PASS` | `build/timer_cpu.log` | `build/timer_cpu.vcd` |
 | `run_ramwin.sh` | `RAMWIN RESULT: PASS` | `build/ram_win.log` | — |
 | `run_dma.sh` | `DMA RESULT: PASS` | `build/dma.log` | — |

@@ -99,6 +99,11 @@ BUS_SRC = {
     10: ("alu_res",   "ALU 结果 au.result"),
     11: ("dtmp0",     "暂存寄存器 data_temp[0]"),
     12: ("dtmp1",     "暂存寄存器 data_temp[1]"),
+    # ⚠ 13 原来漏了（表到 12 就断了）。它一直在用：2F-jal 的 step1
+    #   （`abus_sel_past_pc` & `bbus_sel_simm32`）就是 bus 13，
+    #   解码时一直显示成 `abus_sel_? 未定义`。09-auipc 也用同一个口。
+    #   宏见 rules/mux_macros.h 的 abus_sel_past_pc（= abus_sel[3]&[2]&[0]）。
+    13: ("past_pc",   "本条指令地址 CUR_PC (past_pc)"),
 }
 
 ALU_OP = {

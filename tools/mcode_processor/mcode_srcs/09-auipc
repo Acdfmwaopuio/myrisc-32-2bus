@@ -1,0 +1,9 @@
+//auipc rd, uimm20   ->   rd = CUR_PC + (uimm20 << 12)
+//CUR_PC = **本条 auipc 指令**的地址，走 bus 13 (past_pc)。
+//  ⚠ 不是 bus 4 (pc_pointing) —— 那是"下一条取指地址"。
+//  判据在 2F-jal 的两步里：返回地址用 abus_sel_pc（下一条），
+//  PC 相对目标用 abus_sel_past_pc（本条）。auipc 属于后者。
+//  用错的表现是每条 auipc 都偏 4 字节，且只有真拿它算过地址才会发现。
+//uimm32 由 instruction_decoder.v 给出 = {instruct[31:12], 12'h0}，已经 <<12；
+//  零扩展 20 位 + 32 位加回绕，所以 uimm20=0xFFFFF 天然就是 -4096。
+`alu_op_add` & `abus_sel_past_pc` & `bbus_sel_uimm32` & rf_we

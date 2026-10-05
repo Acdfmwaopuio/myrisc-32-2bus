@@ -22,6 +22,7 @@
 | 0x06 | muliu | ALU_I | I-type | 3 | |
 | 0x07 | diviu | ALU_I | I-type | 3 | |
 | 0x08 | remiu | ALU_I | I-type | 3 | |
+| 0x09 | auipc | AUIPC | I-type | 2 | `rd = CUR_PC + (imm20<<12)`；PC 相对取址，编码与 `lui` 逐位同形 |
 | 0x11 | add | ALU_R | R-type | 3 | |
 | 0x12 | cmp | ALU_R | R-type | 3 | |
 | 0x13 | and | ALU_R | R-type | 3 | |
@@ -54,6 +55,19 @@
 
 - `nor` 占用 `0x1F`（原 `not` 的槽位），微码见
   `tools/mcode_processor/mcode_srcs/1F-nor`；`0x19` 现在已空闲。
+- `auipc`（`0x09`，2026-10-06 加）**和 `lui` 编码逐位同形**
+  （`opcode[7:0] | rd[11:8] | uimm20[31:12]`），区别只在语义：`lui` 是
+  `rd = imm20<<12`，`auipc` 是 `rd = CUR_PC + (imm20<<12)`。
+  两点实现上的坑：
+  1. `CUR_PC` 取的是**本条指令**的地址，微码走 bus 13 `past_pc`，
+     **不是** bus 4 `pc_pointing`（那是下一条取指地址）。判据见
+     `mcode_srcs/2F-jal`：返回地址用 `abus_sel_pc`，PC 相对目标用
+     `abus_sel_past_pc`。
+  2. 汇编器**不复用** `INSN_SEM_LUI`：`lui` 的标签路径发 `REL_HI20`
+     （绝对地址，回填时带 `+0x800` 补偿），`auipc` 是 PC 相对，套上会偏
+     0x800。所以 `auipc` 目前**只支持立即数形式**，标签要等一个 PC 相对的
+     重定位类型（`S - P`）。
+  负数偏移靠 32 位加回绕表达：`auipc rd, 0xFFFFF` 即 `rd = CUR_PC - 4096`。
 - `not` 是**伪指令**，不占 opcode：预处理器把它展开为 `nor rd, rs1, r0`，
   见 `tools/assembler/src/preprocessor.c` 的 `pseudo_table`。
 - `shri` / `shr` 分别是 `shli` / `shl` 的别名，见 `tools/assembler/src/lexer.c` 的

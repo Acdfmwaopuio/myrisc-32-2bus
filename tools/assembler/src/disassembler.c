@@ -99,7 +99,10 @@ int disasm_instruction(FILE *out, uint32_t addr, uint32_t instr, const DisasmOpt
         }
         
         case FMT_I: {
-            if (sem == INSN_SEM_LUI) {
+            /* LUI 与 AUIPC 编码逐位同形（rd[11:8] | uimm20[31:12]），
+               只是 mnemonic 不同 —— 都在 g_insn_records 里按 opcode 取，
+               所以这里共用一支。auipc 多打印一下它算出来的地址更直观。 */
+            if (sem == INSN_SEM_LUI || sem == INSN_SEM_AUIPC) {
                 instr_lui_t dec;
                 dec.u32 = instr;
                 int rd = dec.fields.rdr;
@@ -109,6 +112,11 @@ int disasm_instruction(FILE *out, uint32_t addr, uint32_t instr, const DisasmOpt
                     written += fprintf(out, "    %s %s, 0x%05X\n", mnemonic, rd_s, (unsigned)uimm20);
                 } else {
                     written += fprintf(out, "    %s r%d, 0x%05X\n", mnemonic, rd, (unsigned)uimm20);
+                }
+                if (sem == INSN_SEM_AUIPC) {
+                    /* rd = 本条指令地址 + (uimm20<<12)，32 位回绕 */
+                    uint32_t tgt = (uint32_t)(addr + (uimm20 << 12));
+                    written += fprintf(out, "    ; -> 0x%08X\n", (unsigned)tgt);
                 }
             } else if (sem == INSN_SEM_JUMP) {
                 /* JAL/JALR: show target address (PC + offset) */

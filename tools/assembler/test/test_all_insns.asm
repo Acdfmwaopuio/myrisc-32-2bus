@@ -10,6 +10,9 @@ start:
     addi r1, r0, 10
     shli r2, r1, 4
     shri r3, r2, 2
+
+    // ========== PC 相对取址（I-type，编码与 lui 逐位同形）==========
+    auipc r5, 0x12345
     
     // ========== ALU R-type 算术逻辑指令 (FMT_R) ==========
     add r4, r1, r2

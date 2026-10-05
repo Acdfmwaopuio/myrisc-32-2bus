@@ -25,6 +25,10 @@ const InsnSemInfo g_insn_sem[INSN_SEM_COUNT] = {
     
     // LUI：rd, imm（2 操作数，I-type 编码格式）
     [INSN_SEM_LUI]    = { "lui",    FMT_I,    2 },
+
+    // AUIPC：rd, imm（2 操作数）。编码格式和 lui 逐位一样，但语义是 PC 相对，
+    // 所以**不复用 INSN_SEM_LUI** —— 理由见 parser.c 的 handle_sem_auipc。
+    [INSN_SEM_AUIPC]  = { "auipc",  FMT_I,    2 },
 };
 
 // ========== 指令记录表 ==========
@@ -48,6 +52,9 @@ const InsnRecord g_insn_records[256] = {
     [OPCODE_MULIU] = { "muliu", INSN_SEM_ALU_I },
     [OPCODE_DIVIU] = { "diviu", INSN_SEM_ALU_I },
     [OPCODE_REMIU] = { "remiu", INSN_SEM_ALU_I },
+
+    // 0x09: AUIPC — PC 相对取址（编码与 lui 同形：rd[11:8] | uimm20[31:12]）
+    [OPCODE_AUIPC] = { "auipc", INSN_SEM_AUIPC },
     
     // 0x11-0x16: ALU R-type 算术逻辑指令
     [OPCODE_ADD]  = { "add",  INSN_SEM_ALU_R },

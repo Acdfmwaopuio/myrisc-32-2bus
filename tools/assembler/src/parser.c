@@ -723,6 +723,44 @@ static bool handle_sem_lui(Parser *p, uint8_t opcode, uint32_t *instr, size_t li
     return true;
 }
 
+// AUIPC 指令: `auipc rd, imm20` — 2 操作数
+// 编码: opcode[7:0] | rd[11:8] | uimm20[31:12]   ← 和 lui **逐位同形**
+// 语义: rd = CUR_PC + (uimm20 << 12)
+//
+// ⚠ 为什么单开一个语义类型，而不是复用 INSN_SEM_LUI：
+//   lui 的标签路径发的是 REL_HI20（**绝对**地址），而 ldcore 回填 REL_HI20 时
+//   会施加 +0x800 补偿（配 lui+addi 那对用的，见 ldcore.c 里 REL_HI20 那支）。
+//   auipc 是 **PC 相对**，套上那个补偿每个符号都会偏 0x800 —— 而且不报错，
+//   只是跑飞。所以这里不复用，也**暂时不支持标签**：PC 相对标签要一个新重定位
+//   类型（回填 S - P_auipc），等真要做 PIC 时再加。
+static bool handle_sem_auipc(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
+    uint8_t rd;
+    if (!parse_reg(p, &rd)) {
+        fprintf(stderr, "错误: 期望寄存器 (行 %zu)\n", line);
+        return false;
+    }
+    if (!expect(p, TOK_COMMA)) {
+        fprintf(stderr, "错误: 期望 ',' (行 %zu)\n", line);
+        return false;
+    }
+    Token *tok = current_token(p);
+    if (!tok || tok->type != TOK_IMM) {
+        fprintf(stderr,
+                "错误: auipc 目前只支持立即数形式（标签要 PC 相对重定位，尚未实现）"
+                " (行 %zu)\n", line);
+        return false;
+    }
+    /* 20 位字段就是加数的 bit[31:12]；负数靠 32 位加回绕表达
+       （uimm20=0xFFFFF -> +0xFFFFF000 -> 即 -4096） */
+    instr_lui_t i = {0};
+    i.fields.opcode = opcode;
+    i.fields.rdr    = rd;
+    i.fields.uimm20 = (uint32_t)tok->value.imm_val & 0xFFFFF;
+    advance(p);
+    *instr = i.u32;
+    return true;
+}
+
 // ========== 分发表：根据语义类型路由到对应处理器 =========
 static const SemHandler g_sem_handlers[INSN_SEM_COUNT] = {
     [INSN_SEM_NONE]   = NULL,        // 未定义
@@ -735,6 +773,7 @@ static const SemHandler g_sem_handlers[INSN_SEM_COUNT] = {
     [INSN_SEM_SPECIAL]= handle_sem_special,
     [INSN_SEM_ZERO]   = handle_sem_zero,
     [INSN_SEM_LUI]    = handle_sem_lui,
+    [INSN_SEM_AUIPC]  = handle_sem_auipc,
 };
 
 // ========== 解析指令 ==========

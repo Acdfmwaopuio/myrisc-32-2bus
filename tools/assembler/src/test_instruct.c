@@ -192,7 +192,21 @@ TEST(test_all_instructions) {
     for (int i = 0; i < 256; i++) {
         if (INSN_VALID(i)) count++;
     }
-    ASSERT(count == 36, "all 36 instructions registered (not 是伪指令，不算 opcode)");
+    ASSERT(count == 37, "all 37 instructions registered (not 是伪指令，不算 opcode)");
+}
+
+TEST(test_auipc) {
+    // auipc 与 lui 编码逐位同形，但语义类型必须分开：
+    // lui 的标签路径发 REL_HI20（绝对 + 0x800 补偿），auipc 是 PC 相对，
+    // 复用会让每个符号偏 0x800。这条测试就是守住"别把两者并成一个"。
+    ASSERT(OPCODE_AUIPC == 0x09, "AUIPC opcode");
+    ASSERT(strcmp(INSN_NAME(OPCODE_AUIPC), "auipc") == 0, "auipc name");
+    ASSERT(INSN_SEM(OPCODE_AUIPC) == INSN_SEM_AUIPC, "auipc semantics");
+    ASSERT(INSN_SEM(OPCODE_AUIPC) != INSN_SEM_LUI, "auipc 不复用 lui 语义");
+    ASSERT(INSN_FORMAT(OPCODE_AUIPC) == FMT_I, "auipc uses I-type");
+    ASSERT(INSN_NUM_OPS(OPCODE_AUIPC) == 2, "auipc 2 operands");
+    // 偏移不破坏既有枚举值（test_semantics_enum 钉死了 INSN_SEM_ZERO == 9）
+    ASSERT(INSN_SEM_AUIPC > INSN_SEM_ZERO, "新语义类型只能往后加");
 }
 
 // ========== 主函数 ==========
@@ -213,6 +227,7 @@ int main(void) {
     RUN_TEST(test_semantic_macros);
     RUN_TEST(test_format_reuse);
     RUN_TEST(test_all_instructions);
+    RUN_TEST(test_auipc);
     
     printf("\n=== 测试结果 ===\n");
     printf("通过：%d / %d\n", tests_passed, tests_run);

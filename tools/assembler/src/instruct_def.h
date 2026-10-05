@@ -27,6 +27,9 @@ typedef enum {
     INSN_SEM_SPECIAL, // 特殊：not
     INSN_SEM_LUI,     // lui：rd imm（2 操作数）
     INSN_SEM_ZERO,    // 无操作数：iret
+    // ⚠ 新语义类型**只能往后加**：test_instruct.c 把前面每个值都钉死了
+    //   （INSN_SEM_ZERO == 9 等），插在中间会让那条单测直接挂。
+    INSN_SEM_AUIPC,   // auipc：rd imm（2 操作数，PC 相对；编码与 lui 逐位同形）
     INSN_SEM_COUNT,
 } InsnSemantics;
 
@@ -52,6 +55,10 @@ typedef enum {
     OPCODE_MULIU = 0x06,
     OPCODE_DIVIU = 0x07,
     OPCODE_REMIU = 0x08,
+
+    // PC 相对取址（编码与 lui 逐位同形：opcode | rd[11:8] | uimm20[31:12]）。
+    // 语义 rd = CUR_PC + (uimm20<<12) —— 微码见 mcode_srcs/09-auipc。
+    OPCODE_AUIPC = 0x09,
     
     OPCODE_ADD  = 0x11,
     OPCODE_CMP  = 0x12,

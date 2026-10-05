@@ -378,6 +378,52 @@ sec:
     fi
 }
 
+# auipc —— 编码与 lui **逐位同形**，语义却是 PC 相对。
+#
+# 这里只盯**汇编期**的字节：word = (imm20 << 12) | (rd << 8) | 0x09。
+# "rd 等于本条指令地址" 是 RTL 的事，靠
+# test-instr/autotest/run_auipc.sh（那里有负例：把微码的 abus_sel_past_pc
+# 换成 abus_sel_pc，三个见证字会各偏 4）。
+test_auipc() {
+    bold "=== auipc（PC 相对取址）==="
+
+    printf 'auipc r5, 0x12345\nauipc r0, 0\nauipc r15, 0xFFFFF\n' \
+        > ${asm_test_prefix}/_auipc.asm
+    local bin="${asm_test_prefix}/_auipc.bin"
+    if expect_ok "auipc 汇编" -i ${asm_test_prefix}/_auipc.asm -o "$bin"; then
+        # 期望（小端字节序）：
+        #   r5 ,0x12345 -> 12345509
+        #   r0 ,0       -> 00000009
+        #   r15,0xFFFFF -> FFFFFF09   （imm 零扩展，0xFFFFF<<12 = 0xFFFFF000）
+        local got
+        got=$(od -An -tx1 -N12 "$bin" 2>/dev/null | tr -s ' \n' ' ' | sed -e 's/^ //' -e 's/ $//')
+        if [ "$got" = "09 55 34 12 09 00 00 00 09 ff ff ff" ]; then
+            ok "auipc 编码 = (imm20<<12)|(rd<<8)|0x09"
+        else
+            fail "auipc 编码 (期望 '09 55 34 12 09 00 00 00 09 ff ff ff'，实际 '$got')"
+        fi
+    fi
+
+    # 和 lui 必须编码成同一形状但不同 opcode —— 这条守的是"别把两者并成一个"
+    printf 'lui r5, 0x12345\n' > ${asm_test_prefix}/_lui_cmp.asm
+    local lbin="${asm_test_prefix}/_lui_cmp.bin"
+    if expect_ok "lui 对照" -i ${asm_test_prefix}/_lui_cmp.asm -o "$lbin"; then
+        local lgot
+        lgot=$(od -An -tx1 -N4 "$lbin" 2>/dev/null | tr -s ' \n' ' ' | sed -e 's/^ //' -e 's/ $//')
+        if [ "$lgot" = "05 55 34 12" ]; then
+            ok "lui 与 auipc 只差 opcode 字节（05 vs 09）"
+        else
+            fail "lui 对照 (期望 '05 55 34 12'，实际 '$lgot')"
+        fi
+    fi
+
+    # 标签形式**故意不支持**：lui 的标签走 REL_HI20（绝对 + 0x800 补偿），
+    # auipc 是 PC 相对，套上会偏 0x800。要等一个 PC 相对重定位类型。
+    echo '    auipc r5, some_label' > ${asm_test_prefix}/_auipc_lbl.asm
+    expect_fail "auipc 标签形式明确报错" "只支持立即数" "$AS_BIN" \
+        -i ${asm_test_prefix}/_auipc_lbl.asm -o /dev/null -f hex
+}
+
 test_hooks() {
     bold "=== 完整流水线 (PP → LEX → PARSE) ==="
     echo '#define BASE_ADDR 0x1000
@@ -433,6 +479,7 @@ test_pseudo_instructions
 test_error_handling
 test_hooks
 test_reloc_addend
+test_auipc
 
 test_abi_pseudo() {
     bold "=== ABI 别名 + 伪指令 ==="
