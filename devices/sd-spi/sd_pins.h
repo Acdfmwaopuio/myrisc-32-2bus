@@ -50,4 +50,24 @@
  * （板上 10K 上拉把它们拉高）。 */
 #define SOSPI_EXTRA_HIGH ((1u << 4) | (1u << 5))
 
+/*----------------------------------------------------------------------------
+ * SD **原生模式**（1-bit / 4-bit）的角色名 —— 同一组引脚，换一种叫法。
+ * 驱动在 devices/sd-native/sd_native.h。
+ *
+ * ⚠ SPI 模式和原生模式的角色是**交叉**的，抄串了就是"看起来在跑但读不到"：
+ *       SPI 的 CS   <- 原生模式的 DAT3
+ *       SPI 的 MISO <- 原生模式的 DAT0
+ *       SPI 的 MOSI -> 原生模式的 CMD
+ *   所以两边各留一套名字、不互相 #define，就是防手滑。
+ *
+ * 原生模式（尤其 4-bit）需要**全部六根**，这是它和 SPI 的另一个区别：
+ * SPI 只用四根，D1/D2 挂着不用；4-bit 读的时候四条 DAT 都是输入。
+ *--------------------------------------------------------------------------*/
+#define SD_CLK_BIT 0	/* P1[0] = pin 83 = SDIO_CLK */
+#define SD_CMD_BIT 1	/* P1[1] = pin 82 = SDIO_CMD */
+#define SD_D0_BIT  2	/* P1[2] = pin 84 = SDIO_D0  */
+#define SD_D3_BIT  3	/* P1[3] = pin 81 = SDIO_D3  */
+#define SD_D1_BIT  4	/* P1[4] = pin 85 = SDIO_D1  */
+#define SD_D2_BIT  5	/* P1[5] = pin 80 = SDIO_D2  */
+
 #endif /* SD_PINS_H */
