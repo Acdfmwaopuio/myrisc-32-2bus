@@ -91,6 +91,11 @@
 #define INTR_ID         (*(volatile unsigned *)(INTR_BASE + 0x10))	// 读：当前中断号（只读，同地址）
 #define INTR_ISR_ENTRY  (*(volatile unsigned *)(INTR_BASE + 0x14))	// 读：当前中断入口（只读）
 #define INTR_IRET_ADDR  (*(volatile unsigned *)(INTR_BASE + 0x3E0))	// iret 返回地址，**可读可写**
+// 下一次 iret 之后的中断使能（**只影响 iret**，写它的时候不会立刻开中断）——
+// "开中断"和"进线程"因此是同一条 iret 做的事，中间没有能被打断的窗口。
+// 复位值是 1（iret = "返回之后中断是开的"），所以线程程序**不需要写它**；
+// 要派一个"关着中断跑"的线程才写 0。
+#define INTR_IRET_GLB_EN (*(volatile unsigned *)(INTR_BASE + 0x3E4))
 #define INTR_ISR_VEC(n) (*(volatile unsigned *)(INTR_BASE + 0x20 + 4 * (n)))	// isr_addr[n]
 
 // ⚠ INTR_SW_TRIG / INTR_ID 是**同一个地址**的写/读两面（intr_ctrl.v 的 0x10 槽），
