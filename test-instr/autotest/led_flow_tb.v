@@ -87,7 +87,7 @@ module led_flow_tb;
 
       @(negedge rst);
       @(negedge clk);
-      last  = soc.gpio_dev.odr;
+      last  = soc.gpio_dev.odr0;
       tlast = 0;
       cyc   = 0;
       n     = 0;
@@ -95,7 +95,7 @@ module led_flow_tb;
       while (n < NSEQ && cyc < MAXC) begin
          @(negedge clk);
          cyc = cyc + 1;
-         cur = soc.gpio_dev.odr;		// 记 8 位，不光低 4 位
+         cur = soc.gpio_dev.odr0;		// 记 8 位，不光低 4 位
          if (cur !== last) begin
             seq[n]   = cur;
             dwell[n] = cyc - tlast;	// 距上一次变化的拍数
@@ -140,7 +140,7 @@ module led_flow_tb;
            if (seq[i][7:4] !== 4'h0) badhi = badhi + 1;
       end
       chk("ODR[7:4] 全程恒 0", badhi === 0,
-          $sformatf("badhi=%0d 末值 odr=%h", badhi, soc.gpio_dev.odr));
+          $sformatf("badhi=%0d 末值 odr=%h", badhi, soc.gpio_dev.odr0));
 
       // 3. 驻留拍数一致（dwell[0] 是复位 0 -> 第一次写，是半截的，跳过）
       //    容差 100 拍：回卷那一颗要多走 `li a0,1` + `mv a2,a0` 两条指令，
