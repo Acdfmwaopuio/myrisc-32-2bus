@@ -46,11 +46,14 @@
 #define TICK_CYCLES   TIMER_LOAD_1MS	// 一个时间片 = 1ms @ 27MHz
 #endif
 // 两个任务的空转圈数（见 busy_wait）。**比例**决定两个灯的快慢之比。
+//   ⚠ 改这两个数只影响**闪烁快慢**，不影响 2:1 这个比值。
+//   ⚠ 别用"缩小时间片"来提速：ISR 每次要几百拍固定开销，时间片越小任务拿到的
+//     CPU 越少，周期既不按比例缩、抖动还会变大。要整体变速就改这里。
 #ifndef DELAY0_LOOPS
-#define DELAY0_LOOPS   500000u		// 线程 0 -> 慢
+#define DELAY0_LOOPS   250000u		// 线程 0 -> 慢
 #endif
 #ifndef DELAY1_LOOPS
-#define DELAY1_LOOPS  1000000u		// 线程 1 = 线程 0 的两倍 -> 再慢一半
+#define DELAY1_LOOPS   500000u		// 线程 1 = 线程 0 的两倍 -> 再慢一半
 #endif
 
 //=============================================================================
@@ -116,10 +119,49 @@ static volatile unsigned g_led_on[NTASK];	// 1 = 这颗灯要亮（低电平点�
 
 // 每个任务**最近一次**翻转的时刻 / 距上一次翻转的间隔（单位：时间片 = 1ms）。
 //   ⚠ 每个任务只写**自己那一格**，所以没有竞争。
-//   ⚠ 打印由 task0 单独负责（见 uart_report）—— 两个任务各自打串口的话，
-//     总会有撞上的时候，输出会交错成乱码。
 static volatile unsigned g_prev_tick[NTASK];
 static volatile unsigned g_period[NTASK];
+
+//=============================================================================
+// 串口：一条线只能一个人推
+//=============================================================================
+//   ⚠ 本板 UART **没有发送 FIFO**（uart_dev.v 的 `tx_ready = !tx_busy`），
+//     一个字节要 87 µs（115200），"led[0] on\r\n" 这条线要 ~870 µs；而任务
+//     每 1 ms 就被换下去一次 —— 两个线程各打各的，线几乎必然会互相插进来。
+//   ⚠ 尤其是**开机那一刻**：task0 和 task1 前后差不到 1 ms 就开始打第一行，
+//     不加这个标志就是**确定性**乱码（不是"偶尔"）。
+//
+//   ⚠ 这个标志不是临界区原语：`while(空); 置 1` 之间还有 2~3 拍的缝，
+//     理论上两个线程能同时挤进去。要真的堵死只能关中断，而
+//     `INTR_GLOBAL_EN = 0` 在这个设计里是**禁用**的（见 README §4）。
+//     这里只是把"几乎必然"降到"几乎不可能"，够这个 demo 用。
+static volatile unsigned g_uart_busy;
+
+static void uart_line_begin(void)
+{
+	while (g_uart_busy)
+		;
+	g_uart_busy = 1u;
+}
+
+static void uart_line_end(void)
+{
+	g_uart_busy = 0u;
+}
+
+// 灯翻转时的日志：`0 on` / `1 off`。
+//   `g_led_on[k] == 1` 就是"亮"（硬件是低电平点亮，但 led_publish 里已经
+//   把这个反过来了，这里说的是逻辑状态）。
+//   ⚠ 换行用 `\r\n`：uart.h 里写了"`\n` 不会自动变 `\r\n`"，裸 `\n` 在终端上
+//     是往下走但不回行首，几行之后就成了阶梯。要裸 `\n` 就改这一行。
+static void led_log(unsigned k)
+{
+	uart_line_begin();
+	uart_dec(k);
+	uart_puts(g_led_on[k] ? " on" : " off");
+	uart_puts("\r\n");
+	uart_line_end();
+}
 
 static void led_toggle(unsigned k)
 {
@@ -128,12 +170,14 @@ static void led_toggle(unsigned k)
 	g_period[k]    = t - g_prev_tick[k];
 	g_prev_tick[k] = t;
 	g_led_on[k]   ^= 1u;
+	led_log(k);		// 已经在自己的时间片里了，紧接着就打
 }
 
-// 只由 task0 调用 —— 整个程序**只有一个串口写者**，不会交错。
+// 只由 task0 调用（周期/TCB 的体检信息）。
 // 打的是"周期"而不是"此刻"：一眼看出两个间隔是不是 1:2。
 static void uart_report(void)
 {
+	uart_line_begin();
 	uart_puts("tick=");
 	uart_dec(g_tick);
 	uart_puts("  LED0 period=");
@@ -147,6 +191,7 @@ static void uart_report(void)
 	uart_puts("  tcb1=");
 	uart_hex((unsigned)tcb[1], 8);
 	uart_puts("\r\n");
+	uart_line_end();
 }
 
 static void led_publish(void)
@@ -265,7 +310,7 @@ static void task0(void)				// 慢
 
 	for (;;) {
 		led_toggle(0u);
-		uart_report();		// 只有这里写串口，见 uart_report 的注释
+		uart_report();		// 周期/TCB 体检；只想要 led[x] on/off 就删掉这一行
 		busy_wait(DELAY0_LOOPS);
 	}
 }

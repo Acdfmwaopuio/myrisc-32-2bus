@@ -12,21 +12,30 @@ bash threads/build.sh
 python3 threads/uartrun.py threads/build/blink2.hex 10
 ```
 
-板上实测（`DELAY0_LOOPS=500000` / `DELAY1_LOOPS=1000000`，时间片 1ms，
-**RTL 修完之后、用最朴素的 C 循环**）：
+板上实测（`DELAY0_LOOPS=250000` / `DELAY1_LOOPS=500000`，时间片 1ms，
+**RTL 修完之后、用最朴素的 C 循环、开中断由 `iret` 自己做**）。
+每颗灯翻转时**立刻**打一行 `0 on` / `1 off`，`tick=...` 那行是 task0 每个循环
+打一次的体检信息（不想要就删掉 `main` 循环里的 `uart_report()`）：
 
 ```
-tick=2586   LED0 period=2584   LED1 period=0      cur=0  tcb0=00002f94  tcb1=000037ac
-tick=5168   LED0 period=2582   LED1 period=5138   cur=0  tcb0=00002f94  tcb1=000037ac
-tick=7750   LED0 period=2584   LED1 period=5138   cur=0  tcb0=00002f68  tcb1=000037ac
-tick=10328  LED0 period=2578   LED1 period=5130   cur=0  tcb0=00002f94  tcb1=000037ac
-tick=12916  LED0 period=2586   LED1 period=5130   cur=0  tcb0=00002f94  tcb1=000037ac
-tick=15498  LED0 period=2584   LED1 period=5140   cur=0  tcb0=00002f68  tcb1=000037ac
+0 off
+tick=6504   LED0 period=1302   LED1 period=2566   cur=0  tcb0=00002f94  tcb1=000037ac
+1 off
+0 on
+tick=7804   LED0 period=1300   LED1 period=2570   cur=0  tcb0=00002f94  tcb1=000037ac
+0 off
+tick=9104   LED0 period=1300   LED1 period=2570   cur=0  tcb0=00002f94  tcb1=000037ac
+1 on
+0 on
+tick=10402  LED0 period=1298   LED1 period=2568   cur=0  tcb0=00002f94  tcb1=000037ac
 ```
 
-* LED0 周期 ≈ **2583 ms**，LED1 ≈ **5135 ms** —— 比值 **1.988**，正是要的"1/2 速度"。
-* 抖动只有 ±4 个时间片；`tcb0` 一直在变 = 上下文切换真的在发生。
+* LED0 周期 ≈ **1298 ms**，LED1 ≈ **2567 ms** —— 比值 **1.978**，正是要的"1/2 速度"。
+* 抖动只有 ±3 个时间片；`tcb0` 一直在变 = 上下文切换真的在发生。
+  （`tcb1` 恒定是正常的：task1 的循环体栈深固定，每次都在同一点被打断。）
 * **`busy_wait` 就是 C 版那句 `while (k--)`**，没有再调绕过 RTL 的 `delay_loops`。
+* 想整体变速只改 `DELAYx_LOOPS`：别去缩时间片 —— ISR 每次有几百拍固定开销，
+  片越小任务拿到的 CPU 越少，周期既不按比例缩、抖动还变大。
 
 ---
 
@@ -228,15 +237,15 @@ LED 演示（`blink2.hex`，C 版 `busy_wait`）虽然不能在板子上自动�
 但串口上报的 period 已经说明一切：
 
 ```
-tick=2586   LED0 period=2584   LED1 period=0
-tick=5168   LED0 period=2582   LED1 period=5138
+tick=1300   LED0 period=1298   LED1 period=0
+tick=2598   LED0 period=1300   LED1 period=2568
 ...
-tick=15498  LED0 period=2584   LED1 period=5140     比值 = 1.988
+tick=38970  LED0 period=1298   LED1 period=2570     比值 = 1.978
 ```
 
 修之前同一个程序报的是 `LED0 period≈20`（且**不随 DELAY 变**）—— 现在
-`DELAY0_LOOPS : DELAY1_LOOPS = 500000 : 1000000` 真的变成了
-`2583 ms : 5135 ms`。
+`DELAY0_LOOPS : DELAY1_LOOPS = 250000 : 500000` 真的变成了
+`1298 ms : 2567 ms`。
 综合之后 `threads/repro.c` 应该显示 `C2 mem` / `C3 memj` 都归零，
 `blink2` 也可以换回 C 版的 `while (k--)`（现在用 `delay_loops` 是为了绕开旧 RTL）。
 
@@ -283,6 +292,87 @@ tick=15498  LED0 period=2584   LED1 period=5140     比值 = 1.988
 带着"关中断"的状态醒过来，而且永远等不到下一个 tick 把它换回来 —— 整台机器
 静默死掉。`repro_sim.c` 的第一版就是这么写的，仿真里当场死住。
 要"不被打断"，宁可**忙等一小段**，或者用 `isr_trivial` 那种不换线程的 ISR。
+
+### 开中断由 `iret` 自己做（`0x3E4`）—— 不在线程里，也不在跳板里
+
+**结论**：`iret` 除了跳回 `iret_addr`，还顺手把中断使能换成 `intr_ctrl` 的
+`iret_glb_en`（MMIO **`0x3E4`**，复位值 **1**）。
+
+于是**没有任何软件需要写这个寄存器**：`main` 不写、内核恢复路径不写、线程体更不写。
+线程体是纯粹的循环，`blink2.c` 里连 `INTR_GLOBAL_EN` 这个词都不出现。
+只想给某个线程派"关着中断跑"时，才在它的 iret 之前把 `0x3E4` 写 0。
+
+#### 为什么必须这样 —— "开中断"和"进线程"之间原本是敞着的
+
+中断被受理那一拍，`intr_ctrl` 把 **`cpu_pc`（即将执行、还没执行的那一条）** 记进
+`iret_addr`；`sched_switch` 再把它当成"这个线程的返回地址"存进 TCB。而 `iret` 跳的是
+**`iret_addr` 这个硬件寄存器**，不是帧里的 pc 槽 —— 线程"返回到哪儿"完全由被捕获得
+那一拍决定。
+
+所以只要"开中断"是**自己拿 `sw` 写 `GLOBAL_EN`**，那条 `sw` 无论放在哪儿，它到"真正
+进线程"之间都敞着几拍：
+
+| 写在哪 | 窗口里恰好来一个 tick，会怎样 |
+|---|---|
+| task0 第一条语句 | 还行（栈顶/寄存器都已经就位），但线程代码里混进了调度器的事 |
+| `sched_start:` / `restore_tail` 的 `iret` 前一条 | **挂**：记下的是**跳板里的 PC**，线程下次被切回来会从跳板中间接着跑 |
+| `main` 里 `sched_start` 之前 | **挂**：main 的现场被存成 `tcb[0]`，task0 顶着 main 的栈起来 |
+
+第二行是真会死的：`restore_tail` 被"执行第二遍"，最坏情况记到的正是那条 `iret` 自己，
+PC 永久停在那儿，这个线程一动不动（中断照来、另一个线程照跑）。
+
+仿真里是**确定性复现**的（`run_blink2.sh` 把时间片压到 4000 拍，而 main 的初始化就不止
+4000 拍 —— 走到"开中断"那一条时定时器早就过期）。在 `restore_tail` 里插探针能看到：
+
+```
+[ISR#1] captured_pc=0x082c   ← restore_tail 里的 `lw r15,-4(sp)`
+[ISR#3] captured_pc=0x0830   ← 那条 `iret` 本身
+```
+
+现象是 **LED0 全程一次都不翻**（task0 从没跑起来）、LED1 正常，tb 4 PASS / 4 FAIL。
+同一份代码在真板子上却是好的 —— 时间片 27000 拍、main 初始化只有几百拍，窗口错开了。
+**"上板能跑、仿真必挂"就是这类竞态的典型长相。**
+
+#### `0x3E4` 为什么没有窗口
+
+写 `0x3E4` **只改一个"待生效值"**，此刻 `isr_global_en` 还是 0（复位值），中断根本
+不可能被受理 —— 什么时候写、写几条都随意，跳板里也可以写。真正生效推迟到 `iret`
+那一拍：
+
+```verilog
+// intr_ctrl.v：与 CPU 里 isr_running<=0 是**同一个沿**
+if(iret_restore) isr_global_en <= iret_glb_en;
+```
+
+也就是说"恢复中断使能"和"跳回线程 PC"是同一条指令、同一个沿做的事 —— 这正是
+RISC-V 的 `mret`（恢复 `mstatus.MIE`）和 ARM 的异常返回（恢复 `PRIMASK`）替软件做的。
+`iret_restore` 与 `iret_capture` 一样必须**组合直通**，不能打拍。
+
+#### 为什么是"加一根输入"而不是"让 iret 微码去写寄存器"
+
+iret 的微码现在是**一行、一拍、不碰总线**：
+
+```
+`alu_op_nop` & `abus_sel_iret_addr` & `pc_branch_j` & pc_branch_en;
+```
+
+让它自己写寄存器就得发一次内存总线写（像 `sw` 那样 `mc_wait_req_ready` → 发请求 →
+`mc_wait_req_done`），于是还要：给 `abus` 加一条 `0xFFFFF000` 常量源、给 `bbus` 加一条
+常量 1（现在只有常量 4）、iret 从 1 拍变 3 拍、再同步改微码打包/解码脚本。
+
+改用一根输入之后：**微码一个字没动**，`intr_ctrl` 多 1 个输入 + 1 个寄存器 + 1 条 if，
+CPU 只是把已有的 `iret_pending` 引出去（它本来就在清 `isr_running`），`soc_v2` 连一根线。
+
+#### 兼容性：复位值**必须是 1**，不能是 0
+
+这条踩过一次，记下来：`iret_glb_en` 第一版复位成 0，结果**每一次 iret 都把中断关掉**
+—— 能执行到 `iret` 的程序，`isr_global_en` 本来就是 1（否则中断根本进不来），所以
+"恢复成 1"对老程序是**恒等操作**；而恢复成 0 等于"每个 ISR 只放行一次中断"。
+现象：`run_intr_cpu.sh` 从 9/9 掉到 5/9，程序走完第一个 ISR 就再也进不来。
+
+复位成 1 之后：`INTR_GLOBAL_EN`（`0x00`）的"立刻生效"语义原样保留（写 0 关、写 1 开），
+老程序（自己写 `0x00` 开中断那批）行为一模一样，只是现在不再需要有人去写它了。
+（`repro.c` / `repro_sim.c` 里 task0 开头那句 `INTR_GLOBAL_EN = 1` 也因此仍然有效。）
 
 ### 用户串口是独占的
 
