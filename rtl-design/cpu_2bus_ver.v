@@ -122,14 +122,16 @@ module cpu #
    //     * 把 intr_ctrl 的那个寄存器当输入用：iret 微码（bus_sel=2）和调试口
    //       dbg_idx=0x18 都读 iret_addr_in。
    //
-   //   ⚠ 这两个输出必须是**组合直通**，绝不能在 CPU 里先打一拍：
-   //     iret_addr 与 pcptr 的 data 本来就在同一个 posedge 更新、都取旧值；
-   //     要是再串一拍，跳转生效后立刻被中断时记下的就是跳转**之前**的
-   //     fall-through —— iret 会返回到分支的下一句。
+   //   ⚠ 这两个输出必须是**组合直通**，绝不能在 CPU 里先打一拍：打一拍会让
+   //     iret_addr 永远慢一代，跳转生效后立刻被中断时记下的是跳转**之前**的
+   //     fall-through。
+   //   ⚠ 但"直通 pc_pointing 的**当前值**"同样不对 —— 见下面 pc_next 那一段：
+   //     改写 PC 的微指令就是该指令的最后一条，mpc 紧跟着回 0，于是"分支生效"
+   //     和"中断可被接受"落在同一拍；这一拍 intr_ctrl 采到的 pc_pointing 还是
+   //     分支的 fall-through。正确值是 pcptr **即将写入**的那个值。
    //     回归：test-instr/autotest/run_iret_branch.sh（专门守这条）。
    //   ⚠ `& ce` 是为了保持原来 `else if (ce)` 的语义：调试停机时 mpc 冻结、
    //     可能正好停在 0，不门住的话那一拍会每拍重复捕获。
-   assign cpu_pc       = pc_pointing;
    assign iret_capture = interrupt_pending & ce;
    
    localparam opcode_iret = 8'h50;
@@ -218,6 +220,38 @@ module cpu #
 	    .branch_en(pc_branch_en),
 	    .pointing(pc_pointing)    
 	    );
+
+   //--------------------------------------------------------------------------
+   // iret_addr 的捕获源：pcptr **这一拍即将写入**的值，而不是 pc_pointing 的当前值
+   //
+   //   为什么两者不一样：中断只在 mpc==0（指令边界）被接受，而"改写 PC"的那条
+   //   微指令就是该指令的**最后一条** —— mpc 紧跟着就回到 0。也就是说
+   //   「分支生效」和「中断可以被接受」**落在同一拍**。这一拍上：
+   //
+   //     * pcptr         把 data 写成 branch_offset（分支目标）
+   //     * intr_ctrl     采 iret_addr
+   //
+   //   两个都是同一沿上的触发器，各自采到的是**沿前的旧值**。pcptr 采的是
+   //   组合输入 branch_offset，没问题；而 iret_addr 若采 pc_pointing，拿到的
+   //   就是**分支的 fall-through** —— iret 返回到分支的下一句，分支等于没发生。
+   //
+   //   板上现象：回边用条件分支的循环会被定时器中断提前打断（跑不到指定圈数），
+   //   回边用无条件 jal 的循环完全正常。完整定位见 threads/README.md。
+   //
+   //   ⚠ 曾经这里是 `assign cpu_pc = pc_pointing;`，而 pcptr 用的是阻塞赋值
+   //     `data = ...`：iverilog 里阻塞赋值在 active 区当场生效，intr_ctrl 的
+   //     非阻塞采样读到的是**刚写进去的新值**，于是仿真里一切正常、综合出来的
+   //     硬件却丢分支 —— run_iret_branch.sh 因此在相当长时间里是"假 PASS"。
+   //     现在 pcptr 已改成非阻塞（仿真=综合），这里也改成组合算出下一值。
+   //
+   //   ⚠ 判据必须和 pcptr 那条 `data <= ...` **逐字一致**（同样用
+   //     branch_sign / branch_en / branch_offset 这几个表达式），否则又会跑偏。
+   //     对齐要求也一样（pcptr 写之前会 & ~3）。
+   //--------------------------------------------------------------------------
+   wire [31:0] pc_next = (pc_branch && pc_branch_en)
+			   ? (branch_happen ? dtmp0 : alu_res_comb)
+			   : pc_pointing;
+   assign cpu_pc = pc_next & ~32'h3;
 
    // 取指最后一拍锁存本指令地址：此刻 pc_pointing 尚未自增，正是该指令的地址
    reg [31:0] past_pc;
