@@ -656,6 +656,7 @@ emit_crt0(FILE *f)
 	 * 也能出一个能用的程序。 */
 	fputs(".text\n", f);
 	fputs("\t.align 4\n", f);
+	fputs("\t.globl _start\n", f);	/* 入口符号必须 global，理由见 crt0.s */
 	fputs("_start:\n", f);
 	/* sp 保持绝对：**栈的位置是内存图的属性，不是代码位置的属性**。
 	 * 载荷在 0x4000 往上长、栈从 0x4000 往下长，两者在加载地址上相遇 ——
@@ -683,9 +684,29 @@ myrisc32_emitfn(Fn *fn, FILE *f)
 		emit_crt0(f);
 	}
 
-	/* function label — no .globl, no .balign */
+	/* 函数标签。
+	 *
+	 * ⚠ `.globl` 这一行是**跨 .o 链接能不能用的开关**，不是可有可无的装饰。
+	 *
+	 *   本后端在这条路径上手写标签，原来漏了它（原注释就是 "no .globl"）。
+	 *   代价不是"符号表小一点"，而是**多目标文件链接直接不可用**：
+	 *   链接器的可见性规则是"本 .o 的符号全可见，别人的只认 global"
+	 *   （tools/assembler/src/ldcore.c 的 find_symbol），所以
+	 *   "C 里定义、汇编里引用"的函数，在汇编那个 .o 看来是未定义符号，
+	 *   链接报 `错误：xxx.mo:N 未定义符号 'foo'`。
+	 *
+	 *   分流依据 `fn->lnk.export`：cproc 对非 static 函数发 `export`
+	 *   （cproc/qbe.c: `if (global) puts("export")`），static 函数不发。
+	 *   所以 static 仍然是 local —— 两个 .o 里同名的 static 辅助函数不会在
+	 *   链接期撞成"符号重复定义"（ldcore.c 的 check_duplicate_globals 只查 global）。
+	 *
+	 *   对照：数据定义走 qbe 核心的通用 emitlnk()，那里一直有
+	 *   `if (l->export) fprintf(f, ".globl ...")`（qbe-1.2/emit.c:55）。
+	 *   函数这条路径是自己写的，把同样的逻辑复制过来即可。 */
 	fputs(".text\n", f);
 	fputs("\t.align 4\n", f);
+	if (fn->lnk.export)
+		fprintf(f, "\t.globl %s\n", fn->name);
 	fprintf(f, "%s:\n", fn->name);
 
 	/* frame layout (sp→ after allocation):
