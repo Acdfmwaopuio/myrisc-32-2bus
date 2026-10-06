@@ -950,8 +950,14 @@ static bool pass1_collect_symbols(Parser *p) {
                             Token *n2 = peek_token(p, 1);
                             if (n2 && n2->type == TOK_COLON) break;
                         }
-                        // 遇到数据伪指令也停止
-                        if (tok->type >= TOK_DATA && tok->type <= TOK_ALIGN) break;
+                        // 遇到**任何伪指令**也停止（不只是数据伪指令）
+                        //   ⚠ 这里原来是 `>= TOK_DATA && <= TOK_ALIGN`，
+                        //     漏掉了 TOK_ALIGN 之后的 TOK_BALIGN / TOK_END /
+                        //     TOK_GLOBL / TOK_LOCAL —— 它们会被当成上一条指令的
+                        //     操作数吃掉。最典型的是 `nop` 下一行的 `.globl foo`，
+                        //     foo 静默变成 LOCAL，跨 .o 链接才报"未定义符号"。
+                        //     区间定义见 lexer.h 的 IS_DIRECTIVE()。
+                        if (IS_DIRECTIVE(tok->type)) break;
                         advance(p);
                     }
                 }
