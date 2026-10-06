@@ -30,7 +30,8 @@
 //                     0x14 isr_entry(R) / 0x18,0x1C **留空**
 //     0x020 - 0x3DF   ISR 向量表 4*N_IRQ（现在 N_IRQ=8 -> 0x20..0x3F）
 //     0x3E0 - 0x3FF   附属寄存器区（本模块里"不是控制器配置"的状态）
-//                     0x3E0 iret_addr (R/W)  <- 第一个占用者
+//                     0x3E0 iret_addr (R/W)      <- 第一个占用者
+//                     0x3E4 iret_glb_en (R/W)    <- 第二个：下一次 iret 后的中断使能
 //
 //   分区规则是"按尺寸由谁决定分段"：控制块固定小、从低地址起；向量表尺寸
 //   ∝ N_IRQ、紧跟其后向上长；附属寄存器固定但会陆续增补，**贴窗口顶部**，
@@ -63,6 +64,35 @@
 //       （mc_mpc != 0）；且 iret_capture 蕴含 !isr_running，ISR 期间根本不会再
 //       捕获，所以 ISR 里的软件写绝不会被覆盖。写死优先级只是防将来改成分级
 //       中断时"静默丢现场"。
+//
+// 中断使能的归属：`isr_global_en` 有两种写法（2026-10-06）
+// ---------------------------------------------------------------------------
+//   这是"加一根输入"而不是"让 iret 微码去写寄存器"的原因 —— 后者要给 iret
+//   加一次内存总线写（新 abus/bbus 常量源 + 2~3 拍握手 + 微码工具链），
+//   而这里微码一个字都不用动。
+//
+//     ① MMIO 0x00 写 1/0：**立刻**生效。老路径，保持不动。
+//     ② iret：按 **iret_glb_en**（0x3E4）恢复，与 CPU 里 `isr_running <= 0`
+//        同一个沿。
+//
+//   ① 的问题是"立刻生效" —— 软件必须在**马上就要进线程**的那个位置写它，
+//   而那个位置永远是跳板（restore_tail / sched_start）里的一条指令，写下去
+//   到 `iret` 之间敞着几拍。这几拍里来一次中断，intr_ctrl 会把
+//   **跳板里的 PC** 当作线程的返回地址存进 TCB（iret 跳的是 iret_addr 这个
+//   寄存器，不是帧里的 pc 槽），线程再被切回来就会从跳板中间接着跑 ——
+//   极端情况记到的正是那条 `iret` 自己，PC 永久卡死在这个线程上。
+//   实测与推导：threads/README.md §4、threads/kernel.s。
+//
+//   ② 没有这个问题：写 0x3E4 **只改一个"待生效值"**，此刻 isr_global_en
+//   还是 0，中断根本不可能被受理 —— 什么时候写、写几条都随意。真正生效
+//   推迟到 iret 那一拍，和恢复 PC 是同一条指令、同一个沿。
+//
+//   0x3E4 的**复位值是 1**（不是 0），因为 iret 的语义就是"返回之后中断是开的"：
+//   能执行到 iret 的程序，isr_global_en 本来就是 1，所以"恢复成 1"对老程序
+//   是恒等操作 —— 不写 0x3E4 的程序行为与从前完全一样。复位成 0 就错了：
+//   第一次 iret 会把中断永久关掉，自己写 0x00 开中断的那批程序只能吃到一次
+//   中断（`run_intr_cpu.sh` 就是这么红的）。
+//   想把某个线程派成"关着中断跑"，就在它的 iret 之前把 0x3E4 写 0。
 //=============================================================================
 module intr_ctrl#(
     parameter 
@@ -94,14 +124,18 @@ module intr_ctrl#(
     // 中断返回地址（寄存器本体在本模块，见文件头「iret_addr 的归属」）
     input wire [data_digits-1:0] cpu_pc,       // CPU 取指地址（**组合直通**）
     input wire			 iret_capture, // 中断被接受那一拍的单周期脉冲（组合）
-    output reg [data_digits-1:0] iret_addr     // 返回地址寄存器；MMIO 0x3E0 读写
+    output reg [data_digits-1:0] iret_addr,    // 返回地址寄存器；MMIO 0x3E0 读写
+
+    // 中断使能"随 iret 恢复"（见文件头「中断使能的归属」）
+    input wire			 iret_restore  // iret 执行那一拍的单周期脉冲（**组合**）
 );
       
    reg [31:0] isr_addr [N_IRQ-1:0]; //isr 入口地址
    reg [N_IRQ-1:0] isr_en, isr_trig_type, //isr 使能，isr 触发类型：高电平 (0) 还是上跳沿 (1)
 		   irq_trig, irqs, past_irq_line_stat; //请求，上一个状态
    
-   reg		   isr_global_en; //总开关
+   reg		   isr_global_en; //总开关（软件写 0x00 = 立刻生效；iret = 从 iret_glb_en 恢复）
+   reg		   iret_glb_en;   //0x3E4：**下一次 iret 之后**的中断使能（复位 **1**，见文件头）
    
    assign intr = irqs != 0; //中断请求
    assign isr_entry = intr_id[3] == 0 ? isr_addr[intr_id] : 0;
@@ -161,6 +195,12 @@ else `assign_irqid(7);
 	   isr_trig_type <= 0;
 	   irqs <= 0; irq_trig <= 0;
 	   isr_global_en <= 0;
+	   // ⚠ 复位值是 **1**，不是 0：iret 的语义是"返回之后中断是开的"。
+	   //   能执行到 iret 的程序，isr_global_en 本来就是 1（否则中断根本进不来），
+	   //   所以"恢复成 1"对老程序是**恒等操作**；而复位成 0 会让第一次 iret
+	   //   把中断永久关掉 —— 老程序（自己写 0x00 开中断那批）只能吃到一次中断。
+	   //   真正做到"线程带不带中断"的选择权，是把 0x3E4 写成 0 再 iret。
+	   iret_glb_en <= 1;
 	   past_irq_line_stat <= 0;
 	   iret_addr <= 0;
 	end // if (rst)
@@ -193,6 +233,7 @@ else `assign_irqid(7);
 			 irqs <= ~req_wdata & irqs; //写入 1 清除对应位
 		       8'h10: //软件手动触发中断，复用中断号寄存器的地址		
 			 irqs <= req_wdata | irqs; //写入 1 触发对应位
+		       16'h03E4: iret_glb_en <= req_wdata != 0; //下一次 iret 后的中断使能
 		       default: //ISR 入口配置
 			 if(is_access_isr_vec_table) 
 			   isr_addr[isr_index] <= req_wdata;
@@ -208,6 +249,7 @@ else `assign_irqid(7);
 		       // 避免在ISR中花费时间通过中断号查找
 		       
 		       16'h03E0: req_rdata <= iret_addr; //中断返回地址，可读可写
+		       16'h03E4: req_rdata <= `ZEXT(iret_glb_en); //下一次 iret 后的中断使能
 		       default:
 			 if(is_access_isr_vec_table)
 			   req_rdata <= isr_addr[isr_index];
@@ -216,6 +258,21 @@ else `assign_irqid(7);
 		end // if (req_valid)
 	     end // case: st_ready
 	   endcase // case (status)
+
+	   // ---- 中断使能：iret 按 iret_glb_en 恢复 ----
+	   //   放在 case **之后** = 这一支优先。两者同一拍不可能撞：iret_restore
+	   //   要求 mc_mpc==0（正在执行 iret），而软件写 0x00 是在执行 sw
+	   //   （mc_mpc != 0）—— 和上面 iret_addr 那条「优先级」是同一个道理。
+	   //
+	   //   ★ 这一句与 CPU 里的 `isr_running <= 0` 是**同一个沿**：对软件来说
+	   //     "恢复中断使能"和"跳回线程 PC"是一起发生的，中间不会露出几拍
+	   //     可以被打断的窗口。这正是 mret / 异常返回替软件做的事 ——
+	   //     在它之前，谁想开中断都只能自己写 0x00，而那一下到"真正进线程"
+	   //     之间是敞着的（见 threads/README.md §4）。
+	   //   ⚠ 要做到"同一个沿"，iret_restore 必须**组合直通**，不能打拍 ——
+	   //     同 iret_capture，见 cpu_2bus_ver.v 的 assign。
+	   if(iret_restore)
+	     isr_global_en <= iret_glb_en;
 	end // else: !if(rst)
      end
 

@@ -223,8 +223,12 @@ module myrisc32_soc#
    //     cu_iret_capture 接受中断那一拍    → intr_ctrl  （**组合**单周期脉冲）
    //     cu_iret_addr    intr_ctrl 的寄存器 → CPU        （iret 微码 bus_sel=2 / 调试口 0x18）
    //   ⚠ 前两根必须组合直通 —— 见 cpu_2bus_ver.v 里 assign 处的说明。
+   //
+   //   再加一根：iret 那一拍 → intr_ctrl，让它**随 iret 恢复中断使能**
+   //   （isr_global_en <= iret_glb_en，0x3E4）。同样必须组合直通。
    wire [31:0] cu_cpu_pc;
    wire        cu_iret_capture;
+   wire        cu_iret_restore;
    wire [31:0] cu_iret_addr;
 
    cpu cu(
@@ -247,6 +251,7 @@ module myrisc32_soc#
 	  .iret_addr_in(cu_iret_addr),
 	  .cpu_pc(cu_cpu_pc),
 	  .iret_capture(cu_iret_capture),
+	  .iret_restore(cu_iret_restore),
 	  //调试口
 	  .dbg_idx(dbg_idx),
 	  .dbg_val(dbg_state),
@@ -442,6 +447,8 @@ module myrisc32_soc#
 		// 中断返回地址：寄存器在本模块，MMIO 0x3E0 可读可写
 		.cpu_pc(cu_cpu_pc),
 		.iret_capture(cu_iret_capture),
+		// 中断使能随 iret 恢复：MMIO 0x3E4 写"下一次 iret 之后"的值
+		.iret_restore(cu_iret_restore),
 		.iret_addr(cu_iret_addr)
 		);
 

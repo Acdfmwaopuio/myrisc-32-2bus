@@ -57,7 +57,7 @@
 
 module intr_ctrl_tb;
 
-   localparam integer NCHK = 24;
+   localparam integer NCHK = 28;
 
    reg clk = 0;
    reg rst = 1;
@@ -79,6 +79,8 @@ module intr_ctrl_tb;
    // 中断返回地址（寄存器本体在 DUT 里）：CPU 侧的两个组合输入 + 回送的寄存器值
    reg  [31:0] cpu_pc = 0;
    reg         iret_capture = 0;
+   // iret 那一拍：让 DUT 把 isr_global_en 换成 iret_glb_en（0x3E4）
+   reg         iret_restore = 0;
    wire [31:0] iret_addr;
 
    intr_ctrl dut(.clk(clk), .rst(rst),
@@ -87,11 +89,12 @@ module intr_ctrl_tb;
                  .req_rdata(req_rdata), .status(status),
                  .irq_lines(irq_lines),
                  .intr(intr), .intr_id(intr_id), .isr_entry(isr_entry),
-                 .cpu_pc(cpu_pc), .iret_capture(iret_capture), .iret_addr(iret_addr));
+                 .cpu_pc(cpu_pc), .iret_capture(iret_capture),
+                 .iret_restore(iret_restore), .iret_addr(iret_addr));
 
    reg [8*256-1:0] vcdpath;
    integer         npass = 0, nfail = 0;
-   reg [31:0]      rd;
+   reg [31:0]      rd, rd2;
    integer         edge_ticks, sw_ticks;
 
    // 监视：真正到达 DUT 的"写 0x10"事务条数（证明写到了，与 irqs 结果无关）
@@ -149,6 +152,17 @@ module intr_ctrl_tb;
          @(posedge clk);              // ← DUT 在这一拍把它记下来
          @(negedge clk);
          iret_capture = 1'b0;
+      end
+   endtask
+
+   // ---- 脉冲一次"iret"：模拟 CPU 执行到 iret 那一拍给的组合信号 ----
+   task iret_pulse;
+      begin
+         @(negedge clk);
+         iret_restore = 1'b1;
+         @(posedge clk);              // ← DUT 在这一拍做 isr_global_en <= iret_glb_en
+         @(negedge clk);
+         iret_restore = 1'b0;
       end
    endtask
 
@@ -448,6 +462,44 @@ module intr_ctrl_tb;
       chk("addr-prio",
           (rd === 32'h11112222),
           $sformatf("同拍 捕获=0x11112222 / 写=0x33334444 → 读回 0x%08X（期望捕获赢）", rd));
+
+      // ── 25) iret_glb_en：复位默认值 ──
+      //   前面 24 项从没碰过 0x3E4，应该还是复位值 —— **1**：iret 的语义是
+      //   "返回之后中断是开的"，这就是"不写 0x3E4 的程序行为与从前完全一样"
+      //   的保证（能走到 iret 的程序，global_en 本来就是 1）。
+      bus_rd(32'h3e4, rd);
+      chk("glben-reset",
+          (rd === 32'h1),
+          $sformatf("复位后 0x3E4 读回 0x%08X（期望 1）", rd));
+
+      // ── 26) iret_glb_en：软件读写 ──
+      bus_wr(32'h3e4, 32'h1);
+      bus_rd(32'h3e4, rd);
+      chk("glben-rw",
+          (rd === 32'h1),
+          $sformatf("写 0x3E4=1 后读回 0x%08X（期望 1）", rd));
+
+      // ── 27) iret_glb_en：写它**不立刻**开中断，iret 那一拍才开 ──
+      //   这是整条设计的要害：写 0x3E4 时 isr_global_en 还是 0 ⇒ 这几拍
+      //   中断不可能被受理 ⇒ 恢复路径里没有"能被打断的窗口"。
+      bus_wr(32'h00, 32'h0);            // 先确保全局中断是关的
+      bus_wr(32'h3e4, 32'h1);
+      bus_rd(32'h00, rd);               // 写完之后、iret 之前：应该还是 0
+      iret_pulse;
+      bus_rd(32'h00, rd2);              // iret 之后：1
+      chk("glben-restore",
+          (rd === 32'h0) && (rd2 === 32'h1),
+          $sformatf("写 0x3E4=1 后 0x00 读到 0x%08X（期望 0，还没进 iret）；iret 后读到 0x%08X（期望 1）",
+                    rd, rd2));
+
+      // ── 28) iret_glb_en=0 ⇒ iret 不会去开中断（老路径不受影响）──
+      bus_wr(32'h00, 32'h0);
+      bus_wr(32'h3e4, 32'h0);
+      iret_pulse;
+      bus_rd(32'h00, rd);
+      chk("glben-default",
+          (rd === 32'h0),
+          $sformatf("0x3E4=0 时 iret 后 0x00 读回 0x%08X（期望仍为 0）", rd));
 
       $display("    (实测: 边沿触发 12 拍窗口内 intr 高 %0d 拍; 软件触发 %0d 拍; 到达 DUT 的写 0x10 事务 %0d 条)",
                edge_ticks, sw_ticks, mon_wr10);

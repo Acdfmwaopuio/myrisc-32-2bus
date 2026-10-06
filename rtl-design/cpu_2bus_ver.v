@@ -41,6 +41,7 @@ module cpu #
      input [data_digits - 1:0]	    iret_addr_in, // 由 intr_ctrl 持有并回送（iret 微码 + 调试口读它）
      output wire [data_digits - 1:0] cpu_pc,	  // 取指地址，**组合直通**给 intr_ctrl
      output wire		    iret_capture, // 中断被接受那一拍（**组合**，不能打拍）
+     output wire		    iret_restore, // iret 执行那一拍（**组合**，给 intr_ctrl 恢复中断使能）
 
     //handshake总线(自制),其中clk rst共用cpu本体的
     //对外接口
@@ -138,6 +139,13 @@ module cpu #
    
    wire iret_pending = mc_opcode == opcode_iret && 
 	mc_mpc == 0;
+
+   // iret 那一拍的单周期脉冲，给 intr_ctrl 用来"随 iret 恢复中断使能"。
+   //   ⚠ 与 iret_capture 一样必须**组合直通**：intr_ctrl 要在同一个沿把
+   //     isr_global_en 换成现场里的值，晚一拍就晚一拍生效 —— 那就等于又
+   //     回到"开中断"和"进线程"之间敞着几拍的老问题。
+   //   ⚠ `& ce` 同理：调试停机时 mpc 冻结、可能正好停在 0，不门住会每拍重复恢复。
+   assign iret_restore = iret_pending & ce;
    
    // ⚠ 非阻塞（2026-10-05）：iret_capture = interrupt_pending & ce 现在是**组合**
    //   输出、要被另一个模块（intr_ctrl）在同一个 posedge 采样。若这里还用阻塞
