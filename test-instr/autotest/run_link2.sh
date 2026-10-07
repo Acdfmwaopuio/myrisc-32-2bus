@@ -70,8 +70,8 @@ echo "== [1/6] cproc : link2_c.c -> .ssa =="
 "$CPROC" -emit-qbe "$C_SRC" -o "$BUILD/link2_c.ssa" || {
   echo "LINK2 RESULT: FAIL (cproc error)"; exit 1; }
 
-echo "== [2/6] qbe   : .ssa -> .asm（crt0 从 $CRT0 读）=="
-MYRISC32_CRT0="$CRT0" "$QBE" -o "$BUILD/link2_c.asm" "$BUILD/link2_c.ssa" || {
+echo "== [2/6] qbe   : .ssa -> .asm =="
+"$QBE" -o "$BUILD/link2_c.asm" "$BUILD/link2_c.ssa" || {
   echo "LINK2 RESULT: FAIL (qbe error)"; exit 1; }
 
 # 顺手验一下修复真的生效了：非 static 的 c_callback 必须带 .globl。
@@ -82,12 +82,16 @@ if ! grep -qE "^[[:space:]]*\.globl[[:space:]]+c_callback[[:space:]]*$" "$BUILD/
   echo "      跨 .mo 链接会因此报'未定义符号'。" >&2
   echo "LINK2 RESULT: FAIL (.globl 未发射)"; exit 1
 fi
-if ! grep -qE "^[[:space:]]*\.globl[[:space:]]+_start[[:space:]]*$" "$BUILD/link2_c.asm"; then
-  echo "!! link2_c.asm 里没有 '.globl _start'（入口符号应是 global）" >&2
+#   ⚠ `_start` 已经不在这里了 —— crt0 是**普通汇编输入**（$CRT0），
+#     由下面第 [3/6] 步单独汇编成 crt0.mo，链接时排第一。
+if ! grep -qE "^[[:space:]]*\.globl[[:space:]]+_start[[:space:]]*$" "$CRT0"; then
+  echo "!! $CRT0 里没有 '.globl _start'（入口符号应是 global）" >&2
   echo "LINK2 RESULT: FAIL (.globl _start 未发射)"; exit 1
 fi
 
-echo "== [3/6] as -c : C 侧 .asm -> link2_c.mo =="
+echo "== [3/6] as -c : crt0.s + C 侧 .asm -> .mo =="
+"$AS" -c -i "$CRT0" -o "$BUILD/link2_crt0.mo" || {
+  echo "LINK2 RESULT: FAIL (assemble crt0 error)"; exit 1; }
 "$AS" -c -i "$BUILD/link2_c.asm" -o "$BUILD/link2_c.mo" || {
   echo "LINK2 RESULT: FAIL (assemble C error)"; exit 1; }
 
@@ -95,12 +99,12 @@ echo "== [4/6] as -c : 汇编侧 link2_asm.s -> link2_asm.mo（**单独汇编**�
 "$AS" -c -i "$ASM_SRC" -o "$BUILD/link2_asm.mo" || {
   echo "LINK2 RESULT: FAIL (assemble asm error)"; exit 1; }
 
-echo "== [5/6] ld    : **两个 .mo 一起链** -> .hex =="
-#   顺序：C 那个在前。不是为了 -e（_start 已经是 global、与顺序无关），
-#   而是因为 assign_bases 按命令行顺序排段 —— 复位向量硬连线到 0，
-#   所以含 _start 的那个 .o 必须排在前面。
+echo "== [5/6] ld    : **三个 .mo 一起链** -> .hex =="
+#   顺序：含 _start 的那个（crt0）在最前，然后 C 侧，最后汇编侧。
+#   不是因为 -e（链接期查符号与顺序无关），而是因为 assign_bases 按命令行
+#   顺序排段 —— 复位向量硬连线到 0。
 if ! "$LD" -o "$BUILD/link2.hex" -f hex --map \
-        "$BUILD/link2_c.mo" "$BUILD/link2_asm.mo" 2>&1 | tee "$BUILD/link2_ld.log"; then
+        "$BUILD/link2_crt0.mo" "$BUILD/link2_c.mo" "$BUILD/link2_asm.mo" 2>&1 | tee "$BUILD/link2_ld.log"; then
   echo "LINK2 RESULT: FAIL (link error)"; exit 1
 fi
 if grep -q "未定义符号" "$BUILD/link2_ld.log"; then

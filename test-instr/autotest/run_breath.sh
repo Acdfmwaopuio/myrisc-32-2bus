@@ -51,13 +51,14 @@ if ! "$CPROC" -emit-qbe -DSLOTS="$SIM_SLOTS" -DDUTY_STEP="$SIM_DUTY_STEP" \
     echo "BREATH RESULT: FAIL (cproc error)"; exit 1
 fi
 
-echo "== [2/4] qbe : .ssa -> .asm（crt0 从 $CRT0 读）=="
-if ! MYRISC32_CRT0="$CRT0" "$QBE" -o "$BUILD/breath.asm" "$BUILD/breath.ssa"; then
+echo "== [2/4] qbe : .ssa -> .asm =="
+if ! "$QBE" -o "$BUILD/breath.asm" "$BUILD/breath.ssa"; then
     echo "BREATH RESULT: FAIL (qbe error)"; exit 1
 fi
 
-echo "== [3/4] 汇编 : .asm -> 字节级 hex -> 字级 hex =="
-if ! "$AS" -i "$BUILD/breath.asm" -o "$BUILD/breath.hex" -f hex; then
+echo "== [3/4] 汇编 : crt0.s + .asm -> 字节级 hex -> 字级 hex =="
+# crt0（设栈顶 + 跳 main）是一份**普通汇编**，当第一个输入传进去。
+if ! "$AS" -i "$CRT0" -i "$BUILD/breath.asm" -o "$BUILD/breath.hex" -f hex; then
     echo "BREATH RESULT: FAIL (assemble error)"; exit 1
 fi
 python3 "$ROOT/tools/hex2words.py" "$BUILD/breath.hex" "$BUILD/breath_words.hex"

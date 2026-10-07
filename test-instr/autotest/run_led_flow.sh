@@ -60,9 +60,9 @@ run_once () {
     echo "== [2/4] cproc/qbe/as : DLY_OUTER=$DLY_OUTER DLY_INNER=$inner ==" >&2
     "$CPROC" -emit-qbe -DDLY_OUTER="$DLY_OUTER" -DDLY_INNER="$inner" \
         "$SRC" -o "$BUILD/led_$tag.ssa" >&2 || return 1
-    MYRISC32_CRT0="$CRT0" "$QBE" -o "$BUILD/led_$tag.asm" \
-        "$BUILD/led_$tag.ssa" >&2 || return 1
-    "$AS" -i "$BUILD/led_$tag.asm" -o "$BUILD/led_$tag.hex" -f hex >&2 || return 1
+    "$QBE" -o "$BUILD/led_$tag.asm" "$BUILD/led_$tag.ssa" >&2 || return 1
+    # crt0（设栈顶 + 跳 main）是一份**普通汇编**，当第一个输入传进去。
+    "$AS" -i "$CRT0" -i "$BUILD/led_$tag.asm" -o "$BUILD/led_$tag.hex" -f hex >&2 || return 1
 
     # 默认构建里乘除单元被裁掉（alu.v:62 的 USE_MULDIV），程序里一条乘除都不能有
     if grep -qE "^[[:space:]]*(mul|mulu|div|divu|rem|remu)[[:space:]]" \

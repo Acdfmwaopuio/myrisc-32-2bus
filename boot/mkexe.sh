@@ -48,16 +48,19 @@ mkdir -p "$BUILD"
 echo "== 1/4 cproc : $(basename "$SRC") -> .ssa =="
 "$CPROC" -emit-qbe "$SRC" -o "$BUILD/_payload.ssa"
 
-echo "== 2/4 qbe   : .ssa -> .asm（crt0 从 $CRT0 取）=="
-MYRISC32_CRT0="$CRT0" "$QBE" -o "$BUILD/_payload.asm" "$BUILD/_payload.ssa"
+echo "== 2/4 qbe   : .ssa -> .asm =="
+"$QBE" -o "$BUILD/_payload.asm" "$BUILD/_payload.ssa"
 
-echo "== 3/4 as -c : .asm -> .mo =="
+echo "== 3/4 as -c : crt0 + .asm -> .mo =="
+# crt0（设栈顶 + 跳 main）是一份**普通汇编**，在这里当第一个输入汇编成目标文件。
+"$AS" -c -i "$CRT0" -o "$BUILD/_crt0.mo" >/dev/null
 "$AS" -c -i "$BUILD/_payload.asm" -o "$BUILD/_payload.mo" >/dev/null
 
 echo "== 4/4 ld    : .mo -> $OUT（--text-base $LOAD_ADDR --payload）=="
+# ⚠ crt0 那个 .o 排第一：里面有 _start，而载荷的入口就在加载基址上。
 "$LD" -o "$OUT" -f bin -e _start \
       --text-base "$LOAD_ADDR" --payload \
-      "$BUILD/_payload.mo"
+      "$BUILD/_crt0.mo" "$BUILD/_payload.mo"
 
 SIZE=$(stat -c%s "$OUT")
 

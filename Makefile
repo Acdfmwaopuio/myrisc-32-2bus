@@ -246,10 +246,13 @@ full_c_compile: $(assembler) $(QBE)
 	$(CPROC) -emit-qbe $(main_src) -o $(ssa)
 	@echo ""
 	@echo "=== 2/4 qbe : $(ssa) → $(asm) ==="
-	MYRISC32_CRT0=$(QBE_DIR)/myrisc32/crt0.s $(QBE) -o $(asm) $(ssa)
+	$(QBE) -o $(asm) $(ssa)
 	@echo ""
-	@echo "=== 3/4 as : $(asm) → $(hex) ==="
+	@echo "=== 3/4 as : crt0.s + $(asm) → $(hex) ==="
+	# crt0（设栈顶 + 跳 main）是一份**普通汇编**，在这里当第一个输入传进去。
+	# ⚠ 必须排第一：复位向量硬连线到 0，段基址按命令行顺序分配。
 	$(assembler) \
+		-i $(QBE_DIR)/myrisc32/crt0.s \
 		-i $(asm) \
 		-o $(hex) -f hex
 	@echo ""

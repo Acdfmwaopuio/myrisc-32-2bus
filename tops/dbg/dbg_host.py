@@ -596,19 +596,19 @@ def compile_c(c_src, out_hex):
     （同一份 crt0、同一个汇编器），所以"仿真里验过的程序"和"下载到板上的
     程序"是同一份源码、同一个产物格式。
 
-    ⚠ crt0 的栈顶是**内存图**的属性，靠 MYRISC32_CRT0 指的那个 .s 决定。
-      这里显式传，免得 qbe 退回到内置兜底值。
+    ⚠ crt0（设栈顶 + 跳 main）现在是**普通汇编输入**：跟着别的 .s 一起交给
+      汇编器，而且**排第一** —— 复位向量硬连线到 0，段基址按命令行顺序分配。
+      栈顶就是那个 .s 里的 `lui sp, 0x4`；换内存图就改它，不用动编译器。
     """
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     cc, qbe, crt0, asm = _toolchain(root)
     ssa = out_hex + ".ssa"
     as1 = out_hex + ".asm"
-    env = dict(os.environ, MYRISC32_CRT0=crt0)
 
     for argv, what, e in (
             ([cc, "-emit-qbe", c_src, "-o", ssa], "cproc", None),
-            ([qbe, "-o", as1, ssa], "qbe", env),
-            ([asm, "-i", as1, "-o", out_hex, "-f", "hex"], "汇编器", None)):
+            ([qbe, "-o", as1, ssa], "qbe", None),
+            ([asm, "-i", crt0, "-i", as1, "-o", out_hex, "-f", "hex"], "汇编器", None)):
         r = subprocess.run(argv, capture_output=True, text=True, env=e)
         if r.returncode != 0:
             sys.exit("%s 失败（%s）：\n%s%s" % (what, " ".join(argv), r.stdout, r.stderr))

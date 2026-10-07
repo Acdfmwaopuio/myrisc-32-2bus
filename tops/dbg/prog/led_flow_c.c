@@ -43,9 +43,11 @@
  * ----------
  *   # 只编译（产物是字节级 hex；板上用调试器下载时 dbg_host.py 会自己编）
  *   tools/cproc-qbe-cc/cproc/cproc -emit-qbe tops/dbg/prog/led_flow_c.c -o /tmp/led.ssa
- *   MYRISC32_CRT0=tools/cproc-qbe-cc/qbe-1.2/myrisc32/crt0.s \
- *       tools/cproc-qbe-cc/qbe-1.2/qbe -o /tmp/led.asm /tmp/led.ssa
- *   tools/assembler/bin/myrisc32-none-abi-as -i /tmp/led.asm -o /tmp/led.hex -f hex
+ *   tools/cproc-qbe-cc/qbe-1.2/qbe -o /tmp/led.asm /tmp/led.ssa
+ *   # crt0 是**第一个输入**（复位向量硬连线到 0，段基址按命令行顺序分配）
+ *   tools/assembler/bin/myrisc32-none-abi-as \
+ *       -i tools/cproc-qbe-cc/qbe-1.2/myrisc32/crt0.s \
+ *       -i /tmp/led.asm -o /tmp/led.hex -f hex
  *
  *   # 下载并运行（同一个比特流，不用重新综合）
  *   python3 tops/dbg/dbg_host.py --prog tops/dbg/prog/led_flow_c.c --secs 20 --restore

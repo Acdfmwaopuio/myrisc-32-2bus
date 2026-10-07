@@ -165,7 +165,7 @@ LED1 在拷贝时每读一块翻一次，所以"灯在动"= 正在读。
 
 第 2 条值得多说一句：`sp = 0x4000` 恰好等于载荷基址，所以"栈从载荷底下往下长"
 是**内存图本身**决定的，不是巧合。哪天载荷挪到 0x5000，crt0 也得跟着改
-（`MYRISC32_CRT0` 指的那个 `.s` 里的 `lui sp, 0x4`）。
+（`tools/cproc-qbe-cc/qbe-1.2/myrisc32/crt0.s` 里那行 `lui sp, 0x4`）。
 
 ## 4. smoke.sh / smoke_check.py：不用 bootloader 也能验证载荷
 

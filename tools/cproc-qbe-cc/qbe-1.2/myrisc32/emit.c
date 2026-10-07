@@ -622,54 +622,32 @@ emitins(Ins *i, Fn *fn, FILE *f)
 	}
 }
 
-/* crt0：设置栈顶 + 跳 main。
+/* ⚠ 这里**不再**生成 crt0（以前在"每次调用的第一个函数"前面插一份 `_start`）。
  *
- * **刻意不硬编码**：栈顶是**内存图的属性**，不是编译器的属性。优先从模板文件
- * 读（环境变量 MYRISC32_CRT0 指定路径），于是改内存图只要改那个 .s 文件 ——
- * 不用改 C 源码、也不用重编 qbe。随源码一起入库的模板在 myrisc32/crt0.s。
+ * 为什么搬走
+ * ----------
+ *   crt0 是"要产出一个可执行文件"那一步的事，不是**每个翻译单元**的事。
+ *   放在这里的后果是：一个 C 程序拆成 N 个 .c 编译，就会有 N 份 `_start`
+ *   （还都带 `.globl`），链接器 ldcore.c 的 check_duplicate_globals() 直接报
+ *      错误：符号 '_start' 在 'a.mo' 与 'b.mo' 里重复定义
+ *   后来靠"给非主 TU 设 MYRISC32_CRT0= 空串"绕过去 —— 那只是把这个概念错误
+ *   推给调用方补。
  *
- * 设了环境变量却打不开 -> **直接报错**，不静默退回内置默认值：静默退回正是
- * 这几天反复踩的那类 bug（配置写错了，程序还是"能跑"，只是全错，很难查）。
+ * 现在归谁
+ * --------
+ *   模板本来就是一份普通汇编（myrisc32/crt0.s），现在由**要出可执行文件的那
+ *   一步**当输入传进去，和别的 .s 一视同仁：
+ *
+ *       单文件直出：  as -i crt0.s -i prog.asm -o prog.hex -f hex
+ *       多目标链接：  as -c -i crt0.s      -o crt0.mo
+ *                     as -c -i prog.asm    -o prog.mo
+ *                     ld -o prog.hex -f hex crt0.mo prog.mo    ← crt0.mo 必须排第一
+ *
+ *   于是没有环境变量、没有特判、没有空文件；汇编器和链接器一行都不用改
+ *   （它们本来就支持"多输入、顺序即段序"）。`_start` 在谁手里，一眼看得出。
+ *
+ *   ⚠ 顺序仍然是硬要求：复位向量硬连线到 0，段基址按命令行顺序分配。
  */
-static void
-emit_crt0(FILE *f)
-{
-	char *path = getenv("MYRISC32_CRT0");
-	FILE *t;
-	int c;
-
-	if (path && *path) {
-		t = fopen(path, "r");
-		if (!t)
-			err("MYRISC32_CRT0=%s: cannot open", path);
-		while ((c = fgetc(t)) != EOF)
-			fputc(c, f);
-		if (ferror(t))
-			err("MYRISC32_CRT0=%s: read error", path);
-		fclose(t);
-		return;
-	}
-
-	/* 没设环境变量时的内置兜底。内容与 myrisc32/crt0.s 一致；仓库里的构建
-	 * 都会设 MYRISC32_CRT0（见 test-instr/autotest/run_dma_c.sh 与根 Makefile
-	 * 的 full_c_compile），所以**以那个文件为准**，这里只是让 qbe 单独跑时
-	 * 也能出一个能用的程序。 */
-	fputs(".text\n", f);
-	fputs("\t.align 4\n", f);
-	fputs("\t.globl _start\n", f);	/* 入口符号必须 global，理由见 crt0.s */
-	fputs("_start:\n", f);
-	/* sp 保持绝对：**栈的位置是内存图的属性，不是代码位置的属性**。
-	 * 载荷在 0x4000 往上长、栈从 0x4000 往下长，两者在加载地址上相遇 ——
-	 * 换加载地址时栈不动是**对的**（那本来就是 loader 该决定的事）。 */
-	fputs("\tlui sp, 0x4\n", f);	/* sp = 0x4000 = block0 顶端 */
-	/* 跳到 main 直接用 `jal`（PC 相对，rd=zero 表示不要返回地址）。
-	 * 原来是 `lui ra, main` + `addi ra, ra, main` + `jalr zero, ra, 0` ——
-	 * 那是绝对地址，会把这个镜像焊死在链接基址上；三条也变成一条。 */
-	fputs("\tjal zero, zero, @main\n", f);
-	fputs("\n", f);
-}
-
-static int firstfunc = 1;
 
 void
 myrisc32_emitfn(Fn *fn, FILE *f)
@@ -678,11 +656,6 @@ myrisc32_emitfn(Fn *fn, FILE *f)
 	int lbl, neg, off, frame, vsave, *pr, r;
 	Blk *b, *s;
 	Ins *i;
-
-	if (firstfunc) {
-		firstfunc = 0;
-		emit_crt0(f);
-	}
 
 	/* 函数标签。
 	 *

@@ -40,8 +40,8 @@ mkdir -p "$BUILD"
 CC_DIR="$ROOT/tools/cproc-qbe-cc"
 CPROC="$CC_DIR/cproc/cproc"
 QBE="$CC_DIR/qbe-1.2/qbe"
-# crt0（栈顶等内存图相关的东西）**由文件配置，不在编译器里硬编码**。
-# 后端通过 MYRISC32_CRT0 读它，所以改内存图只要改这个 .s，不用重编 qbe。
+# crt0（栈顶等内存图相关的东西）**是一份普通汇编**，不归编译器管。
+# 它跟着程序一起交给汇编器，而且排第一个，所以改内存图只要改这个 .s。
 CRT0="$CC_DIR/qbe-1.2/myrisc32/crt0.s"
 AS="$ROOT/tools/assembler/bin/myrisc32-none-abi-as"
 RTL_DIR="$ROOT/rtl-design"
@@ -57,13 +57,14 @@ if ! "$CPROC" -emit-qbe "$DIR/dma_e2e.c" -o "$BUILD/dma_e2e_c.ssa"; then
     echo "DMA_E2E RESULT: FAIL (cproc error)"; exit 1
 fi
 
-echo "== [2/4] qbe : .ssa -> .asm（crt0 从 $CRT0 读）=="
-if ! MYRISC32_CRT0="$CRT0" "$QBE" -o "$BUILD/dma_e2e_c.asm" "$BUILD/dma_e2e_c.ssa"; then
+echo "== [2/4] qbe : .ssa -> .asm =="
+if ! "$QBE" -o "$BUILD/dma_e2e_c.asm" "$BUILD/dma_e2e_c.ssa"; then
     echo "DMA_E2E RESULT: FAIL (qbe error)"; exit 1
 fi
 
-echo "== [3/4] 汇编 : .asm -> 字节级 hex -> 字级 hex =="
-if ! "$AS" -i "$BUILD/dma_e2e_c.asm" -o "$BUILD/dma_e2e_c.hex" -f hex; then
+echo "== [3/4] 汇编 : crt0.s + .asm -> 字节级 hex -> 字级 hex =="
+# crt0（设栈顶 + 跳 main）是一份**普通汇编**，当第一个输入传进去。
+if ! "$AS" -i "$CRT0" -i "$BUILD/dma_e2e_c.asm" -o "$BUILD/dma_e2e_c.hex" -f hex; then
     echo "DMA_E2E RESULT: FAIL (assemble error)"; exit 1
 fi
 python3 "$ROOT/tools/hex2words.py" "$BUILD/dma_e2e_c.hex" "$BUILD/dma_e2e_c_words.hex"

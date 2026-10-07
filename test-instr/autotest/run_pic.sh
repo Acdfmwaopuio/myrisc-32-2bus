@@ -61,7 +61,7 @@ echo "== [1/4] cproc + qbe : pic_probe.c -> .asm =="
 if ! "$CPROC" -emit-qbe "$DIR/pic_probe.c" -o "$BUILD/pic.ssa" 2>/dev/null; then
     echo "PIC RESULT: FAIL (cproc 失败)"; exit 1
 fi
-if ! MYRISC32_CRT0="$CRT0" "$QBE" -o "$BUILD/pic.asm" "$BUILD/pic.ssa" 2>/dev/null; then
+if ! "$QBE" -o "$BUILD/pic.asm" "$BUILD/pic.ssa" 2>/dev/null; then
     echo "PIC RESULT: FAIL (qbe 失败)"; exit 1
 fi
 
@@ -86,12 +86,17 @@ echo "== [3/4] 汇编 =="
 if ! "$AS" -c -i "$BUILD/pic.asm" -o "$BUILD/pic.mo" >/dev/null 2>&1; then
     echo "PIC RESULT: FAIL (汇编失败)"; exit 1
 fi
+# crt0（_start 在那儿）也是一份普通汇编，单独汇编成 .mo，链接时排第一。
+if ! "$AS" -c -i "$CRT0" -o "$BUILD/pic_crt0.mo" >/dev/null 2>&1; then
+    echo "PIC RESULT: FAIL (crt0 汇编失败)"; exit 1
+fi
 
 echo "== [4/4] 两个基址各链一次，逐字节比对 =="
 ok_link=1
 for BASE in 0x4000 0x6000; do
     if ! "$LD" -o "$BUILD/pic_$BASE.bin" -f bin -e _start \
-               --text-base "$BASE" --payload "$BUILD/pic.mo" >/dev/null 2>&1; then
+               --text-base "$BASE" --payload \
+               "$BUILD/pic_crt0.mo" "$BUILD/pic.mo" >/dev/null 2>&1; then
         ok_link=0
     fi
 done

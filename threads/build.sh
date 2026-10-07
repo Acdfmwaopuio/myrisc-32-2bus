@@ -58,22 +58,31 @@ echo "== [1/5] cproc : $NAME.c -> .ssa  ${CFLAGS:+（CFLAGS=$CFLAGS）}"
          "$SRC" -o "$BUILD/$NAME.ssa" || exit 1
 
 echo "== [2/5] qbe   : .ssa -> .asm"
-MYRISC32_CRT0="$CRT0" "$QBE" -o "$BUILD/$NAME.asm" "$BUILD/$NAME.ssa" || exit 1
+"$QBE" -o "$BUILD/$NAME.asm" "$BUILD/$NAME.ssa" || exit 1
 
-# 前哨：跨 .mo 链接靠的就是这两个 .globl，发不出来后面必红（报错很难指根因）
-for sym in _start sched_switch; do
+# 前哨：跨 .mo 链接靠的就是 .globl，发不出来后面必红（报错很难指根因）。
+#   ⚠ `_start` 不在 $NAME.asm 里了 —— crt0 现在是**普通汇编输入**（$CRT0），
+#     由下面第 [4/5] 步单独汇编成 crt0.mo，排在自己前面。
+for sym in sched_switch; do
   if ! grep -qE "^[[:space:]]*\.globl[[:space:]]+$sym[[:space:]]*$" "$BUILD/$NAME.asm"; then
     echo "!! $NAME.asm 里没有 '.globl $sym'" >&2
     echo "   -> myrisc32/emit.c 的 myrisc32_emitfn() 那段 .globl 发丢了？" >&2
     exit 1
   fi
 done
+if ! grep -qE "^[[:space:]]*\.globl[[:space:]]+_start[[:space:]]*$" "$CRT0"; then
+  echo "!! $CRT0 里没有 '.globl _start'（入口符号必须是 global）" >&2
+  exit 1
+fi
 
 echo "== [3/5] as -c : C 侧 .asm -> $NAME.mo"
 "$AS" -c -i "$BUILD/$NAME.asm" -o "$BUILD/$NAME.mo" || exit 1
 
-echo "== [4/5] as -c : 汇编侧 $ASM"
-OBJS=("$BUILD/$NAME.mo")		# C 侧那个 .o 必须排第一（含 _start，段布局靠它）
+echo "== [4/5] as -c : crt0 + 汇编侧"
+#   crt0 那个 .o **必须排第一**：里面有 _start，而复位向量硬连线到 0，
+#   段基址按命令行顺序分配。
+"$AS" -c -i "$CRT0" -o "$BUILD/crt0.mo" || exit 1
+OBJS=("$BUILD/crt0.mo" "$BUILD/$NAME.mo")
 for s in $ASM; do
   o="$BUILD/$(basename "${s%.s}").mo"
   "$AS" -c -i "$s" -o "$o" || exit 1
