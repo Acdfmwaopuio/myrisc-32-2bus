@@ -325,6 +325,23 @@ module cpu #
    always@(posedge clk)
      if (ce) alu_res = alu_res_comb;
 
+   // ALU flag 快照（6 位，位序与调试口 0x16 一致）。只给调试口看，alu.v 不动。
+   //
+   // 为什么要单独存一份：RZF/GTF/... 是 alu.v 里 assign 出来的**纯组合**信号，
+   //   它依赖 p1/p2 <- abus/bbus <- bus <- req_rdata <- 北桥应答。而停机期间
+   //   req_rdata 是**活的**（DM 正用 REGDMP 发总线事务），所以 0x16 原来读到的
+   //   不是"上一笔运算的 flag"，而是拿当拍总线回读当操作数现算出来的值 —— 对
+   //   调试器没有意义；而且这条链一路串到北桥译码、设备回读，是整个设计里最长
+   //   的一条组合路径。
+   // 为什么跟 ce 而不是无条件寄存：与紧邻的 alu_res 同一拍、同一使能，停机时一起
+   //   冻结 —— 正好就是 0x16 想要的"静止值"，多读几次还复现得出来。
+   // ⚠ alu.v 的 flag 本身**不能**打拍：它在上面 branch_signs 里同拍参与分支判定
+   //   （pc_branch = branch_signs[pc_branch_type]），打拍会让每条分支多一拍。
+   reg [5:0] alu_flags;
+   always@(posedge clk)
+     if (rst)     alu_flags = 6'b0;
+     else if (ce) alu_flags = {alu_LQF, alu_GQF, alu_LTF, alu_GTF, alu_RZF, alu_PQF};
+
    alu au(.param_in_1(abus),
 	  .param_in_2(bbus),
 	  .clk(clk),
@@ -399,6 +416,8 @@ assign bbus = bus[1];
    //   0x00-0x0F 走 regf 的专用读口，0x10-0x1F 走这个 case，
    //   0x20 及以上 DM 自己判 BAD_ADDR（这里不需要关心）。
    // 停机期间这些值静止，所以"逐个慢慢读"不会互相不一致，不需要快照寄存器组。
+   // ⚠ 唯一例外是 0x16 的 ALU flag：它们是纯组合的活信号，单独存了快照
+   //   （见上面 alu_flags 那一节）。
    //========================================================================
    always@(*) begin
       case (dbg_idx)
@@ -408,8 +427,7 @@ assign bbus = bus[1];
 	8'h13:   dbg_val = {24'h0, mc_opcode};
 	8'h14:   dbg_val = mc_ctrl_signal;                    // 当前微指令控制字
 	8'h15:   dbg_val = ir_instruct_out;                   // 当前指令字
-	8'h16:   dbg_val = {26'h0, alu_LQF, alu_GQF, alu_LTF,
-			    alu_GTF, alu_RZF, alu_PQF};
+	8'h16:   dbg_val = {26'h0, alu_flags};                // 快照，见上面 alu_flags
 	8'h17:   dbg_val = {29'h0, is_ifetch, isr_running, interrupt_pending};
 	8'h18:   dbg_val = iret_addr_in;                      // 真身在 intr_ctrl 的 MMIO 0x3E0
 	8'h19:   dbg_val = data_temp[0];
