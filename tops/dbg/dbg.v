@@ -447,7 +447,9 @@ module dbg
                     P_STRMT = 5'd20, // 等这一拍字节发完
                     P_STRT0 = 5'd21, // 尾字节 {status}
                     P_STRT1 = 5'd22, // 尾字节 {sum}
-                    P_STRT2 = 5'd23;
+                    P_STRT2 = 5'd23,
+                    P_WRR   = 5'd24; // WREG: 等 regf 的写入落地后再回读
+
 
    reg  [4:0]  pst;
    reg  [7:0]  rst_cnt;
@@ -1055,8 +1057,16 @@ module dbg
           end
 
           P_WRW: begin
-             // 写脉冲已经在 P_EXEC 那一拍发出去，这一拍撤掉并回读
-             //   dbg_idx 仍是同一个索引，所以 dbg_state 就是刚写进去的值
+             // 写脉冲在这一拍发出去。**不能在这里回读**：regf 是 posedge 写、
+             //   组合读（regf.v 的 always @(posedge clk) + `RD_ASSIGN），而
+             //   dbg_state 是组合读口 regV。在写脉冲那一拍 regV 读到的还是
+             //   **写之前**的旧值，所以必须再等一拍，让 regs[wa] 落地。
+             //   （原先这里直接 `resp_data <= dbg_state`，表现是 WREG 回读恒 0。）
+             pst <= P_WRR;
+          end
+
+          P_WRR: begin
+             // 写入已经落地，dbg_idx 仍是同一个索引，回读的就是新值
              resp_status <= ST_OK;
              resp_data   <= dbg_state;
              pst         <= P_TXL;
