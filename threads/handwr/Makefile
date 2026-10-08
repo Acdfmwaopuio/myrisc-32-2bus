@@ -3,6 +3,7 @@ ROOT    := ../..
 BUILD   := build
 NAME    := handwr
 
+STDLIB  := $(ROOT)/stdlib
 CC_DIR  := $(ROOT)/tools/cproc-qbe-cc
 CPROC   := $(CC_DIR)/cproc/cproc
 QBE     := $(CC_DIR)/qbe-1.2/qbe
@@ -15,7 +16,7 @@ SRCS    := main.c tm.c threads.c
 ASMSRC  := tm_arch.asm
 PRIMARY := main.c
 
-INC     := -I . -I $(ROOT)/devices/std-uart
+INC     := -I . -I $(ROOT)/devices/std-uart -I $(STDLIB)
 CFLAGS  ?=
 DM_PORT ?= /dev/ttyUSB2
 

@@ -6,8 +6,8 @@
 #define glo_stk_top 0x4000
 #define task_stk_sz 0x800
 
-#define th0_rel (1<<18)
-#define th1_rel (1<<17)
+#define th0_delay (1<<18)
+#define th1_delay (1<<17)
 
 #define th0_tid 0
 #define th1_tid 1

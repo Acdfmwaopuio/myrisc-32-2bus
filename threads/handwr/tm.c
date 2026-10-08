@@ -10,14 +10,14 @@ void tm_init(void)
      INTR_TRIG_TYPE           = 0u;			//电平触发
      INTR_ISR_EN              = IRQ_BIT(IRQ_TIMER0);	//放行定时器通道 0
      TIMER0_COUNT = 0u;		//EN 0->1 且 COUNT==0 时自动装载 LOAD
-     TIMER0_LOAD  = TICK_CYCLES;
-     TIMER0_CTRL  = TIMER_EN | TIMER_PERIODIC | TIMER_IE;
+     TIMER0_LOAD  = TICK_CYCLES; //每20ms触发一次线程切换
+     TIMER0_CTRL  = TIMER_EN | TIMER_PERIODIC | TIMER_IE; //启用定时器，按照周期工作，允许输出到irq
 }
 
 //传入上一个线程的上下文指针,传出下一个线程的上下文指针
 ctx *tm_sch_sw(ctx* past_ctx)
 {
-     past_ctx->pc = INTR_IRET_ADDR;
+     past_ctx->pc = INTR_IRET_ADDR; //保存上一个线程的pc指针
      TIMER0_STATUS = TIMER_STATUS_EXPIRED;	//撤掉电平
      INTR_IRQS     = IRQ_BIT(IRQ_TIMER0);	//清挂起位
 

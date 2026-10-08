@@ -8,7 +8,7 @@ void th0(void)
      {
 	  uart_puts(status ? "A" : "B");
      	  uart_puts("\r\n");
-	  delay = th0_rel;
+	  delay = th0_delay;
 	  while(delay--);
 	  status = status ? 0 : 1;
      }
@@ -21,7 +21,7 @@ void th1(void)
      {
 	  uart_puts(status ? "C" : "D");
      	  uart_puts("\r\n");
-	  delay = th1_rel;
+	  delay = th1_delay;
 	  while(delay--);
 	  status = status ? 0 : 1;
      }

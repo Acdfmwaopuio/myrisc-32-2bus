@@ -1,7 +1,7 @@
 #ifndef HANDWR_TM_H
 #define HANDWR_TM_H
 
-#include "stdint.h"
+#include "../../stdlib/stdint.h"
 #include "../../devices/intr_ctrl.h"
 #include "../../devices/timers/timers.h"	
 //上下文
@@ -24,7 +24,7 @@ void tm_sch_start(ctx *first);
 void tm_sch_entry(void);
 
 #ifndef TICK_CYCLES
-#define TICK_CYCLES TIMER_LOAD_1MS	//一个时间片 = 1ms @ 27MHz
+#define TICK_CYCLES  540000u		//一个时间片 = 20ms @ 27MHz
 #endif
 
 #endif

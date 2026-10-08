@@ -89,25 +89,25 @@ module hsbus_timer #
    parameter data_digits = 32
    )
    (
-    input wire				clk,
-    input wire				rst,
+    input wire			 clk,
+    input wire			 rst,
 
     // ---- 握手总线从机口（与 gpio_reg.v 同名同序）----
-    input wire				req_valid,
-    input wire				req_we,		// 1 = 写，0 = 读
-    input wire [data_digits-1:0]	req_addr,
-    input wire [data_digits-1:0]	req_wdata,
+    input wire			 req_valid,
+    input wire			 req_we, // 1 = 写，0 = 读
+    input wire [data_digits-1:0] req_addr,
+    input wire [data_digits-1:0] req_wdata,
 
-    output wire [data_digits-1:0]	req_rdata,
-    output wire				req_ready,
-    output wire				req_done,
+    output reg [data_digits-1:0] req_rdata,
+    output wire			 req_ready,
+    output wire			 req_done,
 
     // ---- 计数器模式的事件输入（SRC=0 时用不到）----
-    input wire				cnt_in,
+    input wire			 cnt_in,
 
     // ---- 定时器/计数器对外 ----
-    output wire				irq,	// 电平中断：IE && EXPIRED
-    output wire				tick	// 到期脉冲，一个 clk 宽
+    output wire			 irq,	 // 电平中断：IE && EXPIRED
+    output wire			 tick	 // 到期脉冲，一个 clk 宽
     );
 
    //========================================================================
@@ -224,12 +224,14 @@ module hsbus_timer #
    //   ⚠ 读 COUNT 拿到的是**当前活值**：计数中每拍都在变，组合输出在进位
    //     那拍可能有毛刺。CPU 在 done 拍采一次是稳的；不要拿它当同步信号。
    //========================================================================
-   assign req_rdata =
-            (reg_idx == R_CTRL)   ? {{(data_digits-5){1'b0}}, ctrl} :
-            (reg_idx == R_LOAD)   ? load :
-            (reg_idx == R_COUNT)  ? count :
-            (reg_idx == R_STATUS) ? {{(data_digits-1){1'b0}}, flag} :
-                                    {data_digits{1'b0}};	// 未实现的槽：读 0
+   always@(*)
+     case(reg_idx) 
+       R_CTRL:   req_rdata = {{(data_digits-5){1'b0}}, ctrl};
+       R_LOAD:   req_rdata = load;
+       R_COUNT:  req_rdata = count ;
+       R_STATUS: req_rdata = {{(data_digits-1){1'b0}}, flag};
+       default: req_rdata = {data_digits{1'b0}};	// 未实现的槽：读 0
+     endcase
 
    assign req_ready = 1'b1;		// 单周期设备：随时可接单
    assign req_done  = req_valid;	// 与事务绑定（不要写成恒 1）
