@@ -14,6 +14,14 @@ void tm_init(void)
      TIMER0_CTRL  = TIMER_EN | TIMER_PERIODIC | TIMER_IE; //启用定时器，按照周期工作，允许输出到irq
 }
 
+//调度线程算法在这里实现
+static inline void set_next_tid(void)
+{     
+     //简单的完全平等的时间片轮转算法
+     if(cur_tid < task_cnt - 1)cur_tid++;
+     else cur_tid = 0;
+}
+
 //传入上一个线程的上下文指针,传出下一个线程的上下文指针
 ctx *tm_sch_sw(ctx* past_ctx)
 {
@@ -23,10 +31,9 @@ ctx *tm_sch_sw(ctx* past_ctx)
 
      //保存当前现场指针
      tcbs[cur_tid] = past_ctx;
-
-     //简单的完全平等的时间片轮转算法
-     if(cur_tid < task_cnt - 1)cur_tid++;
-     else cur_tid = 0;
+     
+     //调度线程算法调用
+     set_next_tid();
 
      //设置恢复线程现场的指针
      INTR_IRET_ADDR = tcbs[cur_tid]->pc;
