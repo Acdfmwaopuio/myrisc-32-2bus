@@ -362,7 +362,7 @@ module dbg
    //     用它就会晚半拍，那时 PC 已经 +4、mpc 已经跳到 entry，
    //     停机状态变成"PC 指向下一条却停在指令中间"，显示出来的 PC 全是错的。
    //========================================================================
-   wire       pc_bnd = (dbg_mpc == 12'd4);
+   wire       pc_bnd = (dbg_mpc == 12'd3);
 
    wire [3:0] bp_match;      // 各槽当前是否匹配（watchpoint 还要看 wp_armed）
    wire [3:0] wp_match;      // 只看 watchpoint 的原始匹配（用于重新武装）

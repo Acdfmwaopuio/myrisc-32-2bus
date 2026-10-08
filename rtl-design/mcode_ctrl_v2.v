@@ -29,7 +29,7 @@ module mcode_ctrl_v2 //采用可压缩的索引驱动的微程序控制器
    reg	       get_instr_opcode;
    always@(posedge clk)
      if(rst) get_instr_opcode <= 0;
-     else if (ce) get_instr_opcode <= mpc == 4;
+     else if (ce) get_instr_opcode <= mpc == 3;
    
    localparam wtype_nowait    = 0,
 	      wtype_bus_ready = 1,

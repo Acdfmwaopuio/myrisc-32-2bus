@@ -1,14 +1,9 @@
 //IF阶段取指令 公操作
 //b0 等待内存就绪
 mctl_nrst & `abus_sel_pc` & `alu_op_nop` & `mc_wait_req_ready`;
-//b1 读取mem[pc_pointing]
-mctl_nrst & `abus_sel_pc` & `alu_op_nop` & req_valid & `mem_load` & `mc_wait_req_done` & `req_byen_dword`;
-//b2 把读取的数据写入IR
-mctl_nrst & `abus_sel_pc` & `alu_op_nop` & req_valid & ir_we & `req_byen_dword`;
-//b3 重置操作码为读取的指令的操作码，重置控制器的step寄存器为0
-
-//约定取指令结束时内存状态必须是ready
-//测试：去除每个顺序执行的指令单独进行pc+4的缺陷
+//b1 ir=mem[pc_pointing]（读到的当拍就写 IR）
+mctl_nrst & `abus_sel_pc` & `alu_op_nop` & req_valid & `mem_load` & `mc_wait_req_done` & `req_byen_dword` & ir_we;
+//b2 撤 req_valid、等内存回到 ready
 mctl_nrst & `mem_ustat_if` & `mc_op_sel_id` & `mc_wait_req_ready`;
-//b4 pc+=4 为什么我不让nrst=1？因为现在采用 控制器的 get_instr_opcode 寄存器控制mpc跳转
+//b3 pc+=4
 mctl_nrst & `end_instruct`

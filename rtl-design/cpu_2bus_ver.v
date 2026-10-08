@@ -266,7 +266,7 @@ module cpu #
    always@(posedge clk)
      if(rst) past_pc <= 0;
      else if (ce) begin
-       if(mc_mpc == 3) past_pc <= pc_pointing;
+       if(mc_mpc == 2) past_pc <= pc_pointing;
      end
    assign dbg_past_pc = past_pc;
    assign dbg_mpc = mc_mpc;
