@@ -792,7 +792,11 @@ module dbg
                      stop_code   <= 8'h0;
                      bp_hit_mask <= 4'h0;
                      resp_status <= ST_OK;
-                     resp_data   <= 32'h0;
+                     // 两条来路：addr0=0 的立即停机，或请求了同步停机但 CPU
+                     //   **已经在边界上**（debug_stop && pc_bnd）→ 后者语义上
+                     //   等价于"同步停机立刻完成"，照 P_WSTOP 的格式回报原因；
+                     //   只有 addr0=0 才按旧契约回 0。
+                     resp_data   <= cmd_addr[0] ? {24'h0, R_HOST_HALT} : 32'h0;
                      pst         <= P_TXL;
                   end
                end
