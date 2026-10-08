@@ -413,6 +413,35 @@ synth_file ?= $(BUILD_DIR)/$(out_tag)_syn.json
 pnr_file   ?= $(BUILD_DIR)/$(out_tag)_pnr.json
 bit_file   ?= $(BUILD_DIR)/$(out_tag).fs
 
+# ---- 构建日志：默认把三个工具的**完整** stdout+stderr 同时送终端和 $(log_file) ----
+#   make bit          -> 一份干净的完整 log（synth 那段先截断，pnr/pack 追加）
+#   make bit log=0    -> 关掉，行为与加这段之前一字不差
+#   make bit build_save=1 -> 日志跟着产物落进 build/ 留档，否则在 /tmp 里（掉电即失）
+#
+# ⚠ 为什么不能简单写 `cmd | tee -a log`：recipe 用的是 /bin/sh（本机是 dash），
+#   既没有 pipefail 也没有 PIPESTATUS，管道会让 make 拿到 **tee 的退出码 0** ——
+#   yosys/nextpnr 失败会被当成成功，然后拿着上一次的旧 json 继续往下走，
+#   拿到一份看着像成功、实际是旧设计的结果。这是最坏的一种错。
+#   所以下面只给这三个目标单独换成 bash+pipefail，**不动全局 SHELL** ——
+#   仓库里还有几百条别的 recipe，global 改成 bash 会顺带改掉它们的 echo/转义行为。
+log        ?= 1
+log_file   ?= $(BUILD_DIR)/$(out_tag)_build.log
+ifeq ($(log),1)
+  LOG_NEW = : > $(log_file)
+  LOG_HDR = printf '\n===== %s : %s : %s =====\n' '$(out_tag)' '$(notdir $@)' "$$(date '+%F %T')" >> $(log_file)
+  LOGTEE  = 2>&1 | tee -a $(log_file)
+  $(synth_file): SHELL := /bin/bash
+  $(synth_file): .SHELLFLAGS := -o pipefail -c
+  $(pnr_file): SHELL := /bin/bash
+  $(pnr_file): .SHELLFLAGS := -o pipefail -c
+  $(bit_file): SHELL := /bin/bash
+  $(bit_file): .SHELLFLAGS := -o pipefail -c
+else
+  LOG_NEW = :
+  LOG_HDR = :
+  LOGTEE  =
+endif
+
 # sim_cells.v 是厂商原语（BUFG 等）的**仿真替身**，整个文件用 `__ICARUS__`
 # 包着：iverilog 预定义它 -> 替身生效；yosys 不定义 -> 对综合完全透明（展开为
 # 空），不会和 Gowin 原语库里的真原语撞成重复定义。所以它两边都能进这个清单。
@@ -428,21 +457,25 @@ $(board_hex): $(board_asm) $(assembler)
 
 $(synth_file): $(board_srcs) $(prog)
 	@mkdir -p $(BUILD_DIR)
+	@$(LOG_NEW)
+	@$(LOG_HDR)
 	cp $(prog) /tmp/main.hex
-	python3 $(ROOT)/tools/hex2words.py /tmp/main.hex /tmp/main_words.hex
+	python3 $(ROOT)/tools/hex2words.py /tmp/main.hex /tmp/main_words.hex $(LOGTEE)
 	$(synthesizer) $(extra_flags) $(ram_init_flag) -p "read_verilog -I $(RTL_DIR) $(board_srcs); \
-	synth_gowin -family gw2a -top $(top) -json $(synth_file)"
+	synth_gowin -family gw2a -top $(top) -json $(synth_file)" $(LOGTEE)
 
 $(pnr_file): $(synth_file) $(cst)
 	@mkdir -p $(BUILD_DIR)
+	@$(LOG_HDR)
 	$(pnr_tool) --json $(synth_file) --write $(pnr_file) \
 		--device $(DEVICE) \
 		--vopt family=$(FAMILY) \
-		--vopt cst=$(cst)
+		--vopt cst=$(cst) $(LOGTEE)
 
 $(bit_file): $(pnr_file)
 	@mkdir -p $(BUILD_DIR)
-	$(packer) -d $(DEVICE) -o $(bit_file) $(pnr_file)
+	@$(LOG_HDR)
+	$(packer) -d $(DEVICE) -o $(bit_file) $(pnr_file) $(LOGTEE)
 
 synth: $(synth_file)
 pnr:   $(pnr_file)

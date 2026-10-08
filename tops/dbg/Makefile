@@ -11,6 +11,11 @@
 #   make full                        全功能：**用户 UART + 乘除法**
 #                                    （等价于 user_flags="-D USE_MULDIV -D USE_USART"，
 #                                      省得每次敲那串引号；`make full just_run` 也行）
+#                                    ⚠ 构建日志**默认开**：yosys/nextpnr/gowin_pack 的
+#                                      完整输出会同时写一份到
+#                                      $(BUILD_DIR)/pico_dbg_build.log
+#                                      （默认 /tmp/myrisc-build/dbg/，build_save=1 则在 build/）。
+#                                      加 `log=0` 关掉。见根 Makefile 的「构建日志」一节。
 #
 #   make user_flags="-D DBG_BOOT_HALT"
 #                                     **上电就让 CPU 停着**，等调试器发话。
