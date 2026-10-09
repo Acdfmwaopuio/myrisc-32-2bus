@@ -43,7 +43,9 @@ RTL_SRCS=(
   "$ROOT/rtl-design/alu.v"
   "$ROOT/rtl-design/div32.v"
   "$ROOT/rtl-design/mul32.v"
-  # 总线寄存器片（-D BUS_PIPE 启用；不开也照样解析，零代价）
+  # 总线寄存器片。板级默认开（`make -C tops/dbg full` 带 -D BUS_PIPE），
+  # 但这里的 CPU 级 runner 默认**不带**它 —— 要按板级配置跑就加
+  #   EXTRA_DEFS="-D BUS_PIPE" bash test-instr/autotest/run_xxx.sh
   "$ROOT/rtl-design/bus_reg_slice.v"
   "$ROOT/rtl-design/wide_ram.v"
   "$ROOT/rtl-design/ram_win_adapter.v"

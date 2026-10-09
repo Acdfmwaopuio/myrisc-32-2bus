@@ -230,10 +230,13 @@ module myrisc32_soc#
    //   理由与两个失败变体的实测见 rtl-design/bus_reg_slice.v 文件头，以及
    //   agent/握手总线协议.md 的「陷阱」一节。
    //
-   // ⚠ 代价：每个总线事务 +2 拍（取指 / load / store / DMA 全受影响），IPC 会掉。
-   //   所以默认**不打开**；要 A/B：
-   //     make -C tops/dbg user_flags="-D USE_MULDIV -D BUS_PIPE"
+   // ⚠ 代价：每个总线事务 +1 拍（取指 / load / store / DMA 全受影响），CPI 会涨。
+   //   **2026-10-09 起它是板级默认开关** —— `make -C tops/dbg full` 会带上它
+   //   （fmax 39.73 -> 61.85 MHz，把 27MHz 直连下的时序余量从 1.47x 抬到 2.29x）。
+   //   关掉：`make full bus_pipe_flag=`；A/B 对照：
    //     EXTRA_DEFS="-D BUS_PIPE" bash test-instr/autotest/run.sh
+   //   ⚠ 27MHz 下它其实让吞吐降 8%（2.44 -> 2.24 MIPS），盈亏平衡在 29.4MHz ——
+   //     详细账目见 tops/dbg/Makefile 里 `bus_pipe_flag` 那一段。
    //========================================================================
 `ifdef BUS_PIPE
    bus_reg_slice slice0(

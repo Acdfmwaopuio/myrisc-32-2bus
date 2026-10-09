@@ -274,10 +274,19 @@ dbg_hex ?= /tmp/dbg_program.hex
 $(dbg_hex): $(ROOT)/tops/blinky/gpio_blink.s $(assembler)
 	$(assembler) -i $(ROOT)/tops/blinky/gpio_blink.s -o $(dbg_hex) -f hex
 
+# ---- 板级默认开关：总线寄存器片（-D BUS_PIPE）----
+# 与 `make -C tops/dbg full`（上板那条链）保持一致 —— **板级仿真要跑要上板的
+# 那个配置**，否则测的和烧的是两个东西。
+# ⚠ tops/dbg/Makefile 里也有一份同名 `?=`：它必须在 include 本文件**之前**就
+#   定义好，才能进 `make full` 的 user_flags。两处值相同，谁先解析谁生效
+#   （tops/dbg 先解析，所以那份总是赢；这里这份只服务从仓库根直接 make 的用法）。
+# 关掉：make dbg-sim bus_pipe_flag=
+bus_pipe_flag ?= -D BUS_PIPE
+
 # 路径全部用 $(ROOT)/... 拼：这样从仓库根和从 tops/dbg/ 里 make 都能跑。
 # vvp 必须 cd 到仓库根 —— mcode_ctrl_v2.v 用的是 ./data/*.hex 相对路径。
 dbg-sim: $(dbg_hex)
-	iverilog -D DBG -D test -D sim ${EXTRA_DEFS:-} $(rtl_inc) -s dbg_tb \
+	iverilog -D DBG -D test -D sim $(bus_pipe_flag) ${EXTRA_DEFS:-} $(rtl_inc) -s dbg_tb \
 	  -o $(SIM_DIR)/dbg_tb.vvp $(srcs) $(dbg_srcs) $(ROOT)/tbs/dbg-tb.v
 	cd $(ROOT) && vvp $(SIM_DIR)/dbg_tb.vvp
 

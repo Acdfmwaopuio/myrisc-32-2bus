@@ -8,9 +8,11 @@
 #   make dbg-sim                     DM 的仿真自查（不需要板子，39 项检查）
 #   make user_flags="-D CLK_DIV2"    CPU 时钟二分频到 13.5MHz（⚠ 实测板上不出时钟，仅作对照）
 #   make user_flags="-D USE_USART"   带上片上 usart
-#   make full                        全功能：**用户 UART + 乘除法**
-#                                    （等价于 user_flags="-D USE_MULDIV -D USE_USART"，
+#   make full                        全功能：**用户 UART + 乘除法 + 总线寄存器片**
+#                                    （= user_flags="-D USE_MULDIV -D USE_USART -D BUS_PIPE"，
 #                                      省得每次敲那串引号；`make full just_run` 也行）
+#   make full bus_pipe_flag=         同上但**不带**总线寄存器片
+#                                    （27MHz 直连、只要吞吐、不要时序余量时用）
 #                                    ⚠ 构建日志**默认开**：yosys/nextpnr/gowin_pack 的
 #                                      完整输出会同时写一份到
 #                                      $(BUILD_DIR)/pico_dbg_build.log
@@ -26,10 +28,9 @@
 #                                       所以这个开关只给板子用，别拿它跑 dbg-sim。
 #
 # 默认时钟：pin4 的 27MHz **直连**（dbg_reload=233），与 tops/blinky 一致。
-# ⚠ nextpnr 报 soc.cpu_clk 的 fmax 只有 21.43MHz（cpu_clk 是 64.23MHz），
-#   即 27MHz 按时序分析是超预算的，但板上实测功能正常。根因是 soc_v2.v 里
-#   `clk | dbg_stop` 那个**门控时钟**成了独立时钟域 —— 要更稳应换成时钟使能。
-#   详见 pico_dbg_top.v 顶部。
+# ⚠ 那段"fmax 只有 21.43MHz、27MHz 是超预算"的账已经过期：门控时钟早换成
+#   时钟使能，再加上总线寄存器片与北桥并行译码，`make full` 现在报 61.85MHz
+#   （27MHz 下余量 2.29x）。详见 pico_dbg_top.v 顶部与 `bus_pipe_flag` 那一段。
 #
 # 本板卡与 tops/blinky 的差异有四处：
 #   1. 顶层 pico_dbg_top.v：多引出 dbg_rx/dbg_tx，rst 换成验证过的 88；
@@ -75,7 +76,7 @@ board_asm := $(ROOT)/tops/dbg/prog/led_flow.s
 # （历史：门控结果不推 BUFG 会让 nextpnr 直接报 hold 违约出不了比特流，
 #   clk-skew -1.96ns。那条记录留在 doc/debug-system-design.md §7.3。）
 
-# ── `make full`：用户 UART + 乘除法 ──────────────────────────────────────
+# ── `make full`：用户 UART + 乘除法 + 总线寄存器片 ──────────────────────
 # 必须在下面那行 `extra_flags :=` **之前**，因为它把 $(user_flags) 在这一刻
 # 就拼死了。
 #
@@ -86,8 +87,29 @@ board_asm := $(ROOT)/tops/dbg/prog/led_flow.s
 #   `make full just_run`、`make full build_save=1` 三种用法都成立
 #   （target-specific 的写法只有第一种成立）。
 #   `override` 是为了在有人同时给了 `user_flags=...` 时**追加**而不是被顶掉。
+#
+# ── 为什么 BUS_PIPE（总线寄存器片）进 full（2026-10-09）──────────────────
+#   实测收益很大：它在「主机（CPU/DM/DMA）↔ 北桥主机口」之间插一级**对称的
+#   整条事务缓冲**，把跨 4 个模块的组合锥切断。
+#       fmax          39.73 -> 61.85 MHz   （+56%）
+#       最长结构路径   27 -> 23 级（北桥前缀）、24 -> 12 级（perr 链）
+#   27MHz 直连的板子上，这把时序余量从 1.47x 抬到 2.29x —— 这块板子历史上就
+#   吃过"分析只有 21.43MHz 却按 27MHz 在跑"的亏（见 pico_dbg_top.v 的时钟账）。
+#
+#   ⚠ **代价必须一起记住**：每个总线事务 +1 拍（取指 / load / store / DMA 全中），
+#     CPI 11.08 -> 12.08（+9%）。所以 **27MHz 直连下吞吐反而是降的**
+#     （2.44 -> 2.24 MIPS）。寄存器片的盈亏平衡时钟是
+#         27MHz × 12.08/11.08 = 29.4 MHz
+#     也就是说这一条是要**与"上 rPLL 提频"配套兑现**的。
+#   ⚠ 两种配置都必须能编（它是 `ifdef`），所以要留一个关掉的开关 —— 见下面的
+#     `bus_pipe_flag`，用法与根 Makefile 的 `ram_init_flag` 一致。
+#
+# 关掉它（只跑 27MHz 且只要吞吐时）：
+#     make full bus_pipe_flag=
+bus_pipe_flag ?= -D BUS_PIPE
+
 ifeq ($(filter full,$(MAKECMDGOALS)),full)
-override user_flags += -D USE_MULDIV -D USE_USART
+override user_flags += -D USE_MULDIV -D USE_USART $(bus_pipe_flag)
 endif
 
 extra_flags := -D DBG $(user_flags)
