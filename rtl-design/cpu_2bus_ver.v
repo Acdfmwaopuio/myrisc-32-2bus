@@ -70,6 +70,10 @@ module cpu #
      input			    dbg_pc_we,	  // 写 PC
      input [data_digits - 1:0]	    dbg_pc_val,
      input			    dbg_mcrst,	  // 复位微码时序
+     // DM 正在**读**寄存器堆：把 regf 端口 A 的地址让给 dbg_idx。
+     // 端口 A 是 rd1 与写口共用的那一个（BSRAM 只有两个物理读口）。
+     // 注意这不等于"停机"—— RREG 允许在 CPU 跑着的时候发（doc §3.4）。
+     input			    dbg_sel,
      output [11:0]		    dbg_mpc,	  // 给 DM 的断点比较器
      output [data_digits - 1:0]	    dbg_past_pc
      );
@@ -299,9 +303,10 @@ module cpu #
    // 调试写口（P3）：dbg_rf_we 为 1 时整条写通路（wa/wd/we）都切给 DM。
    //   rf_ce = ce | dbg_rf_we —— 停机期间只有这一拍让 regf 更新，
    //   而 mcode_ctrl 的 ce 仍然是 0，所以 mpc 不会跟着动。
-   //   ⚠ 为什么不用 regA/regV 那条路去复用 ra1/ra2 省一个读口：实测会让读通路
-   //     退化成 16:1 的 mux 树（+6500 门级单元），而专用读口只要 +8 个分布式
-   //     RAM 单元。见 doc §3.4。
+   // ⚠ regf 已换成双口 BSRAM（2026-10-09，见 regf.v 顶部）：只剩两个物理读口，
+   //   所以调试读口不再单独存在 —— DM 读寄存器堆时用 dbg_sel 把端口 A 的
+   //   地址让给 dbg_idx。
+   //   旧的"第三个组合读口 + 8 个 RAM16SDP4"方案见 doc §3.4 与 git 历史。
    wire [3:0]  rf_wa  = dbg_rf_we ? dbg_rf_wa : id_rdr;
    wire [31:0] rf_wd  = dbg_rf_we ? dbg_rf_wd : alu_res_comb;
    wire        rf_we_eff = dbg_rf_we ? 1'b1 : rf_we;
@@ -314,6 +319,7 @@ module cpu #
 	   .wa(rf_wa),
 	   .we(rf_we_eff), 
 	   .regA(dbg_idx[3:0]),
+	   .dbg_sel(dbg_sel),
 	   .regV(rf_regV),
 	   .wd(rf_wd),
 	   .rd1(rf_rd1),

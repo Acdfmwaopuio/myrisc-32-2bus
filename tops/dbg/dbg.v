@@ -117,7 +117,10 @@ module dbg
     output reg  [31:0] dbg_rf_wd,
     output reg         dbg_pc_we,
     output reg  [31:0] dbg_pc_val,
-    output reg         dbg_mcrst     // 复位微码时序
+    output reg         dbg_mcrst,    // 复位微码时序
+    // DM 正在读寄存器堆：这一拍把 regf 端口 A 的地址让给 dbg_idx。
+    // **不能用 debug_stop**：RREG 允许在 CPU 跑着的时候发（doc §3.4 的 PC 采样器）。
+    output wire        dbg_rf_re
    );
 
    //========================================================================
@@ -448,10 +451,32 @@ module dbg
                     P_STRT0 = 5'd21, // 尾字节 {status}
                     P_STRT1 = 5'd22, // 尾字节 {sum}
                     P_STRT2 = 5'd23,
-                    P_WRR   = 5'd24; // WREG: 等 regf 的写入落地后再回读
-
+                    P_WRR   = 5'd24, // WREG: 等 regf 的写入落地后再回读
+                    // regf 换成 BSRAM 之后读口变成**同步**（数据比地址晚一拍），
+                    // 下面三个状态就是为此各补的那一拍。见 rtl-design/regf.v 顶部的说明。
+                    P_RREGR = 5'd25, // RREG：等 dbg_state 从同步读口出来
+                    P_STRMR2= 5'd26, // REGDMP：同上，每个状态字都多等一拍
+                    P_WRR2  = 5'd27; // WREG：写入已落地，再从同步读口取回读值
 
    reg  [4:0]  pst;
+
+   // DM 正在从 regf 取 dbg_state：把 regf 端口 A 的地址让给 dbg_idx。
+   //   regf 换成双口 BSRAM 之后只剩两个物理读口，调试读口复用了 rd1 那一个
+   //   （见 rtl-design/regf.v 顶部）。
+   //   ⚠ 两个限定条件都是必须的，少一个就会**静默改坏正在跑的程序**：
+   //     * `dbg_idx[7:4] == 0` —— 只有 0x00-0x0F 是寄存器。0x10-0x1F 是
+   //       PC/mpc/指令字…（cpu_2bus_ver.v 的 dbg_val case），根本不碰 regf，
+   //       所以 doc §3.4 那个"跑着采样 PC"的用途不受影响。
+   //     * `rm == RM_STOP` —— 运行中抢端口 A 会让 rd1 变成 regs[dbg_idx]，
+   //       CPU 若正好在这一拍锁存 ALU 操作数就拿到错值。
+   //   于是"运行中读通用寄存器"这条路被关掉了，OP_RREG / OP_REGDMP 会在
+   //   译码处直接回 ST_NOT_HALT —— 见下面两处。旧代码靠第三个专用读口
+   //   才支持它，双口 BSRAM 没有第三个口。
+   assign dbg_rf_re  = (dbg_idx[7:4] == 4'h0) && (rm == RM_STOP) &&
+                       ((pst == P_RREG)  | (pst == P_RREGR) |
+                        (pst == P_WRW)   | (pst == P_WRR)   | (pst == P_WRR2) |
+                        (pst == P_STRMR) | (pst == P_STRMR2));
+
    reg  [7:0]  rst_cnt;
    reg  [31:0] bcnt, burst_len;
    reg  [31:0] bgood;
@@ -747,6 +772,14 @@ module dbg
                      resp_status <= ST_BAD_ADDR;
                      resp_data   <= 32'h0;
                      pst         <= P_TXL;
+                  end else if (cmd_addr < 32'h10 && !debug_stop) begin
+                     // 0x00-0x0F 是通用寄存器，只能从 regf 端口 A 取；运行中抢
+                     //   端口 A 会改坏 CPU 的操作数（见 dbg_rf_re 处）。所以读
+                     //   寄存器必须停机 —— 与 OP_WREG 同一条规矩。
+                     //   0x10-0x1F 是 PC/mpc/…，不碰 regf，跑着读不受影响。
+                     resp_status <= ST_NOT_HALT;
+                     resp_data   <= 32'h0;
+                     pst         <= P_TXL;
                   end else begin
                      dbg_idx <= cmd_addr[7:0];
                      pst     <= P_RREG;
@@ -1032,6 +1065,11 @@ module dbg
                      resp_status <= ST_BAD_ADDR;
                      resp_data   <= 32'h0;
                      pst         <= P_TXL;
+                  end else if (cmd_addr < 32'h10 && !debug_stop) begin
+                     // 窗口含通用寄存器 ⇒ 只能停机导（同 OP_RREG 的理由）
+                     resp_status <= ST_NOT_HALT;
+                     resp_data   <= 32'h0;
+                     pst         <= P_TXL;
                   end else begin
                      s_isreg  <= 1'b1;
                      s_widx   <= cmd_addr[7:0];
@@ -1055,22 +1093,33 @@ module dbg
           end
 
           P_RREG: begin
+             // dbg_idx 上一拍设好，但 BSRAM 读口是同步的：这一拍地址才刚摆上，
+             // rd1_r 里还是上一拍的旧值 —— 再等一拍才取值。见 P_RREGR。
+             pst         <= P_RREGR;
+          end
+
+          P_RREGR: begin
+             // 地址已经在上一拍稳定，同步读口的值这一拍有效
              resp_status <= ST_OK;
-             resp_data   <= dbg_state;   // dbg_idx 上一拍已设好，组合值已稳定
+             resp_data   <= dbg_state;
              pst         <= P_TXL;
           end
 
           P_WRW: begin
-             // 写脉冲在这一拍发出去。**不能在这里回读**：regf 是 posedge 写、
-             //   组合读（regf.v 的 always @(posedge clk) + `RD_ASSIGN），而
-             //   dbg_state 是组合读口 regV。在写脉冲那一拍 regV 读到的还是
-             //   **写之前**的旧值，所以必须再等一拍，让 regs[wa] 落地。
+             // 写脉冲在这一拍发出去。写口和读口共用 BSRAM 的端口 A，而
+             //   WRITE_MODE=0（no_change）回读出来的是**写之前**的旧值，
+             //   所以要么再等一拍（P_WRR / P_WRR2），要么读到旧值。
              //   （原先这里直接 `resp_data <= dbg_state`，表现是 WREG 回读恒 0。）
              pst <= P_WRR;
           end
 
           P_WRR: begin
-             // 写入已经落地，dbg_idx 仍是同一个索引，回读的就是新值
+             // 写入已经落地，但同步读口这一拍拿到的还是写脉冲那一拍的旧值
+             pst <= P_WRR2;
+          end
+
+          P_WRR2: begin
+             // dbg_idx 仍是同一个索引，端口 A 这一拍读的就是新值
              resp_status <= ST_OK;
              resp_data   <= dbg_state;
              pst         <= P_TXL;
@@ -1174,6 +1223,12 @@ module dbg
           end
 
           P_STRMR: begin
+             // P_STRM 那一拍才把 dbg_idx 换掉，而 BSRAM 读口是同步的 ——
+             // 这一拍 dbg_state 还是上一个索引的值，再等一拍（P_STRMR2）。
+             pst      <= P_STRMR2;
+          end
+
+          P_STRMR2: begin
              // dbg_state 这一拍已经稳定
              s_cur    <= byte_sel(dbg_state, s_boff);
              tx_data  <= byte_sel(dbg_state, s_boff);

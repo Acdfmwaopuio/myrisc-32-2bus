@@ -140,6 +140,7 @@ module myrisc32_soc#
    wire [31:0] dbg_state, dbg_past_pc;
    wire [11:0] dbg_mpc;
    wire        dbg_rf_we, dbg_pc_we, dbg_mcrst;
+   wire        dbg_rf_re;   // DM 正在读寄存器堆（让出 regf 端口 A）
    wire [3:0]  dbg_rf_wa;
    wire [31:0] dbg_rf_wd, dbg_pc_val;
 
@@ -164,7 +165,8 @@ module myrisc32_soc#
 	     // 写口：单拍脉冲，由 DM 用逐元件 ce 精确落笔
 	     .dbg_rf_we(dbg_rf_we), .dbg_rf_wa(dbg_rf_wa), .dbg_rf_wd(dbg_rf_wd),
 	     .dbg_pc_we(dbg_pc_we), .dbg_pc_val(dbg_pc_val),
-	     .dbg_mcrst(dbg_mcrst)
+	     .dbg_mcrst(dbg_mcrst),
+	     .dbg_rf_re(dbg_rf_re)
 	     );
 `else
    // 不定义 DBG：调试模块整块裁掉，综合结果与加调试之前一致。
@@ -179,6 +181,7 @@ module myrisc32_soc#
    wire [3:0]  dbg_req_byte_en = 4'h0;
    wire [7:0]  dbg_idx   = 8'h0;
    wire        dbg_rf_we = 1'b0, dbg_pc_we = 1'b0, dbg_mcrst = 1'b0;
+   wire        dbg_rf_re = 1'b0;
    wire [3:0]  dbg_rf_wa = 4'h0;
    wire [31:0] dbg_rf_wd = 32'h0, dbg_pc_val = 32'h0;
    // ⚠ 这三个是 CPU 的**输出**，不能在这里给常量 —— 那等于两个东西同时驱动
@@ -261,6 +264,8 @@ module myrisc32_soc#
 	  .dbg_pc_we(dbg_pc_we),
 	  .dbg_pc_val(dbg_pc_val),
 	  .dbg_mcrst(dbg_mcrst),
+	  // DM 正在读寄存器堆：把 regf 端口 A 的地址让给调试索引（BSRAM 只有两个读口）
+	  .dbg_sel(dbg_rf_re),
 	  .dbg_mpc(dbg_mpc),
 	  .dbg_past_pc(dbg_past_pc)
 	  );
