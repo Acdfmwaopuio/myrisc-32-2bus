@@ -24,19 +24,41 @@
 // 状态机
 // ---------------------------------------------------------------------------
 //   S_IDLE : 没有在飞的事务。u_req_ready=1，可以收新请求。
-//            ⚠ 这里**不**看 d_req_ready —— 见下。
-//   S_HOLD : 请求已锁存，等从机 ready。这一步是**必须的**：
+//            ⚠ 收下的同时**立刻看一眼 d_req_ready**：从机空闲就直发 S_REQ，
+//            忙才进 S_HOLD。见下「为什么 S_HOLD 不再是无条件的一拍」。
+//   S_HOLD : 请求已锁存，等从机 ready。这一步**只在从机真的忙时才走**：
 //            从机可能还在上一笔的 S_DONE 里（它的 done 是电平，"撤 valid"之后
 //            还要一拍才回 IDLE），此时冲进去发 valid 就是上面说的坑 ①。
 //   S_REQ  : 向从机发 valid，等 done。
 //   S_DONE : 从机完成，把 done/rdata 保持给主机，等主机撤 valid。
 //
-// 时序（对齐读，从机 2 拍）
+// 为什么 S_HOLD 不再是无条件的一拍（2026-10-09）
 // ---------------------------------------------------------------------------
-//   主机抬 valid → 4 拍后主机看到 done（从机内部那 2 拍 + 本模块的
-//   S_HOLD/S_DONE 各 1 拍）。比不加片子多 2 拍。
-//   本模块只在 S_IDLE 且没在等从机 ready 时才可能缩掉一拍 —— 但那需要在地址
-//   通路上插一个 2:1 mux，而地址正是我们要切的那条关键路径，**不划算**。
+//   原版每次都 S_IDLE→S_HOLD→S_REQ，白烧一拍。但那一拍**本来就多余**：
+//   本模块是这一根主机口上唯一的主，事务之间串行 —— S_HOLD 里从机忙，只可能
+//   是上一笔还没在它内部收尾。而"上一笔收尾"这件事，从机的 req_ready 已经
+//   如实报出来了。所以在 S_IDLE 直接采一次 d_req_ready 就能两分：
+//     忙 → S_HOLD（原语义，不多不少）；闲 → 直发。
+//   ⚠ 这一步**不引入任何新前提**：S_HOLD 至今是在 d_req_valid=0 的情况下等
+//     d_req_ready 的，也就是说"ready 必须与 valid 无关"这条约束**现在就已经
+//     成立**了，否则本模块从来就跑不通。在 S_IDLE（valid 同样为 0）采样，
+//     要求完全一样。
+//
+// 为什么 u_req_ready 在 S_DONE 里就抬起来（同日）
+// ---------------------------------------------------------------------------
+//   原版 ready = (state==S_IDLE)：主机撤 valid 之后，本模块要先回 S_IDLE，
+//   ready 才抬 —— 主机白等一拍。但"主机已撤 valid"这一个条件在 S_DONE 里
+//   就足以判定本模块即将回 IDLE（下一步就是 S_IDLE，没有任何别的出口），
+//   所以那一刻就可以放行。主机在**撤 valid 的同一拍**看到 ready，下一拍照
+//   常抬新 valid，而本模块也正好在那一拍照常进 S_IDLE —— 严丝合缝。
+//   合并之后本模块只比"不加片子"多 2 拍（前推锁存 1 拍 + 回推锁存 1 拍），
+//   已经是一级流水寄存器的下界，再省就得在地址通路上插 2:1 mux 做旁路，
+//   而地址正是我们要切的那条关键路径，**不划算**。
+//
+// 时序（对齐读，"发 valid 当拍 done"的单周期从机）
+// ---------------------------------------------------------------------------
+//   主机抬 valid → 3 拍后主机看到 done。
+//   （旧版 4 拍，放宽 ready 再省 1 拍 → 见上）
 //
 // 旁路信号 nodev/viol
 // ---------------------------------------------------------------------------
@@ -96,7 +118,11 @@ module bus_reg_slice #(
    reg          nodev_r, viol_r;
 
    // ---- 上游看到的 ----
-   assign u_req_ready = (state == S_IDLE);
+   // S_DONE 里主机一撤 valid 就放行：本模块下一步必回 S_IDLE，没有别的出口，
+   // 所以这一刻的 ready 不是"过期值"，主机也是等到撤完 valid 才来等 ready 的。
+   // ⚠ 与 u_req_valid 有关，但 u_req_valid 在两侧主机里都是**寄存器**
+   //   （CPU 是微码字位 mctrl_signal[17]，DM 是 bstate==BS_WAIT），不成环。
+   assign u_req_ready = (state == S_IDLE) || ((state == S_DONE) && !u_req_valid);
    assign u_req_done  = (state == S_DONE);
    assign u_req_rdata = rdata_r;
    assign u_req_nodev = nodev_r;
@@ -121,17 +147,19 @@ module bus_reg_slice #(
         viol_r  <= 1'b0;
      end else
        case (state)
-          // 主机抬 valid（此刻 u_req_ready=1）→ 锁存请求
+          // 主机抬 valid（此刻 u_req_ready=1）→ 锁存请求。
+          // 顺便看一眼从机忙不忙：闲着就直接发，忙才去 S_HOLD 等（省一拍）。
           S_IDLE: if (u_req_valid) begin
              a_r   <= u_req_addr;
              w_r   <= u_req_wdata;
              we_r  <= u_req_we;
              ben_r <= u_req_byte_en;
-             state <= S_HOLD;
+             state <= d_req_ready ? S_REQ : S_HOLD;
           end
 
           // ⚠ 等从机 ready 才发 valid —— 从机可能还在上一笔的 S_DONE 里。
           //   这一步是"对称寄存器片"和"单向打拍"的分水岭。
+          //   （单周期/空闲从机会在 S_IDLE 里被上面那次采样直接放过去，不进这里。）
           S_HOLD: if (d_req_ready) state <= S_REQ;
 
           // 发 valid，等 done。done 一到就把 rdata/nodev/viol 一起锁下来，
