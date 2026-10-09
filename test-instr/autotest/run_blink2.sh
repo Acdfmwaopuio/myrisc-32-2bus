@@ -26,6 +26,7 @@
 set -u
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+. "$DIR/sim_defs.sh"   # 仿真期宏默认（板级默认的 -D BUS_PIPE 在这里统一加上；见该文件头）
 ROOT="$(cd "$DIR/../.." && pwd)"
 BUILD="$DIR/build"
 mkdir -p "$BUILD"
