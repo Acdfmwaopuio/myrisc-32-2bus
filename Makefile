@@ -25,7 +25,7 @@ TIMERS_DIR = $(DEVS)/timers
 # 原型），下面 board_srcs 是递归变量，会跟着用上覆盖后的值。
 rtl_srcs ?= \
   $(addprefix $(RTL_DIR)/, instruction_decoder.v pcptr.v cpu_2bus_ver.v instr_reg.v \
-    regf.v mcode_ctrl_v2.v soc_v2.v intr_ctrl.v north_bridge_v2.v  \
+    rf_dp_ram.v regf.v mcode_ctrl_v2.v soc_v2.v intr_ctrl.v north_bridge_v2.v  \
     bus_ctrl_reg.v dma_ctrl.v alu.v div32.v mul32.v wide_ram.v ram_win_adapter.v) \
   $(addprefix $(DEVS)/std-uart/, uart_rx_std_impl.v uart_tx_std_impl.v uart_dev.v) \
   $(addprefix $(DEVS)/fifo/, fifo_ctrl.v dual_port_mem.v) \

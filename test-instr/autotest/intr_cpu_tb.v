@@ -207,16 +207,16 @@ module intr_cpu_tb;
 
       wait (rst == 0);
 
-      while ((soc.cu.rf.regs[15] !== MARK) && (cyc < MAXC)) begin
+      while ((soc.cu.rf.u_ram.mem[15] !== MARK) && (cyc < MAXC)) begin
          @(posedge clk);
          cyc = cyc + 1;
       end
-      timed_out = (soc.cu.rf.regs[15] !== MARK);
+      timed_out = (soc.cu.rf.u_ram.mem[15] !== MARK);
 
       if (timed_out)
         $display("  !! 未在 %0d 拍内出现 marker 0xAA（流程跑飞 / 第二次中断没进来）—— 仍然全量采样", MAXC);
       else
-        $display("    marker (r15=0x%08X) 出现在第 %0d 拍", soc.cu.rf.regs[15], cyc);
+        $display("    marker (r15=0x%08X) 出现在第 %0d 拍", soc.cu.rf.u_ram.mem[15], cyc);
 
       // ---- 采集日志 ----
       for (i = 0; i < LOGMAX; i = i + 1)
@@ -291,8 +291,8 @@ module intr_cpu_tb;
                           : "数据区写事务条数不对（多=某条 sw 被重跑, 返回地址偏小; 少=某条 sw 没执行/流程没跑完）");
 
       chk("ret-marker",
-          (soc.cu.rf.regs[15] === MARK),
-          (soc.cu.rf.regs[15] === MARK) ? "r15 == 0xAA：第二次中断进入并返回后主流程走到末尾"
+          (soc.cu.rf.u_ram.mem[15] === MARK),
+          (soc.cu.rf.u_ram.mem[15] === MARK) ? "r15 == 0xAA：第二次中断进入并返回后主流程走到末尾"
                                         : "r15 != 0xAA：流程没走到末尾（可能卡在 wait2 等第二次中断）");
 
       chk("intr2-taken",
@@ -319,9 +319,9 @@ module intr_cpu_tb;
             $sformatf("mem[0x3DC]=0x%08X, expect 0xCC: iret was NOT redirected", v_redir));
 
       $display("    寄存器速查: r1=%08X r2=%08X r8=%08X r9=%08X r10=%08X r14=%08X r15=%08X",
-               soc.cu.rf.regs[1], soc.cu.rf.regs[2], soc.cu.rf.regs[8],
-               soc.cu.rf.regs[9], soc.cu.rf.regs[10], soc.cu.rf.regs[14],
-               soc.cu.rf.regs[15]);
+               soc.cu.rf.u_ram.mem[1], soc.cu.rf.u_ram.mem[2], soc.cu.rf.u_ram.mem[8],
+               soc.cu.rf.u_ram.mem[9], soc.cu.rf.u_ram.mem[10], soc.cu.rf.u_ram.mem[14],
+               soc.cu.rf.u_ram.mem[15]);
 
       $display("INTR_CPU SUMMARY: %0d/%0d PASS, %0d FAIL", npass, N, nfail);
       if (nfail == 0)

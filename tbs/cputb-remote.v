@@ -67,7 +67,7 @@ module cputb_remote();
             $fwrite(rsp_fd, "instrs=%0d\n", instr_count);
             $fwrite(rsp_fd, "r0=00000000\n");
             for (ri = 1; ri <= 15; ri = ri + 1)
-              $fwrite(rsp_fd, "r%0d=%h\n", ri, soc.cu.rf.regs[ri]);
+              $fwrite(rsp_fd, "r%0d=%h\n", ri, soc.cu.rf.u_ram.mem[ri]);
             $fwrite(rsp_fd, ".\n");
             $fclose(rsp_fd);
          end
@@ -231,7 +231,7 @@ module cputb_remote();
                   if (rsp_fd) begin
                      $fwrite(rsp_fd, "reg:\n");
                      if (rn==0) $fwrite(rsp_fd, "r0=00000000\n");
-                     else $fwrite(rsp_fd, "r%0d=%h\n", rn, soc.cu.rf.regs[rn]);
+                     else $fwrite(rsp_fd, "r%0d=%h\n", rn, soc.cu.rf.u_ram.mem[rn]);
                      $fwrite(rsp_fd, ".\n");
                      $fclose(rsp_fd);
                   end

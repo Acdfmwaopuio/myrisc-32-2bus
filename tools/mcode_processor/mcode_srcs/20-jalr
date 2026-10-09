@@ -1,5 +1,19 @@
 //计算并存入返回的地址
 mctl_nrst & `alu_op_nop` & `abus_sel_pc` & rf_we;
+//⚠ 空一拍。**别删**：regf 换成双口 BSRAM 之后，端口 A 的读地址和写地址
+//  是**同一根线**（Gowin 的 DP 一个口只有一根地址线，见 rtl-design/rf_dp_ram.v）。
+//  写脉冲那一拍端口 A 的地址会被切成 rd，所以读数寄存器锁存的是 mem[rd]
+//  而不是 mem[rs1]；下一拍 rd1 就是错的，用它算出来的跳转目标会跑到 0。
+//  （实测：删掉这一拍，run_jmp 的 jalr.target 读到 r14=0 而不是 0xB2。）
+//  这一拍让端口 A 的地址回到 rs1，再下一拍 rd1 才重新有效。
+//
+//  ⚠ 这是一条**通用规矩**：任何"一个字里 rf_we、紧接着下一个字用
+//    abus_sel_rd1 / abus_sel_rd2"的指令体都要在中间插空拍。
+//    同拍读 rd1 + rf_we（如 muliu）**没有**这个问题 —— 读数寄存器拿的是
+//    上一拍锁存的旧地址对应的值，那一拍是对的。
+//    目前只有 jalr 是这种"先写后读"的形状：jal 的第二字用的是 simm32，
+//    lui/auipc/lw/lb 的写都在最后一个字。
+mctl_nrst & `alu_op_nop`;
 //pc绝对跳转到偏移地址: pc = rs1 + simm32
 //1 pc = rs1 + simm32
 `alu_op_add` & `abus_sel_rd1` & `bbus_sel_simm32` & `imm_use_rs2` & pc_branch_en & `pc_branch_j`;

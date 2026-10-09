@@ -8,7 +8,7 @@
 //   2. 释放复位，等 r15 == 0xAA（jmp.asm 末尾写的 marker）。
 //   3. **无论是否等到 marker 都全量采样并打印** —— 这两条指令一旦链接地址或
 //      跳转目标算错，流程会乱跑，此时超时反而正是证据，不能直接放弃。
-//   4. 采样全部来自寄存器堆 soc.cu.rf.regs[]（不需要存储器）。
+//   4. 采样全部来自寄存器堆 soc.cu.rf.u_ram.mem[]（不需要存储器）。
 //
 // 波形：+vcd= 指定路径（run_jmp.sh 传 build/jmp.vcd），只导关键信号。
 //
@@ -113,46 +113,46 @@ module jmp_tb;
 
       wait (rst == 0);
 
-      while ((soc.cu.rf.regs[15] !== MARK) && (cyc < MAXC)) begin
+      while ((soc.cu.rf.u_ram.mem[15] !== MARK) && (cyc < MAXC)) begin
          @(posedge clk);
          cyc = cyc + 1;
       end
-      timed_out = (soc.cu.rf.regs[15] !== MARK);
+      timed_out = (soc.cu.rf.u_ram.mem[15] !== MARK);
 
       if (timed_out)
         $display("  !! 未在 %0d 拍内出现 marker 0xAA（流程跑飞或死循环）—— 仍然全量采样", MAXC);
       else
-        $display("    marker (r15=0x%08X) 出现在第 %0d 拍", soc.cu.rf.regs[15], cyc);
+        $display("    marker (r15=0x%08X) 出现在第 %0d 拍", soc.cu.rf.u_ram.mem[15], cyc);
 
       // 链接地址：jal / jalr 各自写入的"下一条指令地址"
-      chk("jal.link",     soc.cu.rf.regs[5],  JAL_LINK_ADDR,  "r5");
-      chk("jalr.link",    soc.cu.rf.regs[9],  JALR_LINK_ADDR, "r9");
+      chk("jal.link",     soc.cu.rf.u_ram.mem[5],  JAL_LINK_ADDR,  "r5");
+      chk("jalr.link",    soc.cu.rf.u_ram.mem[9],  JALR_LINK_ADDR, "r9");
 
       // 跳转目标：能跳过去才有这两个值
-      chk("jal.target",   soc.cu.rf.regs[11], 32'h000000B1,   "r11");
-      chk("jalr.target",  soc.cu.rf.regs[14], 32'h000000B2,   "r14");
+      chk("jal.target",   soc.cu.rf.u_ram.mem[11], 32'h000000B1,   "r11");
+      chk("jalr.target",  soc.cu.rf.u_ram.mem[14], 32'h000000B2,   "r14");
 
       // 返回点：能从目标回到链接地址才有这两个值
-      chk("jal.return",   soc.cu.rf.regs[6],  32'h000000A1,   "r6");
-      chk("jalr.return",  soc.cu.rf.regs[10], 32'h000000A2,   "r10");
+      chk("jal.return",   soc.cu.rf.u_ram.mem[6],  32'h000000A1,   "r6");
+      chk("jalr.return",  soc.cu.rf.u_ram.mem[10], 32'h000000A2,   "r10");
 
       // 陷阱格：正常流程绝不能落到这里
-      chk("trap",         soc.cu.rf.regs[12], 32'h00000000,   "r12");
-      chk("trap",         soc.cu.rf.regs[8],  32'h00000000,   "r8");
+      chk("trap",         soc.cu.rf.u_ram.mem[12], 32'h00000000,   "r12");
+      chk("trap",         soc.cu.rf.u_ram.mem[8],  32'h00000000,   "r8");
 
       // 收尾标志
-      chk("marker",       soc.cu.rf.regs[15], MARK,           "r15");
+      chk("marker",       soc.cu.rf.u_ram.mem[15], MARK,           "r15");
 
       // ---- 定向诊断：链接地址差 4 是最典型的症状 ----
-      if (soc.cu.rf.regs[5] === (JAL_LINK_ADDR + 4))
+      if (soc.cu.rf.u_ram.mem[5] === (JAL_LINK_ADDR + 4))
         $display("    [诊断] r5 == 期望+4：jal 的返回地址用的是已经 +4 过的 pc，不是 past_pc");
-      if (soc.cu.rf.regs[9] === (JALR_LINK_ADDR + 4))
+      if (soc.cu.rf.u_ram.mem[9] === (JALR_LINK_ADDR + 4))
         $display("    [诊断] r9 == 期望+4：jalr 的返回地址用的是已经 +4 过的 pc，不是 past_pc");
 
       $display("    (寄存器速查: r5=%08X r6=%08X r9=%08X r10=%08X r11=%08X r14=%08X r15=%08X)",
-               soc.cu.rf.regs[5], soc.cu.rf.regs[6], soc.cu.rf.regs[9],
-               soc.cu.rf.regs[10], soc.cu.rf.regs[11], soc.cu.rf.regs[14],
-               soc.cu.rf.regs[15]);
+               soc.cu.rf.u_ram.mem[5], soc.cu.rf.u_ram.mem[6], soc.cu.rf.u_ram.mem[9],
+               soc.cu.rf.u_ram.mem[10], soc.cu.rf.u_ram.mem[11], soc.cu.rf.u_ram.mem[14],
+               soc.cu.rf.u_ram.mem[15]);
 
       $display("JMP SUMMARY: %0d/%0d PASS, %0d FAIL", npass, N, nfail);
       if (nfail == 0)

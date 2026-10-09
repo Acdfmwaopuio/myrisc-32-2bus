@@ -83,7 +83,7 @@ module jal_tb;
       #100 rst = 0;
       repeat (2000) @(posedge clk);     // 程序末尾是死循环，跑够时间就行
 
-      r1v = soc.cu.rf.regs[1];
+      r1v = soc.cu.rf.u_ram.mem[1];
       rd32(16'h1000, w1000);
       rd32(16'h1004, w1004);
       rd32(16'h1008, w1008);

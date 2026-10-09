@@ -7,7 +7,7 @@
 //   1. 上电前把 mem.asm 的 hex 预装进 SoC 的 virt_sram（先整块清零）。
 //   2. 释放复位，等 r15 == 0xAA（mem.asm 末尾写的 marker）。
 //   3. 采样：
-//        lui/lw/lb  -> 读寄存器堆 soc.cu.rf.regs[]
+//        lui/lw/lb  -> 读寄存器堆 soc.cu.rf.u_ram.mem[]
 //        sw/sb      -> 读内存 soc.mem.ram.mem[]（不经过 lw，避免互相掩盖）
 //   4. 与期望值比对。
 //
@@ -120,7 +120,7 @@ module mem_tb;
 
       wait (rst == 0);
 
-      while ((soc.cu.rf.regs[15] !== MARK) && (cyc < MAXC)) begin
+      while ((soc.cu.rf.u_ram.mem[15] !== MARK) && (cyc < MAXC)) begin
          @(posedge clk);
          cyc = cyc + 1;
       end
@@ -130,12 +130,12 @@ module mem_tb;
          $display("MEM RESULT: FAIL (timeout waiting marker)");
          $finish;
       end
-      $display("    marker (r15=0x%08X) 出现在第 %0d 拍", soc.cu.rf.regs[15], cyc);
+      $display("    marker (r15=0x%08X) 出现在第 %0d 拍", soc.cu.rf.u_ram.mem[15], cyc);
 
       // lui / lw / lb —— 看寄存器
-      chk("lui", soc.cu.rf.regs[3], 32'h0000F000, "r3");
-      chk("lw",  soc.cu.rf.regs[4], 32'h11223344, "r4");
-      chk("lb",  soc.cu.rf.regs[5], 32'h0000005A, "r5");
+      chk("lui", soc.cu.rf.u_ram.mem[3], 32'h0000F000, "r3");
+      chk("lw",  soc.cu.rf.u_ram.mem[4], 32'h11223344, "r4");
+      chk("lb",  soc.cu.rf.u_ram.mem[5], 32'h0000005A, "r5");
 
       // sw / sb —— 看内存（不经过 lw）
       chk("sw",  memw(16'h0300), 32'h00001234, "mem[0x300]");

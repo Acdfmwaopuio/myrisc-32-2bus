@@ -251,7 +251,7 @@ module autotest_tb;
       ipc_en = 1;                    // 复位释放后开始记拍
 
       // ---- Phase A：等 r15 == 0xAA，抓 r3..r14 ----
-      while ((soc.cu.rf.regs[15] !== MARK_A) && (cyc < MAXC)) begin
+      while ((soc.cu.rf.u_ram.mem[15] !== MARK_A) && (cyc < MAXC)) begin
          @(posedge clk);
          cyc = cyc + 1;
       end
@@ -262,11 +262,11 @@ module autotest_tb;
          $finish;
       end
       for (i = 0; i < NPHA; i = i + 1)
-        got[i] = soc.cu.rf.regs[3 + i];
-      $display("    marker A (r15=0x%08X) 出现在第 %0d 拍", soc.cu.rf.regs[15], cyc);
+        got[i] = soc.cu.rf.u_ram.mem[3 + i];
+      $display("    marker A (r15=0x%08X) 出现在第 %0d 拍", soc.cu.rf.u_ram.mem[15], cyc);
 
       // ---- Phase B：等 r15 == 0xBB，抓 r3..r9 ----
-      while ((soc.cu.rf.regs[15] !== MARK_B) && (cyc < MAXC)) begin
+      while ((soc.cu.rf.u_ram.mem[15] !== MARK_B) && (cyc < MAXC)) begin
          @(posedge clk);
          cyc = cyc + 1;
       end
@@ -277,8 +277,8 @@ module autotest_tb;
          $finish;
       end
       for (i = 0; i < N - NPHA; i = i + 1)
-        got[NPHA + i] = soc.cu.rf.regs[3 + i];
-      $display("    marker B (r15=0x%08X) 出现在第 %0d 拍", soc.cu.rf.regs[15], cyc);
+        got[NPHA + i] = soc.cu.rf.u_ram.mem[3 + i];
+      $display("    marker B (r15=0x%08X) 出现在第 %0d 拍", soc.cu.rf.u_ram.mem[15], cyc);
 
       // ---- 比对 ----
       for (i = 0; i < N; i = i + 1) begin

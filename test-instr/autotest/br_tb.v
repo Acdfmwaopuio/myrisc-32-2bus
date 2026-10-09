@@ -125,20 +125,20 @@ module br_tb;
 
       wait (rst == 0);
 
-      while ((soc.cu.rf.regs[15] !== MARK) && (cyc < MAXC)) begin
+      while ((soc.cu.rf.u_ram.mem[15] !== MARK) && (cyc < MAXC)) begin
          @(posedge clk);
          cyc = cyc + 1;
       end
-      timed_out = (soc.cu.rf.regs[15] !== MARK);
+      timed_out = (soc.cu.rf.u_ram.mem[15] !== MARK);
 
       if (timed_out)
         $display("  !! 未在 %0d 拍内出现 marker 0xAA（流程跑飞或死循环）—— 仍然全量采样", MAXC);
       else
-        $display("    marker (r15=0x%08X) 出现在第 %0d 拍", soc.cu.rf.regs[15], cyc);
+        $display("    marker (r15=0x%08X) 出现在第 %0d 拍", soc.cu.rf.u_ram.mem[15], cyc);
 
       // r3..r14 顺序对应 12 个检查点
       for (i = 0; i < N; i = i + 1)
-        got[i] = soc.cu.rf.regs[3 + i];
+        got[i] = soc.cu.rf.u_ram.mem[3 + i];
 
       for (i = 0; i < N; i = i + 1) begin
          rn = 3 + i;
@@ -157,10 +157,10 @@ module br_tb;
       end
 
       $display("    (寄存器速查: r3..r14 = %08X %08X %08X %08X %08X %08X %08X %08X %08X %08X %08X %08X)",
-               soc.cu.rf.regs[3],  soc.cu.rf.regs[4],  soc.cu.rf.regs[5],
-               soc.cu.rf.regs[6],  soc.cu.rf.regs[7],  soc.cu.rf.regs[8],
-               soc.cu.rf.regs[9],  soc.cu.rf.regs[10], soc.cu.rf.regs[11],
-               soc.cu.rf.regs[12], soc.cu.rf.regs[13], soc.cu.rf.regs[14]);
+               soc.cu.rf.u_ram.mem[3],  soc.cu.rf.u_ram.mem[4],  soc.cu.rf.u_ram.mem[5],
+               soc.cu.rf.u_ram.mem[6],  soc.cu.rf.u_ram.mem[7],  soc.cu.rf.u_ram.mem[8],
+               soc.cu.rf.u_ram.mem[9],  soc.cu.rf.u_ram.mem[10], soc.cu.rf.u_ram.mem[11],
+               soc.cu.rf.u_ram.mem[12], soc.cu.rf.u_ram.mem[13], soc.cu.rf.u_ram.mem[14]);
 
       $display("BR SUMMARY: %0d/%0d PASS, %0d FAIL", npass, N, nfail);
       if (nfail == 0)

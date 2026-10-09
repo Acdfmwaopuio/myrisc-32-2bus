@@ -252,18 +252,18 @@ module timer_cpu_tb;
       end
 
       // ═══ 阶段 C：等 marker（程序读完 COUNT 并落盘之后才写）═══
-      while ((soc.cu.rf.regs[15] !== MARK) && (cyc < MAXC)) begin
+      while ((soc.cu.rf.u_ram.mem[15] !== MARK) && (cyc < MAXC)) begin
          @(posedge clk);
          cyc = cyc + 1;
       end
-      timed_out = (soc.cu.rf.regs[15] !== MARK);
+      timed_out = (soc.cu.rf.u_ram.mem[15] !== MARK);
 
       if (!saw_ready)
         $display("  !! 程序从未写出计数器阶段的握手字（0x3F0 != 0xE1）：中断阶段可能就没跑通");
       else if (timed_out)
         $display("  !! 未在 %0d 拍内出现 marker 0x5A（中断没进来 / 没返回 / 卡在轮询）", MAXC);
       else
-        $display("    marker (r15=0x%02X) 出现在第 %0d 拍", soc.cu.rf.regs[15], cyc);
+        $display("    marker (r15=0x%02X) 出现在第 %0d 拍", soc.cu.rf.u_ram.mem[15], cyc);
 
       $display("    通道 0: CTRL=0x%02X LOAD=%0d COUNT=0x%08X flag=%b",
                soc.tp.u_ch0.ctrl, soc.tp.u_ch0.load,
@@ -280,7 +280,7 @@ module timer_cpu_tb;
       $display("    计数输入: gpio[0]=%b idr[0]=%b ~idr[0]=%b（外部驱动 drv_lo=%b）",
                gpio[0], soc.gpio_idr[0], ~soc.gpio_idr[0], drv_lo);
       $display("    寄存器: r13=%08X r14=%08X r15=%08X",
-               soc.cu.rf.regs[13], soc.cu.rf.regs[14], soc.cu.rf.regs[15]);
+               soc.cu.rf.u_ram.mem[13], soc.cu.rf.u_ram.mem[14], soc.cu.rf.u_ram.mem[15]);
 
       chk("reg-load0",
           (soc.tp.u_ch0.load === LOAD0),
@@ -324,11 +324,11 @@ module timer_cpu_tb;
         note = "单次自动停看到了，但 flag 一直没回到 0 —— ISR 的 W1C 没写进去？";
       chk("ch0-onestop", (seen_onestop && seen_flag_clear), note);
 
-      if ((~timed_out) && (soc.cu.rf.regs[15] === MARK))
+      if ((~timed_out) && (soc.cu.rf.u_ram.mem[15] === MARK))
         note = "r15==0x5A：两个通道的中断都进入、ISR 都 iret 回到主流程";
       else
         note = "r15!=0x5A：流程没跑完（中断没进 / iret 没回来 / 卡在 wait）";
-      chk("done", (~timed_out) && (soc.cu.rf.regs[15] === MARK), note);
+      chk("done", (~timed_out) && (soc.cu.rf.u_ram.mem[15] === MARK), note);
 
       // ═══ 计数阶段（gpio[0] -> IDR -> 反相 -> 定时器）═══
       if (soc.tp.u_ch0.ctrl[3] === 1'b1)

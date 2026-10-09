@@ -6,7 +6,7 @@
 // 工作方式：
 //   1. 上电前把 muldiv.asm 的 hex 预装进 SoC 的 virt_sram（先整块清零）。
 //   2. 释放复位，固定跑 CYCLES 拍（默认 3000，可 +cycles= 覆盖）。
-//   3. 直接读寄存器堆 soc.cu.rf.regs[3..8]，与 expected[] 比对。
+//   3. 直接读寄存器堆 soc.cu.rf.u_ram.mem[3..8]，与 expected[] 比对。
 //      —— 不走内存/不依赖 sw，也不依赖程序能自旋，尽量少引入干扰。
 //
 // 波形：+vcd= 指定路径（run_muldiv.sh 传 build/muldiv.vcd），只导关键信号。
@@ -84,7 +84,7 @@ module muldiv_tb;
       repeat (cycles) @(posedge clk);
 
       for (i = 0; i < N; i = i + 1) begin
-         got = soc.cu.rf.regs[regno[i]];
+         got = soc.cu.rf.u_ram.mem[regno[i]];
          if (got === expected[i]) begin
             npass = npass + 1;
             $display("  PASS  %-6s r%0d got=0x%08X", names[i], regno[i], got);

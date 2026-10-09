@@ -130,13 +130,13 @@ module dma_e2e_tb;
       $display("=== dma_e2e: CPU 程序使用 DMA 的端到端测试 ===");
 
       cyc = 0;
-      while ((soc.cu.rf.regs[15] !== MARK)
+      while ((soc.cu.rf.u_ram.mem[15] !== MARK)
           && (soc.mem.ram.mem[DONE_IDX] !== DONE_MAGIC)
           && (cyc < 200000)) begin
          @(negedge clk);
          cyc = cyc + 1;
       end
-      tmo = (soc.cu.rf.regs[15] !== MARK)
+      tmo = (soc.cu.rf.u_ram.mem[15] !== MARK)
          && (soc.mem.ram.mem[DONE_IDX] !== DONE_MAGIC);
 
       chk("marker", !tmo, "程序跑到末尾（r15=0xAA 或 done magic）");

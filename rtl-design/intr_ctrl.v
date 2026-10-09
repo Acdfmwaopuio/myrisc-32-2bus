@@ -7,7 +7,7 @@
 //   **同拍返回读数据**（主机在拉高 req_valid 的那个 posedge 之后半个周期就能
 //   读到 req_rdata）。代价是模块里同时有 negedge 与 posedge 触发器，而它的
 //   输出（irqs/intr_id/isr_entry）要进 CPU 核 —— 综合后出现
-//   `soc.ic.irqs_DFFNRE_Q*.Q (negedge) → soc.cu.rf.regs (posedge)` 这种
+//   `soc.ic.irqs_DFFNRE_Q*.Q (negedge) → soc.cu.rf.u_ram.mem (posedge)` 这种
 //   cross-edge 路径，fmax 只能按**半个周期**算。
 //
 //   现在整个数据块都挪到 posedge：读出数据比原来晚半个周期，但按
