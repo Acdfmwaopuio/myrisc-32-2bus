@@ -260,7 +260,7 @@ module north_bridge_v2 #
                     MS_TIMER = 5'd27;	// 0xFFFF_EC00  偏移 -0x1400
 
    //========================================================================
-   // 地址译码：**写一次，两个主机各调一次**
+   // 地址译码：**写一次，两个主机各调一次**，而且**没有优先级链**
    //
    // 为什么是 task：它需要在 always @(*) 里复用、而且给出"选中哪个设备"这个
    // 多输出结果 —— always 本身做不到去重，task 是 Verilog 里干这件事的正规
@@ -271,6 +271,24 @@ module north_bridge_v2 #
    // 让 h1 静默译错 —— 这是最典型的"复制粘贴造成的双份真相"。
    //
    // 设备号和槽号都用 localparam，不再写裸字面量（原来是 h0_sel[5] / 5'd28）。
+   //
+   // 为什么可以**并行译码**（2026-10-09，配合总线寄存器片后的关键路径优化）
+   // -------------------------------------------------------------------------
+   //   原来写成 `if / else if / else if`，靠优先级把三段地址空间串起来。
+   //   但三段其实**由 a[31:14] 的几个取值就完全分开了**：
+   //       低 16K    a[31:14] == 18'h0_0000        -> block0
+   //       中 16K    a[31:14] == 18'h0_0001        -> data1-4（再看 a[13:12]）
+   //       高 32K    a[31:15] == 17'h1_FFFF        -> MMIO（再看 a[14:10]）
+   //   三者互斥，所以"选中谁"是三个独立条件的**或**，不是一条优先级链。
+   //   现在一位写一条积项（比较 + 与），深度 2 级，与地址段顺序无关。
+   //
+   //   ⚠ 顺带修掉一处**变量位选**：原来是
+   //       MS_CTL: sel[a[5] ? D_BCTL : D_DMA] = 1'b1;
+   //     它要先算下标、再把下标译回一位（约 2 级 mux 树）才落到 sel 上。
+   //     现在拆成两条常量位赋值：sel[D_DMA] / sel[D_BCTL]，各自一条积项。
+   //
+   //   等价性：三段的判据逐位照抄原来的分支条件（a[31:14] 的 0 / 1 / 全 1），
+   //   未命中三段时 11 位全是 0，与原来的 `default: sel = 0` 一致。
    //========================================================================
    reg [N_DEV-1:0] h0_sel;
    reg [N_DEV-1:0] h1_sel;
@@ -279,26 +297,26 @@ module north_bridge_v2 #
       input  [data_digits - 1:0] a;
       output reg [N_DEV - 1:0]	 sel;
       begin
-         sel = {N_DEV{1'b0}};
-         if (a[31:14] == 18'h0)
-           sel[D_BLOCK0] = 1'b1;			// 16K @0x0000_0000
-         else if ((a[31:15] == 17'h0) && a[14])
-           case (a[13:12])				// data1-4，各 4K @0x0000_4000
-             2'd0:    sel[D_DATA1] = 1'b1;
-             2'd1:    sel[D_DATA2] = 1'b1;
-             2'd2:    sel[D_DATA3] = 1'b1;
-             default: sel[D_DATA4] = 1'b1;
-           endcase
-         else if ((a[31:16] == 16'hFFFF) && a[15])
-           case (a[14:10])				// MMIO 32K，槽号 5 位
-             MS_INTR:  sel[D_INTR]  = 1'b1;
-             MS_USART: sel[D_USART] = 1'b1;
-             MS_GPIO:  sel[D_GPIO]  = 1'b1;
-             MS_CTL:   sel[a[5] ? D_BCTL : D_DMA] = 1'b1;
-             MS_TIMER: sel[D_TIMER] = 1'b1;
-             default:  sel = {N_DEV{1'b0}};
-           endcase
-         // 其余（含 0x0000_8000-0xFFFF_7FFF 空洞）不译码 → 走"错误事务"分支
+         // 低 16K：block0 @0x0000_0000
+         sel[D_BLOCK0] = (a[31:14] == 18'h0_0000);
+
+         // 中 16K：data1-4，各 4K @0x0000_4000
+         sel[D_DATA1]  = (a[31:14] == 18'h0_0001) && (a[13:12] == 2'd0);
+         sel[D_DATA2]  = (a[31:14] == 18'h0_0001) && (a[13:12] == 2'd1);
+         sel[D_DATA3]  = (a[31:14] == 18'h0_0001) && (a[13:12] == 2'd2);
+         sel[D_DATA4]  = (a[31:14] == 18'h0_0001) && (a[13:12] == 2'd3);
+
+         // 高 32K：MMIO，槽号 a[14:10]
+         sel[D_INTR]   = (a[31:15] == 17'h1_FFFF) && (a[14:10] == MS_INTR);
+         sel[D_USART]  = (a[31:15] == 17'h1_FFFF) && (a[14:10] == MS_USART);
+         sel[D_GPIO]   = (a[31:15] == 17'h1_FFFF) && (a[14:10] == MS_GPIO);
+         sel[D_TIMER]  = (a[31:15] == 17'h1_FFFF) && (a[14:10] == MS_TIMER);
+         // 0xFFFF_FC00-0xFC3F 一个槽号里塞了两个设备：a[5]=0 -> dma_ctrl
+         // (0xFC00-0xFC1F)，a[5]=1 -> bus_ctrl_reg (0xFC20-0xFC3F)
+         sel[D_DMA]    = (a[31:15] == 17'h1_FFFF) && (a[14:10] == MS_CTL) && !a[5];
+         sel[D_BCTL]   = (a[31:15] == 17'h1_FFFF) && (a[14:10] == MS_CTL) &&  a[5];
+         // 其余（含 0x0000_8000-0xFFFF_7FFF 空洞）不进任何积项 → 全 0
+         // → 走"错误事务"分支
       end
    endtask
 
@@ -454,7 +472,9 @@ module north_bridge_v2 #
    //   本设计没有总线异常通道，"不给响应"等于主机永远等下去。
    //========================================================================
    // 取第 idx 个设备口的应答。抽成 task 是为了让 decide_resp 的 11 个分支
-   // 各只有一行调用，而不是把同一组赋值抄 11 遍（perr 那边的 assign_perr 同理）。
+   // 各只有一行调用，而不是把同一组赋值抄 11 遍。
+   // （perr 那边原来也用了这个套路，2026-10-09 改成了显式或网络 —— 见下文
+   //   「为什么不再用 parallel_case」，理由正好相反：那里要的是结构可见。）
    // ⚠ 所有入参都走形参，不读任何模块级信号 —— 否则会踩 iverilog `always @(*)`
    //   追不进子程序内部读的那种坑（见上面 decide_resp 的说明）。
    task resp_at;
@@ -521,62 +541,48 @@ module north_bridge_v2 #
    //
    //   ⚠ 两个层次别混了：
    //     * 同一根 viol 向量内部**至多一位**（viol_h*[gi] 都带 h*_sel[gi]，而 sel 是
-   //       one-hot）→ 每个 case 的 11 个分支互斥，可以用 parallel_case 变成 $pmux；
-   //     * h1 与 h0 **之间**是真的优先级（两个向量可以同拍各违一次）→ 外面那个
-   //       `if (!perr_set)` 必须保留，不能一起摊平。
+   //       one-hot）→ 可以直接并行编码，没有先后关系；
+   //     * h1 与 h0 **之间**是真的优先级（两个向量可以同拍各违一次）→ 那个
+   //       2:1 的先后必须留着，不能一起摊平。
+   //
+   // 为什么不再用 `(* parallel_case *) case (1'b1)`（2026-10-09）
+   // -------------------------------------------------------------------------
+   //   原来的写法是 11 个互斥分支 + 每条调用一次 task，靠 `parallel_case`
+   //   属性告诉综合器"可以并成 $pmux 而不是优先级链"。
+   //   问题有两个：一是**依赖工具采纳那条属性**；二是它对不上游的结构分析器
+   //   （scripts/rtl_path_depth.py）和 iverilog 完全不可见
+   //   因此把 11 个分支当成 7 级 OR 级联，把这条路径的深度**高估了约 4 级**，
+   //   在"最长组合路径"榜单上排到了 #6/#10，误导了优化方向。
+   //   现在直接写成显式的或网络：每一位是若干积项的或，深度 = ⌈log4(项数)⌉，
+   //   语义与原来逐位一致，而且**工具和人都能一眼看出它没有优先级**。
    //========================================================================
 
-   // "记一笔违规"只在这一处定义。原来 N_DEV 条分支各自抄三行，
-   // 真正的语义（违规方是 DMA 还是 CPU、设备号是多少）被 11 份重复埋掉，改一处漏一处。
-   // ⚠ 它不读任何模块级信号（只吃自己的入参、只写 perr_*），所以不会踩 iverilog
-   //   `always @(*)` 追不进子程序内部读的那种坑（见上面 decide_resp 的说明）。
-   task assign_perr;
-      input        is_dma;      // 1 = DMA 违规，0 = CPU 违规
-      input [3:0]  dev;         // 违规设备号
+   // 11 路 one-hot -> 4 位设备号。每根输出位是若干项的**或**，四根彼此独立。
+   // 位号与本地设备号一致（0..10），三项以上的或按 LUT4 折成 2 级。
+   function [3:0] enc_dev;
+      input [N_DEV - 1:0] v;
       begin
-         perr_set    = 1'b1;
-         perr_is_dma = is_dma;
-         perr_is_cpu = ~is_dma;
-         perr_dev    = dev;
+         enc_dev[0] = v[1]  | v[3]  | v[5]  | v[7]  | v[9];
+         enc_dev[1] = v[2]  | v[3]  | v[6]  | v[7]  | v[10];
+         enc_dev[2] = v[4]  | v[5]  | v[6]  | v[7];
+         enc_dev[3] = v[8]  | v[9]  | v[10];
       end
-   endtask
+   endfunction
+
+   wire       any_h1 = |viol_h1;
+   wire       any_h0 = |viol_h0;
+   wire [3:0] dev_h1 = enc_dev(viol_h1);
+   wire [3:0] dev_h0 = enc_dev(viol_h0);
 
    always @(*) begin
-      perr_set    = 1'b0;
-      perr_dev    = 4'h0;
-      perr_is_dma = 1'b0;
-      perr_is_cpu = 1'b0;
-      // DMA 违规优先（viol_h1 内部至多一位 → $pmux）
-      (* parallel_case *) case (1'b1)
-        viol_h1[0]:  assign_perr(1'b1, 4'd0);
-        viol_h1[1]:  assign_perr(1'b1, 4'd1);
-        viol_h1[2]:  assign_perr(1'b1, 4'd2);
-        viol_h1[3]:  assign_perr(1'b1, 4'd3);
-        viol_h1[4]:  assign_perr(1'b1, 4'd4);
-        viol_h1[5]:  assign_perr(1'b1, 4'd5);
-        viol_h1[6]:  assign_perr(1'b1, 4'd6);
-        viol_h1[7]:  assign_perr(1'b1, 4'd7);
-        viol_h1[8]:  assign_perr(1'b1, 4'd8);
-        viol_h1[9]:  assign_perr(1'b1, 4'd9);
-        viol_h1[10]: assign_perr(1'b1, 4'd10);
-        default: ;   // 没命中就保持上面的初值（perr_set=0）
-      endcase
-      // ⚠ 这一层优先级必须留着：h0 与 h1 可以同拍各违一次
-      if (!perr_set)
-        (* parallel_case *) case (1'b1)
-          viol_h0[0]:  assign_perr(1'b0, 4'd0);
-          viol_h0[1]:  assign_perr(1'b0, 4'd1);
-          viol_h0[2]:  assign_perr(1'b0, 4'd2);
-          viol_h0[3]:  assign_perr(1'b0, 4'd3);
-          viol_h0[4]:  assign_perr(1'b0, 4'd4);
-          viol_h0[5]:  assign_perr(1'b0, 4'd5);
-          viol_h0[6]:  assign_perr(1'b0, 4'd6);
-          viol_h0[7]:  assign_perr(1'b0, 4'd7);
-          viol_h0[8]:  assign_perr(1'b0, 4'd8);
-          viol_h0[9]:  assign_perr(1'b0, 4'd9);
-          viol_h0[10]: assign_perr(1'b0, 4'd10);
-          default: ;
-        endcase
+      perr_set    = any_h1 | any_h0;
+      perr_is_dma = any_h1;
+      // ⚠ 这一层优先级必须留着：h0 与 h1 可以同拍各违一次，DMA 优先。
+      //   它现在是**一层 2:1**，不是原来的 7 级 OR 链。
+      perr_is_cpu = any_h0 & ~any_h1;
+      // 同上的 2:1：h1 有违规就报 h1 的设备号，否则报 h0 的。
+      // 两个都没有时 any_h1=0 → 取 dev_h0=0，与原来的初值 4'h0 一致。
+      perr_dev    = any_h1 ? dev_h1 : dev_h0;
    end
 
 endmodule
