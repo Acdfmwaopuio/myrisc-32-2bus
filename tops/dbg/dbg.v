@@ -326,6 +326,14 @@ module dbg
 
    reg  [7:0]  stop_reason, stop_code;
    reg  [3:0]  bp_hit_mask;
+   // 断点命中槽位的**快照**（2026-10-09）：见 FSM 里"断点停机拆成两拍"那一段。
+   //   停机那一拍只把命中槽位锁下来，下一拍才用它算 reason/code/mask。
+   //   动机：mc_mpc 是 negedge 寄存器，凡是从它出发到 posedge 触发器的路径
+   //   只有**半个周期**预算，而 bp_sel -> bp_type[] -> bp_reason 那段（约 3 级）
+   //   本来就在这条跨沿路径上。
+   reg  [1:0]  bp_sel_r;
+   reg  [3:0]  bp_mask_r;
+   reg         bp_snap;
    reg         evt_pending;
    reg  [31:0] hit_pc, hit_addr, hit_data;
 
@@ -410,8 +418,23 @@ module dbg
    assign bp_any = |bp_match;
    assign bp_sel = bp_match[0] ? 2'd0 : bp_match[1] ? 2'd1 :
                    bp_match[2] ? 2'd2 : 2'd3;
-   wire [7:0] bp_reason = (bp_type[bp_sel] == BP_PC) ? R_BP_PC :
-                          (bp_type[bp_sel] == BP_WR) ? R_WP_WRITE : R_WP_READ;
+
+   // 槽类型 -> 停机原因。它只吃**配置寄存器** bp_type，与 mpc 无关，
+   // 所以四个槽先各算一份，bp_reason 就只剩"按 bp_sel_r 选一个"这一级。
+   // 原来写的是 bp_type[bp_sel]（变量下标 = 一次 4:1 读）再比较，
+   // 那 2 级正好压在 mc_mpc 那条**只有半周期**的跨沿路径上。
+   function [7:0] rsn_of;
+      input [1:0] t;
+      begin
+         rsn_of = (t == BP_PC) ? R_BP_PC :
+                  (t == BP_WR) ? R_WP_WRITE : R_WP_READ;
+      end
+   endfunction
+
+   wire [7:0] bp_reason = (bp_sel_r == 2'd0) ? rsn_of(bp_type[0]) :
+                          (bp_sel_r == 2'd1) ? rsn_of(bp_type[1]) :
+                          (bp_sel_r == 2'd2) ? rsn_of(bp_type[2]) :
+                                               rsn_of(bp_type[3]);
 
    //========================================================================
    // 状态字（STAT / 异步事件的 data）
@@ -579,6 +602,9 @@ module dbg
         rm_tmo_max  <= 32'h0;
         stop_code   <= 8'h0;
         bp_hit_mask <= 4'h0;
+        bp_sel_r    <= 2'h0;
+        bp_mask_r   <= 4'h0;
+        bp_snap     <= 1'b0;
         evt_pending <= 1'b0;
         hit_pc      <= 32'h0;
         hit_addr    <= 32'h0;
@@ -646,10 +672,28 @@ module dbg
            end
            else if (bp_any) begin
               // ② 断点 / watchpoint 命中
+              //
+              // ⚠ 这里**拆成两拍**（2026-10-09）。这一拍只做两件事：
+              //     1) **控制动作**（rm/evt/hit_*/wp_armed）—— 它只依赖 bp_any，
+              //        离 mc_mpc 只有 ~5 级；
+              //     2) 把"命中的是哪个槽"**锁**下来。
+              //   而 stop_reason / stop_code / bp_hit_mask 要走
+              //   bp_sel -> bp_type[] -> bp_reason 那一套，全部留到下一拍
+              //   （见下面 `if (bp_snap)`）。
+              //
+              //   为什么要拆：mc_mpc 是 **negedge** 寄存器，从它出发到 posedge
+              //   触发器的路径只有**半个周期**预算。拆之前这条链是 12 级
+              //   （bp 锥 8 级 + 状态机 case/if 折进 D 的 4 级），
+              //   在 60MHz 下等于要 8.33ns；拆之后跨沿只剩到 bp_any / bp_sel_r，
+              //   剩下的 reason/code/mask 全变成 posedge->posedge 的整周期路径。
+              //
+              //   为什么晚一拍拿到的是**同一组值**：下一拍 rm 已经是 RM_STOP，
+              //   CPU 的 ce 被拉低、mpc 冻住，所以 bp_sel/bp_match 也就冻住了；
+              //   何况这两个值是被显式锁进 bp_sel_r/bp_mask_r 的，与冻不冻无关。
               rm            <= RM_STOP;
-              stop_reason   <= bp_reason;
-              stop_code     <= {6'h0, bp_sel};
-              bp_hit_mask   <= bp_match;
+              bp_sel_r      <= bp_sel;
+              bp_mask_r     <= bp_match;
+              bp_snap       <= 1'b1;
               evt_pending   <= 1'b1;
               hit_pc        <= dbg_past_pc;
               hit_addr      <= cpu_req_addr;
@@ -704,6 +748,19 @@ module dbg
                 default: ;   // RM_RUN：只有断点/看门狗/打断能停下来
               endcase
            end
+        end
+
+        //---------------- 断点停机后的下一拍：抄观察字段 ----------------
+        //   放在执行控制块**之后**，所以它覆盖上面任何一支对这几个字段的赋值。
+        //   代价只有 1 拍，而且**看不见**：这几个字段是纯观察量（进 status_word，
+        //   异步事件帧还要等 idle_cnt >= evt_idle_max 才组装，那是几十~几百拍）。
+        //   收益：mc_mpc -> ... -> bp_reason -> 状态机 case/if mux 那一整段
+        //   从"跨沿的半周期路径"变成"锁存后按整周期走"。
+        if (bp_snap) begin
+           stop_reason <= bp_reason;
+           stop_code   <= {6'h0, bp_sel_r};
+           bp_hit_mask <= bp_mask_r;
+           bp_snap     <= 1'b0;
         end
 
         //---------------- 命令状态机 ----------------
