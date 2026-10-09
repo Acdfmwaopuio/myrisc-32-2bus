@@ -32,7 +32,7 @@ RTL_SRCS=(
   "$ROOT/rtl-design/pcptr.v"
   "$ROOT/rtl-design/cpu_2bus_ver.v"
   "$ROOT/rtl-design/instr_reg.v"
-  "$ROOT/rtl-design/rf_dp_ram.v"
+  "$ROOT/rtl-design/rf_ram_2r1w.v"
   "$ROOT/rtl-design/regf.v"
   "$ROOT/rtl-design/mcode_ctrl_v2.v"
   "$ROOT/rtl-design/soc_v2.v"

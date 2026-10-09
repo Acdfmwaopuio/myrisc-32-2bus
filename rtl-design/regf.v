@@ -35,10 +35,10 @@ module regf#
    parameter	 r0_value = 0;
 
    // ==========================================================================
-   // 寄存器堆 —— 双口 BSRAM（2026-10-09）
+   // 寄存器堆 —— 2 读 1 写，落 BSRAM（2026-10-09）
    //
-   // 存储本体在 rf_dp_ram.v（独立的、可单独综合的模块）。这里只做三件事：
-   // 地址 mux、写使能、把读结果引出来。
+   // 存储本体在 rf_ram_2r1w.v（独立的、可单独综合的模块）。这里只做三件事：
+   // 读地址 mux、写使能、把读结果引出来。
    //
    // 为什么换：原来 `reg [31:0] regs [1:15]` + 3 个**组合**读口，yosys 按
    //   lutrams.txt 的 `port ar "R" {}` 推断成 24 个 RAM16SDP4。而一个
@@ -49,46 +49,52 @@ module regf#
    //
    // ⚠ 光"把读打一拍"**不足以**落 BSRAM：yosys 的 memory_libmap 面对 16 深
    //   × 32 位的小存储，自动挑的是分布式 RAM（cost 4 vs 128），得靠
-   //   rf_dp_ram.v 里那个 `(* ram_style = "block" *)` 强制。
+   //   rf_ram_2r1w.v 里那个 `(* ram_style = "block" *)` 强制。
    //
-   // 三件事必须同时成立（细节见 rf_dp_ram.v 顶部）：
+   // 三件事（细节见 rf_ram_2r1w.v 顶部）：
    //   1. 读口是同步的（BSRAM 的读就是同步的）；
    //   2. 数组含地址 0，且 0 号永不写入因而恒 0 —— 这样读通路里没有
    //      `(ra==0)?0:` 那个 mux（对同步读口来说它还得配上一拍的地址才对得上）；
-   //   3. **端口 A 的读写共用同一个地址**（`portA_addr`）。Gowin 的 DP 只有
-   //      两个口，一个口只有一根地址线。写和读从来不在同一拍需要各自的地址
-   //      （微码是先读后写），所以这个 mux 是安全的。
+   //   3. 读地址与写地址**各自独立**。硬件的 SDP 口就是两根线，不需要共址；
+   //      旧版强行共址（`portA_addr = we_int ? wa : ra1`）反而造出
+   //      "写完紧接着读 rd1 会拿到 mem[wd]"的坑。实测证明共址对综合结果
+   //      毫无影响（yosys 一律按 SDP 映射），纯粹是白加的负担。
    //
    // 代价 / 收益：
    //   - RAM16SDP4 24 → 0，释放 24 个整 SLICE（约 192 个 LUT 位 + 144 个 DFF 位）
-   //   - 占 2 个 BSRAM（32 位宽要拆成 18+14 两片）；全片 46 个，本用 26 个
+   //   - 占 2 个 SDPX9B（每个 36 位口，装 32 位；2 个读口 ⇒ 数组复制 2 份、
+   //     写口广播）。全片 46 个 BSRAM，本设计另用 26 个（主 RAM 与微码）
    //   - 读数据晚一拍。微码不用改：地址取自 IR，IR 在取指 b1 就写好了，
    //     BSRAM 在 b3→body0 那个沿上锁存 id_rs1，body0 拿到的正好是新指令的值。
    //     但 dbg.v 的 RREG / WREG 回读 / REGDMP 各要多等一拍（见 dbg.v）。
-   //   - 写完的下一拍 rd1 会变成 regs[wa]，微码不要在紧跟着写的那一拍用 rd1。
    // ==========================================================================
 
    // 有效写脉冲。地址 0 不写 —— 0 号条目就靠这个恒为 0。
    wire we_int = ce & we & (wa != 0);
 
-   // 端口 A 的地址：调试器优先，其次写，最后才是 CPU 的读地址。
-   wire [regA_bitwide_msb_pos:0] ra1_eff    = dbg_sel ? regA : ra1;
-   wire [regA_bitwide_msb_pos:0] portA_addr = we_int  ? wa   : ra1_eff;
+   // 读地址 1：调试器优先，否则 CPU 的 rs1。
+   //   ⚠ 这里**不再**和写地址共用一根线。旧版为了迎合"端口 A 读写共址"的
+   //   DP 形状写成 `portA_addr = we_int ? wa : ra1_eff`，结果写脉冲那一拍
+   //   读数寄存器锁存的是 mem[wa] 而不是 mem[rs1] —— 下一拍 rd1 就是错的，
+   //   逼着微码 20-jalr 插了一拍空拍躲它。实测（/tmp/sdpexp）证明那个 mux
+   //   对综合结果毫无影响：yosys 一律按 SDP 映射，读地址本来就是独立的一根线。
+   wire [regA_bitwide_msb_pos:0] ra1_eff = dbg_sel ? regA : ra1;
 
-   rf_dp_ram #(
+   rf_ram_2r1w #(
 	       .DW (data_msb),
 	       .AW (regA_bitwide)
 	       ) u_ram (
 			.clk    (clk),
 			.we     (we_int),
-			.addr_a (portA_addr),
-			.wd     (wd),
-			.addr_b (ra2),
-			.rda    (rd1),
-			.rdb    (rd2)
+			.waddr  (wa),
+			.wdata  (wd),
+			.raddr1 (ra1_eff),
+			.raddr2 (ra2),
+			.rdata1 (rd1),
+			.rdata2 (rd2)
 			);
 
-   // 调试口复用端口 A 的读数据（DM 读寄存器堆时 rd1 没人用）。
+   // 调试口复用读口 1（DM 读寄存器堆时 rd1 没人用）。
    assign regV = rd1;
 
 `ifdef test
