@@ -424,17 +424,48 @@ assign bbus = bus[1];
    // 停机期间这些值静止，所以"逐个慢慢读"不会互相不一致，不需要快照寄存器组。
    // ⚠ 唯一例外是 0x16 的 ALU flag：它们是纯组合的活信号，单独存了快照
    //   （见上面 alu_flags 那一节）。
+   //
+   // 0x12 / 0x17 的 mpc 派生字段打一拍（2026-10-09）
+   // -------------------------------------------------------------------------
+   //   `mc_mpc` 是**negedge** 寄存器（微码控制字必须在 posedge 工作沿上稳定，
+   //   见 mcode_ctrl_v2.v），而调试模块（DM）整个跑在 posedge 上。mc_mpc 直接
+   //   进这个组合 mux 就形成一条 **negedge → posedge** 路径 —— 它只有半个周期
+   //   预算。实测这就是 nextpnr 报的那条临界路径，而且比它更长的一条是
+   //         mc.mpc(neg) -> interrupt_pending -> dbg_val mux -> dbg_state
+   //                     -> byte_sel -> dm.s_cur / dm.tx_data
+   //   14 级，等效 28 级整周期，把跨沿那条锥顶到了榜首。
+   //
+   //   这两条都**只服务调试读回**，所以在这里各打一拍、只喂给 dbg_val 的 mux：
+   //     1) 停机时 mpc 被 ce 冻住，寄存副本与组合值**逐位相同** —— 零语义变化；
+   //     2) 运行中（PC 采样，doc §3.4）只晚一拍，采样本来就是统计性的。
+   //   ⚠ 真正的 `interrupt_pending`（喂微码控制器做中断检测）**一个字都不动**，
+   //     这里只是给它存了一份**只给调试口读**的副本。
+   //   打完这一拍后，这个 mux 里不再有任何 negedge 来源，整条读回锥变成
+   //   posedge → posedge；剩下的跨沿路径只有
+   //     mc.mpc -> pc_bnd -> bp_* -> dm.stop_reason（8 级，等效 16），
+   //   已经低于最长的同沿路径（21 级），不再是约束。
    //========================================================================
+   reg [11:0] dbg_mpc_r;
+   reg        dbg_intr_pending_r;
+   always@(posedge clk)
+     if(rst) begin
+        dbg_mpc_r          <= 12'h0;
+        dbg_intr_pending_r <= 1'b0;
+     end else begin
+        dbg_mpc_r          <= mc_mpc;
+        dbg_intr_pending_r <= interrupt_pending;
+     end
+
    always@(*) begin
       case (dbg_idx)
 	8'h10:   dbg_val = pc_pointing;                       // PC（下一条取指地址）
 	8'h11:   dbg_val = past_pc;                           // CUR_PC（当前指令地址）
-	8'h12:   dbg_val = {20'h0, mc_mpc};
+	8'h12:   dbg_val = {20'h0, dbg_mpc_r};          // mpc 的 posedge 副本，见上
 	8'h13:   dbg_val = {24'h0, mc_opcode};
 	8'h14:   dbg_val = mc_ctrl_signal;                    // 当前微指令控制字
 	8'h15:   dbg_val = ir_instruct_out;                   // 当前指令字
 	8'h16:   dbg_val = {26'h0, alu_flags};                // 快照，见上面 alu_flags
-	8'h17:   dbg_val = {29'h0, is_ifetch, isr_running, interrupt_pending};
+	8'h17:   dbg_val = {29'h0, is_ifetch, isr_running, dbg_intr_pending_r};
 	8'h18:   dbg_val = iret_addr_in;                      // 真身在 intr_ctrl 的 MMIO 0x3E0
 	8'h19:   dbg_val = data_temp[0];
 	8'h1A:   dbg_val = data_temp[1];
