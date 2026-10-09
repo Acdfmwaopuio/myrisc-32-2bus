@@ -536,16 +536,32 @@ class Analyzer:
         #   整条 alu_res -> 地址 -> 设备回读 -> 总线 -> ALU 的链会连成一个假环。
         #   所以：**时钟块里的赋值一律算寄存器**，只有函数/任务内联出来的
         #   __Vfunc_/__Vtask_ 临时量例外（它们是喂给触发器的纯组合逻辑）。
+        # ⚠ 守卫条件对**时序**赋值同样重要，必须一起算出来（见下面 sequential 分支）。
+        #   原来是只在组合分支里算的，等于把时钟块的 if/case 条件整个丢掉。
+        terms, tail = self._ctx_terms(ctx)
         for nm in names:
             is_tmp = nm.startswith('__Vfunc_') or nm.startswith('__Vtask_')
             sequential = clocked and (stmt.get('type') == 'ASSIGNDLY' or not is_tmp)
             if sequential:
                 self.seq_vars.add(nm)
-                self.seq_endpoints.append((nm, rhs, True, stmt, edge))
+                # ⚠⚠ 守卫条件必须跟着终点一起记（2026-10-09，第三次校准）
+                # ------------------------------------------------------------
+                #   `always @(posedge clk) if (c) q <= d;` 综合出来不是"d 进 q"，
+                #   而是 **q 带一个 CE 脚 = c**。所以进 q 的时序路径是
+                #         max( d 的路径 , c 的路径 )
+                #   —— 这正是 yosys 的 opt_dff 系列会做的事。
+                #
+                #   原来这里只记 rhs、把 ctx 丢了，于是"D 很短但 enable 很长"的
+                #   寄存器深度被算成 ≈0。nextpnr 前后报过的**三条**真临界路径
+                #   全都栽在这上面：
+                #       soc.cu.pc.data.CE        （分支条件折进 PC 使能）
+                #       soc.dm.stop_reason       （dbg_mpc != mpc_prev 等条件）
+                #       soc.cu.au.div_unit.quotient.CE（除法器的收商条件）
+                #   修复后它们才会第一次出现在排行里。
+                self.seq_endpoints.append((nm, rhs, True, stmt, edge, terms, tail))
                 if edge:
                     self.seq_edge[nm] = edge
             else:
-                terms, tail = self._ctx_terms(ctx)
                 # 部分位写入（sel[X]=1 / mem[a][7:0]=v）读到自己时不能算依赖：
                 # 各 bit 是独立的，综合出来是并列的，串起来会造出不存在的链
                 # 和一个假的自环（solve 不收敛就是这么来的）。
@@ -859,6 +875,20 @@ class Analyzer:
             best = (best[0], (self._mk('src', name + '[..]', '', 0),) + best[1])
         return best
 
+    def explain_drv(self, rhs, terms, tail, memo, ign=None):
+        """带**守卫条件**的时序终点求值：max(rhs 的链路, 各条件 的链路)。
+
+        与 drv_depth() 是同一个式子的"带链路"版本 —— drv_depth 用在不打链路的
+        不动点（solve）里，这个用在排行（top_paths）里。两个必须保持一致，
+        否则 solve 出来的 cdepth 和 explain 报的深度会打架。"""
+        b, c = self.explain(rhs, set(), memo, ign)
+        b += tail
+        for cond, sh in terms:
+            vb, vc = self.explain(cond, set(), memo, ign)
+            if vb + sh > b:
+                b, c = vb + sh, vc
+        return b, c
+
     def pretty_loc(self, n):
         loc = n.get('loc') or ''
         if not loc or ',' not in loc:
@@ -896,12 +926,12 @@ class Analyzer:
         bp_reason 那条 11 级，跨沿那条根本轮不到出头。"""
         memo_same, memo_cross = {}, {}
         rows = []
-        for nm, rhs, _, stmt, cap in self.seq_endpoints:
+        for nm, rhs, _, stmt, cap, terms, tail in self.seq_endpoints:
             if cap is None:
                 self.src_allow = None            # 沿未知：不过滤，按同沿处理
             else:
                 self.src_allow = {cap, None}     # 同沿寄存器 + 沿未知的输入口
-            d, chain = self.explain(rhs, set(), memo_same)
+            d, chain = self.explain_drv(rhs, terms, tail, memo_same)
             cross = False
             # ⚠ "有没有起点"必须在**选桶的时候**判，不能等选完再判：
             #   源全被屏蔽时，纯常量喂出来的逻辑照样能把各级算子累加出一个很大的
@@ -912,7 +942,7 @@ class Analyzer:
                 d, chain = 0, ()
             if edge_penalty and cap:
                 self.src_allow = {'neg' if cap == 'pos' else 'pos'}
-                d2, ch2 = self.explain(rhs, set(), memo_cross)
+                d2, ch2 = self.explain_drv(rhs, terms, tail, memo_cross)
                 self.src_allow = None
                 if _has_src(ch2) and 2 * d2 > d:
                     d, chain, cross = d2, ch2, True
