@@ -50,6 +50,22 @@ module myrisc32_soc#
    wire        h1_req_ready, h1_req_done;
    wire [31:0] h1_req_rdata;
 
+   // ---- 北桥主机口的**另一侧**（-D BUS_PIPE 时中间夹一层寄存器片）----
+   //   命名：h?_req_* 靠主机（CPU/DM/DMA），h?d_* 靠北桥。
+   //   不插片子时两组之间只是 assign 别名，行为逐位不变。
+   wire        h0d_req_valid, h0d_req_we;
+   wire [31:0] h0d_req_addr, h0d_req_wdata;
+   wire [3:0]  h0d_req_byte_en;
+   wire        h0d_req_ready, h0d_req_done;
+   wire [31:0] h0d_req_rdata;
+   wire        h0d_nodev, h0d_viol;
+
+   wire        h1d_req_valid, h1d_req_we;
+   wire [31:0] h1d_req_addr, h1d_req_wdata;
+   wire [3:0]  h1d_req_byte_en;
+   wire        h1d_req_ready, h1d_req_done;
+   wire [31:0] h1d_req_rdata;
+
    // ---- 所有权 / 违规（see doc/dma-design.md §4.2 / §5.2）----
    wire [15:0] own;                              // 位号 = 设备号
    wire        perr_set, perr_is_dma, perr_is_cpu;
@@ -206,6 +222,73 @@ module myrisc32_soc#
    assign h0_req_wdata   = dbg_stop ? dbg_req_wdata   : cpu_req_wdata;
    assign h0_req_byte_en = dbg_stop ? dbg_req_byte_en : cpu_req_byte_en;
 
+   //========================================================================
+   // 总线寄存器片：切点在「主机（CPU/DM/DMA）↔ 北桥主机口」之间。
+   //
+   // 目的：切断"设备读 mux → 主机"那条组合通路（fmax 关键路径候选）。
+   // ⚠ 必须是**对称**的整条事务缓冲，不能只给 ready/done/rdata 打拍 ——
+   //   理由与两个失败变体的实测见 rtl-design/bus_reg_slice.v 文件头，以及
+   //   agent/握手总线协议.md 的「陷阱」一节。
+   //
+   // ⚠ 代价：每个总线事务 +2 拍（取指 / load / store / DMA 全受影响），IPC 会掉。
+   //   所以默认**不打开**；要 A/B：
+   //     make -C tops/dbg user_flags="-D USE_MULDIV -D BUS_PIPE"
+   //     EXTRA_DEFS="-D BUS_PIPE" bash test-instr/autotest/run.sh
+   //========================================================================
+`ifdef BUS_PIPE
+   bus_reg_slice slice0(
+      .clk(clk), .rst(rst),
+      .u_req_valid(h0_req_valid), .u_req_we(h0_req_we),
+      .u_req_addr(h0_req_addr),   .u_req_wdata(h0_req_wdata),
+      .u_req_byte_en(h0_req_byte_en),
+      .u_req_ready(h0_req_ready), .u_req_done(h0_req_done),
+      .u_req_rdata(h0_req_rdata),
+      .u_req_nodev(h0_nodev),     .u_req_viol(h0_viol),
+      .d_req_valid(h0d_req_valid), .d_req_we(h0d_req_we),
+      .d_req_addr(h0d_req_addr),   .d_req_wdata(h0d_req_wdata),
+      .d_req_byte_en(h0d_req_byte_en),
+      .d_req_ready(h0d_req_ready), .d_req_done(h0d_req_done),
+      .d_req_rdata(h0d_req_rdata),
+      .d_req_nodev(h0d_nodev),     .d_req_viol(h0d_viol));
+
+   // h1（DMA）没有 nodev/viol 旁路，那两个口空着 / 接 0
+   bus_reg_slice slice1(
+      .clk(clk), .rst(rst),
+      .u_req_valid(h1_req_valid), .u_req_we(h1_req_we),
+      .u_req_addr(h1_req_addr),   .u_req_wdata(h1_req_wdata),
+      .u_req_byte_en(h1_req_byte_en),
+      .u_req_ready(h1_req_ready), .u_req_done(h1_req_done),
+      .u_req_rdata(h1_req_rdata),
+      .u_req_nodev(),             .u_req_viol(),
+      .d_req_valid(h1d_req_valid), .d_req_we(h1d_req_we),
+      .d_req_addr(h1d_req_addr),   .d_req_wdata(h1d_req_wdata),
+      .d_req_byte_en(h1d_req_byte_en),
+      .d_req_ready(h1d_req_ready), .d_req_done(h1d_req_done),
+      .d_req_rdata(h1d_req_rdata),
+      .d_req_nodev(1'b0),          .d_req_viol(1'b0));
+`else
+   // 默认：主机口与北桥**直连**，逐位等价于加片之前
+   assign h0d_req_valid   = h0_req_valid;
+   assign h0d_req_we      = h0_req_we;
+   assign h0d_req_addr    = h0_req_addr;
+   assign h0d_req_wdata   = h0_req_wdata;
+   assign h0d_req_byte_en = h0_req_byte_en;
+   assign h0_req_ready    = h0d_req_ready;
+   assign h0_req_done     = h0d_req_done;
+   assign h0_req_rdata    = h0d_req_rdata;
+   assign h0_nodev        = h0d_nodev;
+   assign h0_viol         = h0d_viol;
+
+   assign h1d_req_valid   = h1_req_valid;
+   assign h1d_req_we      = h1_req_we;
+   assign h1d_req_addr    = h1_req_addr;
+   assign h1d_req_wdata   = h1_req_wdata;
+   assign h1d_req_byte_en = h1_req_byte_en;
+   assign h1_req_ready    = h1d_req_ready;
+   assign h1_req_done     = h1d_req_done;
+   assign h1_req_rdata    = h1d_req_rdata;
+`endif
+
    // ---- CPU 一律吃自由时钟，停走由 `cpu_ce` 决定 ----
    //   P3 之前这里是 `wire cpu_clk = clk | dbg_stop`（门控时钟），现在整条撤掉。
    //   为什么换（doc §3.1b）：
@@ -276,18 +359,18 @@ module myrisc32_soc#
 		   .clk(clk), .rst(rst),
 
 		   // ---- 主机口 0：CPU / DM ----
-		   .h0_req_valid(h0_req_valid), .h0_req_we(h0_req_we),
-		   .h0_req_addr(h0_req_addr),   .h0_req_wdata(h0_req_wdata),
-		   .h0_req_byte_en(h0_req_byte_en),
-		   .h0_req_ready(h0_req_ready), .h0_req_done(h0_req_done),
-		   .h0_req_rdata(h0_req_rdata),
+		   .h0_req_valid(h0d_req_valid), .h0_req_we(h0d_req_we),
+		   .h0_req_addr(h0d_req_addr),   .h0_req_wdata(h0d_req_wdata),
+		   .h0_req_byte_en(h0d_req_byte_en),
+		   .h0_req_ready(h0d_req_ready), .h0_req_done(h0d_req_done),
+		   .h0_req_rdata(h0d_req_rdata),
 
 		   // ---- 主机口 1：DMA ----
-		   .h1_req_valid(h1_req_valid), .h1_req_we(h1_req_we),
-		   .h1_req_addr(h1_req_addr),   .h1_req_wdata(h1_req_wdata),
-		   .h1_req_byte_en(h1_req_byte_en),
-		   .h1_req_ready(h1_req_ready), .h1_req_done(h1_req_done),
-		   .h1_req_rdata(h1_req_rdata),
+		   .h1_req_valid(h1d_req_valid), .h1_req_we(h1d_req_we),
+		   .h1_req_addr(h1d_req_addr),   .h1_req_wdata(h1d_req_wdata),
+		   .h1_req_byte_en(h1d_req_byte_en),
+		   .h1_req_ready(h1d_req_ready), .h1_req_done(h1d_req_done),
+		   .h1_req_rdata(h1d_req_rdata),
 
 		   // ---- 所有权 / 违规上报 ----
 		   .own(own),
@@ -298,7 +381,7 @@ module myrisc32_soc#
 		   // DM 就在 h0（见下面那个 mux），所以它拿到的就是"CPU 这一笔成不成"。
 		   // 有了这两根线，DM 不必再自己拿一个地址上界去猜"什么是已分配"，
 		   // 于是内存和 MMIO 完全平等（tops/dbg/dbg.v 文件头的"安全规则"）。
-		   .h0_nodev(h0_nodev), .h0_viol(h0_viol),
+		   .h0_nodev(h0d_nodev), .h0_viol(h0d_viol),
 
 		   // ---- 设备 0：block0（16K）----
 		   .d0_valid(b0_valid), .d0_we(b0_we), .d0_byte_en(b0_byte_en),

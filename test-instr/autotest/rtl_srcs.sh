@@ -43,6 +43,8 @@ RTL_SRCS=(
   "$ROOT/rtl-design/alu.v"
   "$ROOT/rtl-design/div32.v"
   "$ROOT/rtl-design/mul32.v"
+  # 总线寄存器片（-D BUS_PIPE 启用；不开也照样解析，零代价）
+  "$ROOT/rtl-design/bus_reg_slice.v"
   "$ROOT/rtl-design/wide_ram.v"
   "$ROOT/rtl-design/ram_win_adapter.v"
   # ---- 设备（devices/ 下）----
