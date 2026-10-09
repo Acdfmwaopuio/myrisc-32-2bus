@@ -41,6 +41,50 @@
 #   5) `sel = 0; sel[X] = 1` 这种**部分位写入**读到自己时不算依赖（各 bit 独立），
 #      否则会造出假自环 + 假的长链。
 #
+# 2026-10-09 校准：两个系统性偏差（改动都在这两个方向上）
+# ------------------------------------------------
+#   起因：这个脚本把 nextpnr 报的**真瓶颈排到了 #23**，据此做的优化决策全错。
+#   对完 nextpnr 的输出，偏差正好是两个：
+#
+#   A) **不区分时钟沿** —— 原来只判断"是不是时钟块"，把 POS/NEG 扔了。
+#      FPGA 里跨沿路径只有**半个周期**预算：
+#          同沿 pos->pos / neg->neg : T
+#          跨沿 pos->neg / neg->pos : T/2   → 等效 2 倍延迟
+#      漏掉它，所有跨沿路径被系统性低估一半。
+#      实测：nextpnr 的真临界路径是
+#          soc.cu.mc.mpc(neg) -> soc.dm.rm_cnt/rm_code -> soc.dm.stop_reason(pos)
+#      8.08 ns，1/(2×8.08ns) = 61.85 MHz，与 nextpnr 输出逐位吻合。
+#      现在每条路径都标出 [起点沿▸终点沿]，并按 ×2 折算成"等效整周期深度"。
+#      `--no-edge` 可关掉，用于 A/B 对照。
+#
+#      ⚠ 罚必须**在路径搜索里面**生效，不能"先求全局最长路、再看它的起点属于
+#        哪个沿"：跨沿的**短**路径完全可能比同沿的长路径更紧。所以每个终点分
+#        两桶各自独立求最长（同沿桶 / 跨沿桶），再取
+#            eff = max( d_同沿 , 2 × d_跨沿 )
+#        用 Analyzer._src_blocked 把不属于本桶的起点屏蔽掉。
+#
+#   B) **把可结合/交换的线性链按每节点一级算** —— 综合器对 &/|/^ 建的是
+#      **平衡树**（N 个叶子 → ceil(log2 N) 级），与 AST 怎么嵌套无关。
+#      Verilator 的 Dfg 会把 `case` 的互斥分支合并成一串线性 OR，于是 14 路
+#      操作数总线 mux 被算成 8 级以上，长期霸占榜首。见 assoc_leaves()。
+#
+#   两个偏差的量化效果（同一棵树，-DDBG -DBUS_PIPE -DUSE_MULDIV -DUSE_USART）：
+#      终点                校准前   校准后
+#      cu_iret_addr         24       21（同沿）
+#      slice0/1.state       23       19（同沿）
+#      bctl.p_mem           12       11（同沿，第 16 位）
+#      dm.s_cur / tx_data   23       14 → 跨沿，等效 28 → **#1/#2**
+#      dm.stop_reason       11（#23） 8  → 跨沿，等效 16 → #10
+#
+#   顺带修掉的三个真 bug（都会让"起点"认不出来，进而让 A) 失效）：
+#     * explain_var/explain_arr 原来先塞一个"变量自己当源"的默认值，再靠
+#       `b > best[0]` 去顶 —— 被屏蔽的驱动深度很负，永远顶不掉那个 0，
+#       于是变量把自己报成源，屏蔽形同虚设。改成从 None 起、只由驱动决定。
+#     * ARRAYSEL 主干用的是 `if b > base`，路径**直接从一个寄存器出发**时
+#       b == base == 0，带源名字的那条链会被丢掉。
+#     * explain 的 memo 原来只按节点 id 做键，而 src_allow 是逐终点变的，
+#       结果会跨终点泄漏。现在键里带上 src_allow。
+#
 # 与综合结果的交叉验证：tops/dbg/build/pnr_uart_muldiv.log 里有一条 nextpnr 的
 # 真临界路径（soc.cu.alu_res -> ram_win_adapter -> dma -> rf.regs mux -> ALU ->
 # 乘法 product_low），本脚本对当前默认构建给出的头名同样穿过
@@ -89,6 +133,26 @@ BITWISE = {'AND', 'OR', 'XOR', 'NOT', 'LOGAND', 'LOGOR', 'LOGNOT', 'XNOR', 'NAND
 WIRELIKE = {'CONCAT', 'EXTEND', 'REPLICATE', 'CAST', 'SEL', 'COND'}
 CMP = {'EQ', 'NEQ', 'GT', 'GTE', 'LT', 'LTE', 'GTS', 'LTS', 'GT'}
 
+# 可结合 + 可交换的按位/逻辑运算符。综合器对它们建的是**平衡树**：
+# N 个叶子 → ceil(log2 N) 级，与 AST 里怎么线性嵌套**无关**。
+# 必须拉平再算（见 assoc_leaves）。
+ASSOC = {'AND', 'OR', 'XOR', 'LOGAND', 'LOGOR'}
+
+# Verilator AST 里 sensitivity 的 edgeType 取值。POS/NEG 是真正的时钟沿。
+EDGE_OF = {'POS': 'pos', 'NEG': 'neg'}
+
+# 被屏蔽的路径起点用的极小深度（见 Analyzer._src_blocked）
+_BLOCKED = -10 ** 6
+
+
+def _has_src(chain):
+    """链里有没有真正的起点（kind == 'src'）。
+
+    没有 src 的链是**纯常量喂出来的**组合逻辑，它根本不是一条时序路径 ——
+    没有发射寄存器就没有 setup 关系。校准时要靠它把"被屏蔽的源"和
+    "常量分支"区分开：两者深度都不大，但后者必须被丢掉。"""
+    return any(k == 'src' for k, _l, _loc, _d in chain)
+
 def op_cost(t, w, dynamic_shift=False, sel_width=None):
     """返回该算子在 LUT 级数上的代价。w = 结果位宽。"""
     w = max(1, int(w or 1))
@@ -135,7 +199,9 @@ class Analyzer:
         self.cond_delay = {}          # var -> [(cond_delay, rhs_node)]
         self.arr_delay = {}           # array var -> [(cond_delay, rhs_node)]
         self.seq_vars = set()         # 时序赋值的输出（路径起点/终点）
-        self.seq_endpoints = []       # (lhs_var, rhs_node, is_seq)
+        self.seq_edge = {}            # 寄存器名 -> 'pos'/'neg'（时钟沿）
+        self.src_allow = None         # 只允许这些沿的寄存器当路径起点（见 top_paths）
+        self.seq_endpoints = []       # (lhs_var, rhs_node, is_seq, stmt, edge)
         self.clk_actives = []
         self._collect()
 
@@ -270,7 +336,7 @@ class Analyzer:
             ck = self._active_is_clocked(a)
             if ck:
                 self.clk_actives.append(a)
-            self._walk_stmts(a.get("stmtsp") or [], ck, [], 0)
+            self._walk_stmts(a.get("stmtsp") or [], ck, [], 0, self._active_edge(a))
 
     def _active_is_clocked(self, active):
         st = self.one(active.get('sentreep'))
@@ -281,6 +347,51 @@ class Analyzer:
                 return True
         return False
 
+    def _active_edge(self, active):
+        """这个 always 块的时钟沿：'pos' / 'neg' / None（不是沿触发的块）。
+
+        ⚠ 为什么必须记它（2026-10-09 校准）
+        ------------------------------------
+        本脚本原来只判断"是不是时钟块"（_active_is_clocked），**把是哪个沿扔了**。
+        但 FPGA 里跨沿路径只有**半个周期**的预算：
+            同沿  pos->pos / neg->neg ：整周期 T
+            跨沿  pos->neg / neg->pos ：半周期 T/2   ← 等效于 2 倍延迟
+        漏掉这一条会让所有跨沿路径被系统性低估一半，排行完全失真。
+        本仓库实测：nextpnr 报的真临界路径是
+            soc.cu.mc.mpc(neg) -> soc.dm.rm_cnt -> rm_code -> soc.dm.stop_reason(pos)
+        8.08 ns，折算 1/(2*8.08ns) = 61.85 MHz，与 nextpnr 输出逐位吻合；
+        而本脚本当时把 stop_reason 排在 #23（11 级）—— 真瓶颈被完全埋掉。"""
+        st = self.one(active.get('sentreep'))
+        if not st:
+            return None
+        for item in self.kids(st, 'sensesp'):
+            e = EDGE_OF.get(item.get('edgeType'))
+            if e:
+                return e
+        return None
+
+    def assoc_leaves(self, n, t):
+        """把同类型（可结合+可交换）的运算链拉平成一堆叶子。
+
+        ⚠ 为什么必须拉平（同日校准）
+        ------------------------------------
+        综合器对 `&`/`|`/`^` 建的是**平衡树**，级数 = ceil(log2(叶子数))，
+        跟 AST 里嵌套成什么样无关。Verilator 的 Dfg 会把 `case` 的互斥分支
+        合并成一串**线性** OR —— 照"每个 OR 节点 1 级"算，14 路操作数总线 mux
+        会被算成 8 级以上，而实际只有 3~4 级。这是本模型第二大偏差，
+        也是"操作数总线 mux"长期霸占榜首的原因。"""
+        leaves, stack, guard = [], [n], 0
+        while stack and guard < 200000:
+            guard += 1
+            cur = stack.pop()
+            if isinstance(cur, dict) and cur.get('type') == t:
+                ch = self.kids(cur, 'lhsp', 'rhsp')
+                if ch:
+                    stack.extend(reversed(ch))
+                    continue
+            leaves.append(cur)
+        return leaves
+
     def _unwrap(self, x):
         """把 begin/end 包一层的东西摊开成语句列表。"""
         if not isinstance(x, list):
@@ -289,7 +400,7 @@ class Analyzer:
             x = x[0].get('stmtsp') or []
         return x
 
-    def _walk_stmts(self, stmts, clocked, ctx, depth_stack):
+    def _walk_stmts(self, stmts, clocked, ctx, depth_stack, edge=None):
         """ctx: [(conds, mux_levels), ...] —— 由外到内的条件层。
         每层是"一组互斥条件 + 该层占几级 mux"；条件的深度和数据的深度是
         **并行**的（都进同一个 mux），所以最终要取 max 再按层数累加，
@@ -304,11 +415,11 @@ class Analyzer:
                 ck = self._active_is_clocked(s)
                 if ck:
                     self.clk_actives.append(s)
-                self._walk_stmts(s.get('stmtsp') or [], ck, ctx, depth_stack)
+                self._walk_stmts(s.get('stmtsp') or [], ck, ctx, depth_stack, self._active_edge(s))
             elif t == 'ALWAYS':
-                self._walk_stmts(s.get('stmtsp') or [], clocked, ctx, depth_stack)
+                self._walk_stmts(s.get('stmtsp') or [], clocked, ctx, depth_stack, edge)
             elif t in ('ASSIGN', 'ASSIGNDLY', 'ASSIGNW'):
-                self._record(s, clocked, ctx)
+                self._record(s, clocked, ctx, edge)
             elif t == 'IF':
                 links, cur = [], s
                 while True:
@@ -325,8 +436,8 @@ class Analyzer:
                 lvl = (s.get('loc'), conds, mux_levels(len(conds) + 1))
                 nctx = ctx + [lvl]
                 for lk in links:
-                    self._walk_stmts(lk.get('thensp') or [], clocked, nctx, depth_stack + 1)
-                self._walk_stmts(final_else, clocked, nctx, depth_stack + 1)
+                    self._walk_stmts(lk.get('thensp') or [], clocked, nctx, depth_stack + 1, edge)
+                self._walk_stmts(final_else, clocked, nctx, depth_stack + 1, edge)
             elif t == 'CASE':
                 conds = self.kids(s, 'exprp') + self.kids(s, 'condp')
                 items = self.kids(s, 'itemsp')
@@ -335,14 +446,14 @@ class Analyzer:
                 lvl = (s.get('loc'), conds, mux_levels(max(2, len(items) + 1)))
                 nctx = ctx + [lvl]
                 for it in items:
-                    self._walk_stmts(it.get('stmtsp') or [], clocked, nctx, depth_stack + 1)
+                    self._walk_stmts(it.get('stmtsp') or [], clocked, nctx, depth_stack + 1, edge)
             elif t in ('BEGIN', 'NAMEDBLOCK', 'GENBLOCK', 'SCOPE', 'VARSCOPE',
                        'LOOP', 'WHILE'):
-                self._walk_stmts(s.get('stmtsp') or [], clocked, ctx, depth_stack)
+                self._walk_stmts(s.get('stmtsp') or [], clocked, ctx, depth_stack, edge)
             else:
                 sub = s.get('stmtsp')
                 if isinstance(sub, list):
-                    self._walk_stmts(sub, clocked, ctx, depth_stack)
+                    self._walk_stmts(sub, clocked, ctx, depth_stack, edge)
 
     def _ctx_terms(self, ctx):
         """把条件层表压成 (条件节点, 该条件到输出还要穿几级 mux) 列表 + 数据侧要穿的级数。"""
@@ -410,7 +521,7 @@ class Analyzer:
                 return True
         return False
 
-    def _record(self, stmt, clocked, ctx):
+    def _record(self, stmt, clocked, ctx, edge=None):
         rhs = self.one(stmt.get('rhsp'))
         if not isinstance(rhs, dict):
             return
@@ -430,7 +541,9 @@ class Analyzer:
             sequential = clocked and (stmt.get('type') == 'ASSIGNDLY' or not is_tmp)
             if sequential:
                 self.seq_vars.add(nm)
-                self.seq_endpoints.append((nm, rhs, True, stmt))
+                self.seq_endpoints.append((nm, rhs, True, stmt, edge))
+                if edge:
+                    self.seq_edge[nm] = edge
             else:
                 terms, tail = self._ctx_terms(ctx)
                 # 部分位写入（sel[X]=1 / mem[a][7:0]=v）读到自己时不能算依赖：
@@ -485,6 +598,16 @@ class Analyzer:
             d = max([self.expr_depth(c, memo, ign) for c, _ in items if isinstance(c, dict)] +
                     [self.expr_depth(v, memo) for _, v in items if isinstance(v, dict)] or [0])
             d += mux_levels(len(items))
+        elif t in ASSOC:
+            # 可结合/可交换：拉平后按平衡树算（N 个叶子 → ceil(log2 N) 级），
+            # 而不是"每个 AST 节点 1 级"。见 assoc_leaves 的说明。
+            lv = self.assoc_leaves(n, t)
+            if len(lv) > 1:
+                d = max([self.expr_depth(x, memo, ign) for x in lv] or [0])
+                d += _reduce_levels(len(lv))
+            else:
+                d = max([self.expr_depth(c, memo, ign)
+                         for c in self.kids(n, 'lhsp', 'rhsp')] or [0]) + 1
         elif t in ('CONCAT',):
             d = max([self.expr_depth(c, memo, ign) for c in self.kids(n, 'lhsp', 'rhsp')] or [0])
         elif t in ('EXTEND', 'REPLICATE', 'NOT', 'LOGNOT', 'REDOR', 'REDAND', 'REDXOR', 'NEGATE'):
@@ -544,7 +667,12 @@ class Analyzer:
         cands = [c for c in cands if c]
         if not cands:
             return 0, ()
-        return max(cands, key=lambda x: x[0])
+        # 排序键：**先要有起点，再看深度，最后看链路长度**。
+        #   * 没有起点的候选是"纯常量喂出来的逻辑"，它压根不是一条时序路径
+        #     （没有发射寄存器就没有 setup 关系），必须先淘汰 —— 否则它会把
+        #     被 _src_blocked 屏蔽掉的源"顶掉"，让分桶失效；
+        #   * 深度相同时取链路更长的，保住源名字（launch_reg 靠它认时钟沿）。
+        return max(cands, key=lambda x: (_has_src(x[1]), x[0], len(x[1])))
 
     def explain(self, n, stack=None, memo=None, ign=None):
         """返回 (深度, 链路)。链路元素 = (类别, 名字, RTL位置, 累计深度)，
@@ -555,7 +683,10 @@ class Analyzer:
             stack = set()
         if not isinstance(n, dict):
             return 0, ()
-        key = (id(n), ign)
+        # ⚠ memo 的键必须带上当前生效的起点过滤（src_allow）：top_paths 对每个
+        #   终点都要换一次过滤（同沿桶 / 跨沿桶），只按节点 id 缓存会让上一个
+        #   终点的结果泄漏到下一个 —— 实测那样会把所有同沿路径压成 0。
+        key = (id(n), ign, self._allow_key())
         if key in memo:
             return memo[key]
         if key in stack:
@@ -576,11 +707,14 @@ class Analyzer:
             for f in frm:
                 b, c = (self.explain_arr(f.get('name'), stack, memo, ign)
                         if f.get('type') == 'VARREF' else sub(f))
-                if b > base:
+                # ⚠ 不能只写 `b > base`：路径**直接从一个寄存器出发**时 b=0，
+                #   而"来自常量"的候选也是 0，`>` 会把带源名字的那条链丢掉，
+                #   于是 launch_reg 认不出起点、跨沿校准失效。
+                if b > base or (b == base and not chain and c):
                     base, chain = b, c
             for i in self.kids(n, 'bitp', 'lsbp'):
                 b, c = sub(i)
-                if b > base:
+                if b > base or (b == base and not chain and c):
                     base, chain = b, c
             alen = self.array_len(frm[0]) if frm else None
             ml = mux_levels(alen or 2)
@@ -614,6 +748,18 @@ class Analyzer:
             d = base + ml
             res = (d, chain + (self._mk('mux', f'{len(items)}路条件选择', loc, d),)) \
                 if ml else (base, chain)
+        elif t in ASSOC:
+            # 与 expr_depth 里的同名分支必须**逐位一致**，否则打印出来的链路
+            # 累加值与报出的总深度对不上（这是本脚本最容易走偏的地方）。
+            lv = self.assoc_leaves(n, t)
+            if len(lv) > 1:
+                base, chain = self._pick([sub(x) for x in lv])
+                d = base + _reduce_levels(len(lv))
+                res = (d, chain + (self._mk(t.lower(), f'{len(lv)}项{t}树', loc, d),))
+            else:
+                base, chain = self._pick([sub(c) for c in self.kids(n, 'lhsp', 'rhsp')])
+                d = base + 1
+                res = (d, chain + (self._mk(t.lower(), f'{t} w={self.width(n)}', loc, d),))
         elif t == 'CONCAT':
             res = self._pick([sub(c) for c in self.kids(n, 'lhsp', 'rhsp')])
         elif t in ('EXTEND', 'REPLICATE', 'NOT', 'LOGNOT', 'REDOR', 'REDAND',
@@ -634,14 +780,38 @@ class Analyzer:
         memo[key] = res
         return res
 
+    def _allow_key(self):
+        """当前 src_allow 的可哈希形式（进 memo 的键）。"""
+        if self.src_allow is None:
+            return None
+        return tuple(sorted('?' if x is None else x for x in self.src_allow))
+
+    def _src_blocked(self, name):
+        """这个"无驱动变量"（寄存器或输入口）可以当路径起点吗？
+
+        top_paths 按**允许的时钟沿**分两遍求最长路：一遍只让同沿的源当起点
+        （罚 1 倍），一遍只让跨沿的源当起点（罚 2 倍）。屏蔽掉的源返回一个极小
+        深度，于是那条分支永远竞争不过别人 —— 这样求出来的最长路**一定**落在
+        允许的那一类起点上，而不是"先求全局最长、再看它的起点属于哪一类"。
+        后者是错的：跨沿的短路径完全可能比同沿的长路径更紧（它只有半周期）。"""
+        if self.src_allow is None:
+            return False
+        return self.seq_edge.get(name) not in self.src_allow
+
     def explain_var(self, name, stack, memo, ign=None):
         if name in stack or name == ign:
             return 0, ()
         drv = self.cond_delay.get(name)
         if not drv:
+            if self._src_blocked(name):
+                return _BLOCKED, ()
             return 0, (self._mk('src', name, '', 0),)
         stack.add(name)
-        best = (0, (self._mk('src', name, '', 0),))
+        # ⚠ 起点**不能**先塞一个"变量自己当源"再靠 `b > best[0]` 去顶它：
+        #   被 _src_blocked 屏蔽掉的驱动深度是 _BLOCKED（很负），永远顶不掉
+        #   那个 0 —— 于是变量会把自己报成源，屏蔽形同虚设，跨沿分桶失效。
+        #   必须从 None 起，只由驱动决定；驱动链都没留下名字时才用变量名兜底。
+        best = None
         for terms, tail, rhs, d_ign in drv:
             b, c = self.explain(rhs, stack, memo, d_ign)
             b += tail
@@ -649,9 +819,13 @@ class Analyzer:
                 vb, vc = self.explain(cond, stack, memo, d_ign)
                 if vb + sh > b:
                     b, c = vb + sh, vc
-            if b > best[0]:
+            if best is None or b > best[0]:
                 best = (b, c)
         stack.discard(name)
+        if best is None:
+            best = (_BLOCKED, ())
+        elif not _has_src(best[1]) and not self._src_blocked(name):
+            best = (best[0], (self._mk('src', name, '', 0),) + best[1])
         return best
 
     def explain_arr(self, name, stack, memo, ign=None):
@@ -660,9 +834,15 @@ class Analyzer:
             return 0, ()
         drv = self.arr_delay.get(name)
         if not drv:
+            if self._src_blocked(name):
+                return _BLOCKED, ()
             return 0, (self._mk('src', name + '[..]', '', 0),)
         stack.add(key)
-        best = (0, (self._mk('src', name + '[..]', '', 0),))
+        # ⚠ 起点**不能**先塞一个"变量自己当源"再靠 `b > best[0]` 去顶它：
+        #   被 _src_blocked 屏蔽掉的驱动深度是 _BLOCKED（很负），永远顶不掉
+        #   那个 0 —— 于是变量会把自己报成源，屏蔽形同虚设，跨沿分桶失效。
+        #   必须从 None 起，只由驱动决定；驱动链都没留下名字时才用变量名兜底。
+        best = None
         for terms, tail, rhs, d_ign in drv:
             b, c = self.explain(rhs, stack, memo, d_ign)
             b += tail
@@ -670,9 +850,13 @@ class Analyzer:
                 vb, vc = self.explain(cond, stack, memo, d_ign)
                 if vb + sh > b:
                     b, c = vb + sh, vc
-            if b > best[0]:
+            if best is None or b > best[0]:
                 best = (b, c)
         stack.discard(key)
+        if best is None:
+            best = (_BLOCKED, ())
+        elif not _has_src(best[1]) and not self._src_blocked(name):
+            best = (best[0], (self._mk('src', name + '[..]', '', 0),) + best[1])
         return best
 
     def pretty_loc(self, n):
@@ -687,17 +871,63 @@ class Analyzer:
         return f'{os.path.normpath(os.path.join("tops/dbg", fn))}:{rest}'
 
     # ---------------- 排行 ----------------
-    def top_paths(self, topN=20, include_outputs=True):
-        memo = {}
+    def launch_reg(self, chain):
+        """链路里第一个"是寄存器"的变量 —— 它是这条路径的发射端。
+        链路第 0 元素就是最深处的源（见文件头 _mk 的说明），所以从头扫。"""
+        for _k, label, _loc, _cum in chain:
+            nm = label.split('[')[0]
+            if nm in self.seq_edge:
+                return nm
+        return None
+
+    def top_paths(self, topN=20, edge_penalty=True):
+        """按**等效整周期深度**排序。
+
+        跨沿路径（pos->neg / neg->pos）在 FPGA 里只有半个周期预算，所以按 ×2 计。
+        关键是**罚在搜索里面**，不是"先求全局最长路、再看它的起点是哪个沿"：
+
+            eff(终点) = max( d_同沿 , 2 * d_跨沿 )
+
+        两条分桶的路各自独立求最长（用 _src_blocked 把另一类起点屏蔽掉）。
+        按"全局最长路再乘 2"是错的 —— 一条跨沿的**短**路径完全可能比同沿的
+        长路径更紧。本仓库实测就栽在这上面：nextpnr 报的真瓶颈是
+            soc.cu.mc.mpc(neg) -> soc.dm.rc_cnt/rm_code -> soc.dm.stop_reason(pos)
+        8.08 ns（半周期）→ 61.85 MHz，而按"全局最长路"求它是 pos->pos 的
+        bp_reason 那条 11 级，跨沿那条根本轮不到出头。"""
+        memo_same, memo_cross = {}, {}
         rows = []
-        for nm, rhs, _, stmt in self.seq_endpoints:
-            d, chain = self.explain(rhs, set(), memo)
-            rows.append((d, nm, chain, 'ff'))
+        for nm, rhs, _, stmt, cap in self.seq_endpoints:
+            if cap is None:
+                self.src_allow = None            # 沿未知：不过滤，按同沿处理
+            else:
+                self.src_allow = {cap, None}     # 同沿寄存器 + 沿未知的输入口
+            d, chain = self.explain(rhs, set(), memo_same)
+            cross = False
+            # ⚠ "有没有起点"必须在**选桶的时候**判，不能等选完再判：
+            #   源全被屏蔽时，纯常量喂出来的逻辑照样能把各级算子累加出一个很大的
+            #   深度（实测跨沿桶能给出 21 而链里一个 src 都没有）。先按 `2*d2 > d1`
+            #   选桶、再查 src，就会把这个假深度选中、然后清零，把同沿桶那条**真的**
+            #   21 级路径一起丢掉。
+            if not _has_src(chain):
+                d, chain = 0, ()
+            if edge_penalty and cap:
+                self.src_allow = {'neg' if cap == 'pos' else 'pos'}
+                d2, ch2 = self.explain(rhs, set(), memo_cross)
+                self.src_allow = None
+                if _has_src(ch2) and 2 * d2 > d:
+                    d, chain, cross = d2, ch2, True
+            self.src_allow = None
+            if d < 0:
+                d, chain = 0, ()
+            eff = 2 * d if cross else d
+            launch = self.launch_reg(chain)
+            le = self.seq_edge.get(launch)
+            rows.append((eff, d, nm, chain, launch, le, cap, cross))
         rows.sort(key=lambda x: -x[0])
         seen = set()
         out = []
         for r in rows:
-            key = r[1]
+            key = r[2]
             if key in seen:
                 continue
             seen.add(key)
@@ -714,15 +944,29 @@ def main():
     ap.add_argument('--topN', type=int, default=10)
     ap.add_argument('--full', action='store_true', help='打印完整链路')
     ap.add_argument('--verbose', action='store_true')
+    ap.add_argument('--no-edge', action='store_true',
+                    help='关掉跨沿 ×2 校准（用于 A/B 对照）')
     a = ap.parse_args()
     tree = json.load(open(a.tree))
     meta = json.load(open(a.meta)) if a.meta else None
     an = Analyzer(tree, meta)
     if a.verbose:
         an.solve(verbose=True)
+    npos = sum(1 for v in an.seq_edge.values() if v == 'pos')
+    nneg = sum(1 for v in an.seq_edge.values() if v == 'neg')
     print(f"# 组合赋值目标 {len(an.cond_delay)} 个变量 / 时序赋值终点 {len(an.seq_endpoints)} 条")
-    for i, (d, nm, chain, kind) in enumerate(an.top_paths(a.topN), 1):
-        print(f"\n=== #{i}  深度≈{d} LUT级   终点 {nm}  (起点见链路第一行)")
+    print(f"# 已知时钟沿的寄存器 {len(an.seq_edge)} 个（posedge {npos} / negedge {nneg}）；"
+          f"跨沿路径按 ×2 折算"
+          + ("（--no-edge：已关闭）" if a.no_edge else ""))
+    for i, (eff, d, nm, chain, launch, le, cap, cross) in enumerate(
+            an.top_paths(a.topN, edge_penalty=not a.no_edge), 1):
+        if cross:
+            head = f"=== #{i}  等效≈{eff} LUT级  (原始≈{d} ×2 跨沿)"
+        else:
+            head = f"=== #{i}  等效≈{eff} LUT级"
+        edge = f"{le or '?'}▸{cap or '?'}"
+        srctag = f"  起点 {launch}" if launch else ""
+        print(f"\n{head}   终点 {nm}   [{edge}]{srctag}")
         steps = chain if a.full else chain[-16:]
         if not a.full and len(chain) > 16:
             print(f"      ... 前面还有 {len(chain)-16} 步")
