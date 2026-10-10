@@ -16,5 +16,5 @@
 //   mctrl_signal_bitmap_v2.vh）。
 //
 // ⚠ mctl_nrst 规矩同 52-csrr：第一拍置、第二拍不置。
-mctl_nrst & `alu_op_add` & `abus_sel_rd2` & `bbus_sel_csr_off` & dtmp_we
+mctl_nrst & `alu_op_add` & `abus_sel_rd2` & `bbus_sel_simm12` & dtmp_we
 `alu_op_nop` & `abus_sel_csr` & `bbus_sel_rd1` & rf_we & csr_we

@@ -316,7 +316,7 @@ module cpu #
    // CSR 文件 —— `csrr` / `csrrw`
    //
    //   访问形状（两条指令共用）：
-   //     字0：`alu_op_add & abus_sel_rd2 & bbus_sel_csr_off & dtmp_we`
+   //     字0：`alu_op_add & abus_sel_rd2 & bbus_sel_simm12 & dtmp_we`
    //          → data_temp[0] = R[rs2] + sext12(offset)  ← 这就是 CSR 号
    //     字1：`alu_op_nop & abus_sel_csr & [bbus_sel_rd1 &] rf_we [& csr_we]`
    //          → abus = csr_rdata（读），bbus = R[rs1]（写数据）
@@ -350,10 +350,15 @@ module cpu #
    wire [11:0] csr_sel   = data_temp[0][11:0];   // CSR 号，由第一个微码字算出
    wire [31:0] csr_d     = bbus;                 // CSR 写数据，走 B 总线（R[rs1]）
 
-   // CSR 号偏移：`sext12(instr[31:20])`。没有现成的 decoder 输出能给出它 ——
-   //   id_simm32 会把 rs2 一起吞进去（而 rs2 正是基址），id_uimm32 左移了 12 位。
-   //   所以直接切原始指令字，并从 bit31 符号扩展。
-   wire [31:0] csr_off   = {{20{ir_instruct_out[31]}}, ir_instruct_out[31:20]};
+   // simm12：`instr[31:20]` 单独当成一个有符号 12 位数（从 bit31 符号扩展）。
+   //   没有现成的 decoder 输出能给出它 —— id_simm32 把 [31:20] 当成**16 位**
+   //   立即数的高 12 位（低 4 位在 rs2），id_uimm32 又把 [31:12] 左移了 12 位。
+   //   所以直接切原始指令字。
+   //   ⚠ 名字是通用的，不是 CSR 专用：它描述的是"哪一段立即数"，不是"谁在用"。
+   //     任何想用 12 位有符号立即数、同时把 rs2 留作基址的指令都可以选它。
+   //   ⚠ 它是 instr[31:20] 这一**独立** 12 位段的符号扩展；**不是** simm16 的低
+   //     12 位（那一段是 {instr[27:20], rs2}）。
+   wire [31:0] simm12    = {{20{ir_instruct_out[31]}}, ir_instruct_out[31:20]};
 
    reg [31:0]              csr_rdata;
    always@(*) case (csr_sel)
@@ -476,7 +481,7 @@ module cpu #
 	 //   ⚠ 14/15 是 bus_sel 仅剩的两个空位，用掉就没有了 —— 所以
 	 //     "多一个内部寄存器"以后只能走这条通用的 CSR 读口，不能再开新源。
 	 14: bus[i] = csr_rdata;
-	 15: bus[i] = csr_off;
+	 15: bus[i] = simm12;
        endcase 
 
 assign abus = bus[0];

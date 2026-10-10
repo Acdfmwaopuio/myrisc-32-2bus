@@ -12,5 +12,5 @@
 // ⚠ 两拍指令的 mctl_nrst 规矩：**第一拍必须置**（否则 mpc 当场归 0，
 //   第二拍根本不会执行），**最后一拍必须不置**（那一拍才结束整条指令、
 //   回取指公操作）。和 31-lw 的四拍同一条规矩。
-mctl_nrst & `alu_op_add` & `abus_sel_rd2` & `bbus_sel_csr_off` & dtmp_we
+mctl_nrst & `alu_op_add` & `abus_sel_rd2` & `bbus_sel_simm12` & dtmp_we
 `alu_op_nop` & `abus_sel_csr` & rf_we
