@@ -89,6 +89,17 @@ public class StringToIntMapper {
             // 3. 处理每行内容并写入结果
             try (BufferedWriter writer = Files.newBufferedWriter(Paths.get(resultFilePath))) {
                 for (String line : srcLines) {
+                    // ⚠ 注释必须**先**去掉再切词。
+                    //   否则注释里出现的信号名会被当成真实控制位：裸名字
+                    //   （mctl_nrst、dtmp_we…）本来就在映射表里，而
+                    //   MacroPreprocessor 连注释里的反引号宏也照展开 ——
+                    //   两种都会凭空多出一个控制字。
+                    //   症状是**静默的**：微码地址照旧、指令条数照旧，只有那
+                    //   一个控制字多了几个 bit（2026-10-10 接 swctx 时踩到，
+                    //   一个字的指令被编成了 3 个字）。
+                    //   顺带支持行尾注释 —— mcode_packer.py 也是按 "//" 切的。
+                    int cmt = line.indexOf("//");
+                    if (cmt >= 0) line = line.substring(0, cmt);
                     line = line.trim();
                     if (line.isEmpty()) continue;
                     
