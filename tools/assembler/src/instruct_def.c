@@ -29,6 +29,11 @@ const InsnSemInfo g_insn_sem[INSN_SEM_COUNT] = {
     // AUIPC：rd, imm（2 操作数）。编码格式和 lui 逐位一样，但语义是 PC 相对，
     // 所以**不复用 INSN_SEM_LUI** —— 理由见 parser.c 的 handle_sem_auipc。
     [INSN_SEM_AUIPC]  = { "auipc",  FMT_I,    2 },
+
+    // SWCTX：rs1, simm16 —— 切上下文（寄存器组）。
+    // 2 操作数、FMT_I，和 lui/auipc 同形；区别在于**没有 rd**：
+    // parser 把 rs1 放进 [15:12]、simm 放进 [31:16]，rdr[11:8] 恒 0。
+    [INSN_SEM_SWCTX]  = { "swctx",  FMT_I,    2 },
 };
 
 // ========== 指令记录表 ==========
@@ -96,6 +101,10 @@ const InsnRecord g_insn_records[256] = {
     
     // 0x50: 特殊指令
     [OPCODE_IRET] = { "iret", INSN_SEM_ZERO },
+
+    // 0x51: swctx —— 切上下文（寄存器组）。rtl 侧见 rtl-design/regf.v
+    // 的「上下文维度」、cpu_2bus_ver.v 的 ctx_r、mcode_srcs/51-swctx。
+    [OPCODE_SWCTX] = { "swctx", INSN_SEM_SWCTX },
     
     // 0x05: LUI — 装载高20位立即数
     [OPCODE_LUI]  = { "lui",  INSN_SEM_LUI },

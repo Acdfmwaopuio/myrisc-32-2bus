@@ -143,6 +143,19 @@ int disasm_instruction(FILE *out, uint32_t addr, uint32_t instr, const DisasmOpt
                     written += fprintf(out, "    %s r%d, r%d, %d\t// -> @%04X\n",
                                        mnemonic, rd, rs1, offset, (unsigned)target);
                 }
+            } else if (sem == INSN_SEM_SWCTX) {
+                /* swctx: rs1, simm16 —— 没有 rd，别照 I-type 的三操作数格式打 */
+                instr_i_t dec;
+                dec.u32 = instr;
+                int rs1 = dec.fields.rs1;
+                int16_t imm = (int16_t)dec.fields.simm;
+
+                const char *rs1_s = opts->use_abi ? reg_to_abi(rs1) : NULL;
+                if (rs1_s) {
+                    written += fprintf(out, "    %s %s, %d\n", mnemonic, rs1_s, imm);
+                } else {
+                    written += fprintf(out, "    %s r%d, %d\n", mnemonic, rs1, imm);
+                }
             } else if (sem == INSN_SEM_LOAD) {
                 /* load: 打印成 RISC-V 风格 lw rd, imm(rs1) */
                 instr_i_t dec;

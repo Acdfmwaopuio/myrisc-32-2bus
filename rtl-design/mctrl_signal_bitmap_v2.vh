@@ -30,4 +30,7 @@ wire [2:0]		 mc_wait_signum  = mctrl_signal[29:27];
 
 //暂存寄存器
 wire                     dtmp_we         = mctrl_signal[30];
-//wire                     dtmp_idx         = mctrl_signal[31];
+
+//上下文（寄存器组）切换 —— swctx 专用。本体是 cpu_2bus_ver.v 的 ctx_r，
+//   地址高位在 regf.v（见那边「上下文维度」）。
+wire                     ctx_we          = mctrl_signal[31];

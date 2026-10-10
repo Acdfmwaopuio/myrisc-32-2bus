@@ -5,6 +5,7 @@
 #include <string.h>
 #include <stdbool.h>
 #include "instruct_def.h"
+#include "assemble_api.h"
 
 static int tests_run = 0;
 static int tests_passed = 0;
@@ -192,7 +193,7 @@ TEST(test_all_instructions) {
     for (int i = 0; i < 256; i++) {
         if (INSN_VALID(i)) count++;
     }
-    ASSERT(count == 37, "all 37 instructions registered (not 是伪指令，不算 opcode)");
+    ASSERT(count == 38, "all 38 instructions registered (not 是伪指令，不算 opcode)");
 }
 
 TEST(test_auipc) {
@@ -207,6 +208,27 @@ TEST(test_auipc) {
     ASSERT(INSN_NUM_OPS(OPCODE_AUIPC) == 2, "auipc 2 operands");
     // 偏移不破坏既有枚举值（test_semantics_enum 钉死了 INSN_SEM_ZERO == 9）
     ASSERT(INSN_SEM_AUIPC > INSN_SEM_ZERO, "新语义类型只能往后加");
+}
+
+TEST(test_swctx) {
+    // swctx 是"没有 rd 的 I-type"：rs1[15:12] + simm[31:16]，rdr[11:8] 恒 0。
+    // 守住两点：别把它并进 INSN_SEM_LUI/AUIPC（那两个 rd 在 [11:8]，
+    // 反汇编会按 uimm20 打，编码也不是同一件事），以及别给它加 rd。
+    ASSERT(OPCODE_SWCTX == 0x51, "swctx opcode");
+    ASSERT(strcmp(INSN_NAME(OPCODE_SWCTX), "swctx") == 0, "swctx name");
+    ASSERT(INSN_SEM(OPCODE_SWCTX) == INSN_SEM_SWCTX, "swctx semantics");
+    ASSERT(INSN_SEM(OPCODE_SWCTX) != INSN_SEM_LUI, "swctx 不复用 lui 语义");
+    ASSERT(INSN_SEM(OPCODE_SWCTX) != INSN_SEM_AUIPC, "swctx 不复用 auipc 语义");
+    ASSERT(INSN_FORMAT(OPCODE_SWCTX) == FMT_I, "swctx uses I-type");
+    ASSERT(INSN_NUM_OPS(OPCODE_SWCTX) == 2, "swctx 2 operands");
+
+    // 编码：swctx r5, 3 -> opcode 0x51 | rs1=5 在 [15:12] | simm=3 在 [31:16]
+    uint32_t w = 0;
+    ASSERT(asm_encode("swctx", "r5, 3", &w), "asm_encode swctx");
+    ASSERT(w == 0x00035051u, "swctx r5, 3 的编码");
+    // 负偏移必须原样进 simm16（"上一组"是合法用法，不回绕成 0）
+    ASSERT(asm_encode("swctx", "r0, -1", &w), "asm_encode swctx 负数");
+    ASSERT(w == 0xFFFF0051u, "swctx r0, -1 的编码");
 }
 
 // ========== 主函数 ==========
@@ -228,6 +250,7 @@ int main(void) {
     RUN_TEST(test_format_reuse);
     RUN_TEST(test_all_instructions);
     RUN_TEST(test_auipc);
+    RUN_TEST(test_swctx);
     
     printf("\n=== 测试结果 ===\n");
     printf("通过：%d / %d\n", tests_passed, tests_run);

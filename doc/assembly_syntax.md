@@ -180,6 +180,7 @@ sw t0, -4(sp)           ; mem[sp - 4] = t0（栈操作）
 | `blt`  | `blt rs1, rs2, offset` | if (rs1 < rs2) pc += offset (有符号) | SW-type |
 | `ble`  | `ble rs1, rs2, offset` | if (rs1 <= rs2) pc += offset (有符号) | SW-type |
 | `iret` | `iret` | 从中断返回 | 特殊 |
+| `swctx` | `swctx rs1, simm16` | 切寄存器组：`ctx = (R[rs1] + sext(simm16)) & 31` | I-type（无 rd） |
 
 **示例**：
 ```asm
