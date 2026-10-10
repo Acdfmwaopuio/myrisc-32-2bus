@@ -512,7 +512,7 @@ cpu 新增:  input [7:0] dbg_idx ;  output [31:0] dbg_val
 | `1B` | `ALU_RES` | `alu_res` | |
 | `1C/1D/1E` | `BUS_ADDR/WDATA/CTL` | `req_addr` / `req_wdata` / `{valid,we,byte_en,done,ready}` | 抓"卡在哪笔总线事务上" |
 | `1F` | `ISR_ENTRY` | `isr_entry` | |
-| `20–2F` | **`CSR0–CSR15`** | `cpu` 的 CSR 文件（`csr_rdata`，由 `dbg_idx[3:0]` 选号）| 2026-10-10 加。目前只有 `CSR0 = CTX`（寄存器组号，5 位）。**可读也可写**（`REG_WRITE`），和 10–1F 那一窗只读不同 —— CSR 本来就是软件能写的东西，调试器只是换了个发起者 |
+| `20–2F` | **`CSR0–CSR15`** | `cpu` 的 CSR 文件（调试侧译码 `csr_rdata_dbg`，由 `dbg_idx[3:0]` 选号；指令侧另走 `csr_sel = data_temp[0]`）| 2026-10-10 加。目前只有 `CSR0 = CTX`（寄存器组号，5 位）。**可读也可写**（`REG_WRITE`），和 10–1F 那一窗只读不同 —— CSR 本来就是软件能写的东西，调试器只是换了个发起者 |
 | `30+` | — | — | 未实现 → `BAD_ADDR`（**精确译码，不别名**）|
 
 CSR 那一窗的读/写是**侧带**（`dbg_csr_re`/`dbg_csr_we`/`dbg_csr_wd`），不走总线、

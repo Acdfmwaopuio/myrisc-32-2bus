@@ -77,9 +77,11 @@ module cpu #
 
      // DM 访问 CSR 窗口（da 地址 0x20-0x2F = CSR 0-15）。见 doc/OPCODES.md 的 CSR 家族。
      //   dbg_csr_re：DM 正在**取** CSR 值。**必须限定在 DM 真正取数的那几个状态里**，
-     //     不能只看 dbg_idx 的窗口 —— 否则 dbg_idx 停在 0x2x、CPU 恢复运行后执行
-     //     csrrw 时，csr_sel 会被调试索引顶掉，那是**静默改坏正在跑的程序**。
+     //     不能只看 dbg_idx 的窗口 —— 否则 dbg_idx 停在 0x2x 时，别的状态会读到
+     //     CSR 而不是它该读的那一项。
      //     （和 dbg_sel 同一个套路，见 tops/dbg/dbg.v 的 dbg_rf_re。）
+     //     ⚠ 它**不再**顶掉指令侧的 csr_sel（2026-10-11）：CSR 译码抽成了
+     //       csr_decode，调试侧走自己的 csr_rdata_dbg，号不再流经 CPU 数据通路。
      //   dbg_csr_we：DM 写 CSR 的单拍脉冲。⚠ 它**不进 cpu 的 ce**（见下面 ctx_r），
      //     所以这一拍除了那个 CSR 之外什么都不动。
      input			    dbg_csr_re,
@@ -355,15 +357,52 @@ module cpu #
    localparam CTX_BITWIDE = 5;
    localparam CSR_CTX      = 12'h000;
 
-   // 存储本体。声明必须排在 csr_rdata 的 always 之前（组合读口中的引用）。
+   // 存储本体。声明要排在下面两处调用（csr_decode 的实参）之前。
    reg [CTX_BITWIDE-1:0] ctx_r;
 
-   // CSR 号：平时由第一个微码字算出（data_temp[0]），DM 取数那几拍让给 dbg_idx[3:0]。
-   //   ⚠ 复用同一个 csr_sel 而不是另开一份调试译码 —— 加 CSR 时只有一处要改，
-   //     否则"加了 CSR 却忘了调试口"的表现是调试器静默读到 0。
-   wire        dbg_csr_sel = dbg_csr_re | dbg_csr_we;
-   wire [11:0] csr_sel   = dbg_csr_sel ? {8'h0, dbg_idx[3:0]} : data_temp[0][11:0];
+   // 唯一一份 CSR 译码：号 → 值。
+   //   ⚠ 为什么是 function，而不是把"当前号"做成一根指令/调试共用的 csr_sel 线
+   //   （2026-10-11 改）：
+   //     共用线意味着要在 csr_sel 上做一个"指令号还是调试号"的 mux，而这个 mux
+   //     的 select 只能来自 DM 的 pst（组合信号）。于是形成一条 DM→CPU→DM 的
+   //     组合环：
+   //         dm.pst → dbg_csr_re → csr_sel → csr_rdata → CPU 总线
+   //                → dbg_val(=dbg_state) → dm.byte_sel → dm.s_cur
+   //     它成了全设计最长锥（结构化 26 级，改之前是 21 级；把 `bus[14]` 一断
+   //     就塌回 21 —— 说明整条都寄生在那条总线绕行上）。拆成 function 之后，
+   //     两个调用点各拿各的号，**译码仍然只有一处**（加 CSR 只改这个 case），
+   //     而调试号不再流经 CPU 的数据通路，环就断了。
+   //   ⚠ 加 CSR 时只改这一个 case。调试口跟着自动变，不会出现"加了 CSR 却忘了
+   //     调试口、调试器静默读到 0"。
+   //   ⚠ 存储值必须当**参数**传进来（ctx），不能在函数体里直接读 ctx_r：
+   //     function 在 continuous assign 里被调用时，iverilog 不会把"只在函数体
+   //     内部读到的信号"加进那条 assign 的敏感表。于是 csr_rdata 只在 csr_sel
+   //     变化时才求值，ctx_r 变了它不跟着动 —— 实测表现是 csrr 读回 X（开机时
+   //     ctx_r 还是 X，那一次求值被冻住）或者读到上一次的旧组号。当参数传，
+   //     它就落进表达式的敏感表里了。综合侧没有任何区别。
+   //   ⚠ `automatic` 也是必要的：下面两个调用点是并发的，静态 function 的
+   //     局部变量/返回值是全局共用的，两次调用会互相踩。
+   function automatic [31:0] csr_decode;
+      input [11:0] idx;
+      input [CTX_BITWIDE-1:0] ctx;
+      begin
+         case (idx)
+           CSR_CTX: csr_decode = {{(32-CTX_BITWIDE){1'b0}}, ctx};
+           default: csr_decode = 32'h0;
+         endcase
+      end
+   endfunction
+
+   // 指令侧：号由第一个微码字算出（data_temp[0] = R[rs2] + sext12(offset)）。
+   wire [11:0] csr_sel   = data_temp[0][11:0];
+   wire [31:0] csr_rdata = csr_decode(csr_sel, ctx_r);
    wire [31:0] csr_d     = bbus;                 // CSR 写数据，走 B 总线（R[rs1]）
+
+   // 调试侧：号取 dbg_idx 的低 4 位（窗 0x20-0x2F = CSR 0-15）。
+   //   ⚠ 与指令侧**不共用**那条号线 —— 共用就会把 dm.pst 组合地带进 CPU 通路，
+   //     理由见上面 csr_decode 的注释。
+   wire [11:0] csr_sel_dbg   = {8'h0, dbg_idx[3:0]};
+   wire [31:0] csr_rdata_dbg = csr_decode(csr_sel_dbg, ctx_r);
 
    // simm12：`instr[31:20]` 单独当成一个有符号 12 位数（从 bit31 符号扩展）。
    //   没有现成的 decoder 输出能给出它 —— id_simm32 把 [31:20] 当成**16 位**
@@ -375,22 +414,19 @@ module cpu #
    //     12 位（那一段是 {instr[27:20], rs2}）。
    wire [31:0] simm12    = {{20{ir_instruct_out[31]}}, ir_instruct_out[31:20]};
 
-   reg [31:0]              csr_rdata;
-   always@(*) case (csr_sel)
-      CSR_CTX: csr_rdata = {{(32-CTX_BITWIDE){1'b0}}, ctx_r};
-      default: csr_rdata = 32'h0;
-   endcase
-
    // ⚠ 调试写在同一个沿、同一个 always 里，但**不经过 cpu 的 ce**：
    //   dbg_csr_we 不进 cpu_ce（见 tops/dbg/dbg.v），所以停机期间写一个 CSR
    //   只动这一个寄存器，mpc / alu_res / data_temp 一概不动。
    //   （regf 那条 dbg_rf_we 是相反的做法：它会把 cpu_ce 拉高一拍，然后靠
    //     rf_ce 单独放行 —— 对 CSR 没必要，也就不去动 cpu_ce。）
+   // ⚠ 两个分支用**不同的号**：指令侧 csr_sel（data_temp[0]），调试侧 csr_sel_dbg
+   //   （dbg_idx[3:0]）。dbg_csr_we 是寄存器脉冲，所以调试写这条路本来就不带
+   //   组合环；顺着它用 csr_sel_dbg 只是不和指令侧抢那根线。
    always@(posedge clk)
      if(rst) ctx_r <= {CTX_BITWIDE{1'b0}};
      else if (ce | dbg_csr_we) begin
         if (dbg_csr_we) begin
-           if (csr_sel == CSR_CTX)
+           if (csr_sel_dbg == CSR_CTX)
              ctx_r <= dbg_csr_wd[CTX_BITWIDE-1:0];
         end else if (csr_we && csr_sel == CSR_CTX) begin
            ctx_r <= csr_d[CTX_BITWIDE-1:0];
@@ -551,8 +587,11 @@ assign bbus = bus[1];
      end
 
    always@(*) begin
-      // 0x20-0x2F = CSR 窗口。这里必须走同一个 csr_rdata（见上面 dbg_csr_sel）。
-      if (dbg_csr_re) dbg_val = csr_rdata;
+      // 0x20-0x2F = CSR 窗口。用**调试侧**那一份译码（csr_rdata_dbg）。
+      //   ⚠ 不要改成 csr_rdata —— 那根线由 data_temp[0] 选号，调试器读不到东西；
+      //     而如果反过来让 csr_sel 去选 dbg_idx，就会把 dm.pst 组合地带进 CPU
+      //     数据通路、长出那条 26 级的 DM→CPU→DM 环（见上面 csr_decode）。
+      if (dbg_csr_re) dbg_val = csr_rdata_dbg;
       else
       case (dbg_idx)
 	8'h10:   dbg_val = pc_pointing;                       // PC（下一条取指地址）

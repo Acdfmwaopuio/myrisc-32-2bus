@@ -123,10 +123,12 @@ module dbg
     output wire        dbg_rf_re,
 
     // CSR 侧带：DM 直接读写 CSR（地址窗 0x20-0x2F = CSR 0-15）。
-    //   dbg_csr_re：DM 正在取 CSR 值。cpu 用它把 csr_sel 让给 dbg_idx[3:0]。
+    //   dbg_csr_re：DM 正在取 CSR 值。cpu 用它选 dbg_val 的 CSR 分支。
     //     **不能只看 dbg_idx 的窗口** —— 必须同时限定在下面那几个 pst 状态里
-    //     （和 dbg_rf_re 同一套理由）：否则 dbg_idx 停在 0x2x、CPU 恢复运行后
-    //     执行 csrrw 时会被调试索引顶掉，那是静默改坏正在跑的程序。
+    //     （和 dbg_rf_re 同一套理由）：否则 dbg_idx 停在 0x2x 时，别的状态会
+    //     读到 CSR 而不是它该读的那一项。
+    //     ⚠ 从 2026-10-11 起它**不再**参与 CPU 的 csr_sel —— 那会让 dm.pst 组合
+    //       地进 CPU 数据通路，长出 DM→CPU→DM 的最长锥（见 cpu 的 csr_decode）。
     //   dbg_csr_we：单拍写脉冲。⚠ 它**不进 cpu_ce**（见 soc_v2.v 与 cpu 的
     //     ctx_r），所以停机期间写一个 CSR 只动那一个寄存器，mpc 一概不动。
     output wire        dbg_csr_re,
