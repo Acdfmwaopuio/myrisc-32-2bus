@@ -226,6 +226,36 @@ li  s0, 0x8000       →  addi s0, zero, 0x8000
 not a0, t0           →  nor a0, t0, r0
 ```
 
+### 上下文（寄存器组）伪指令
+
+`CTX` 是 **CSR 0**（见 `doc/OPCODES.md` 的 CSR 家族）。这三条只是 `csrr`/`csrrw`
+的可读别名 —— 纯文本展开，不占 opcode、不占微码。
+
+| 伪指令 | 格式 | 展开结果 | 作用 |
+|--------|------|----------|------|
+| `swctx`  | `swctx rs`       | `csrrw r0, rs, r0, 0` | 切到组 `R[rs]`（旧组号丢弃） |
+| `xchctx` | `xchctx rd, rs`  | `csrrw rd, rs, r0, 0` | 旧组号 → `rd`，切到组 `R[rs]` |
+| `rdctx`  | `rdctx rd`       | `csrr rd, r0, 0`      | `rd` ← 当前组号 |
+
+**示例**：
+```asm
+swctx t0              →  csrrw r0, t0, r0, 0      ; 切到 R[t0] 那一组
+rdctx s0              →  csrr  s0, r0, 0          ; s0 = 当前组号
+xchctx t1, t1         →  csrrw t1, t1, r0, 0      ; t1 与当前组号**原子交换**
+xchctx t1, t2         →  csrrw t1, t2, r0, 0      ; 旧组号→t1；切到 R[t2]
+```
+
+> ⚠ `swctx rs, simm`（`ctx = R[rs] + simm`）这种**带偏移的形式没有**。
+> 原因：`csrrw` 的 12 位立即数槽被 CSR **号**占了，写值那一侧没有 `+simm`
+> 寻址；而"先 `addi` 再 `swctx`"需要一个临时寄存器 —— 伪指令悄悄改掉一个通用
+> 寄存器是不可接受的。真需要偏移就手写：
+> ```asm
+> addi  t0, t1, -1      ; 上一个窗口
+> swctx t0
+> ```
+> 多给操作数会被汇编器**硬报错**（`伪指令 'swctx' 只接受 1 个操作数，多给了 '5'`），
+> 不会静默丢掉 —— 否则 `swctx t1, 5` 会变成"切到 R[t1]"而看不出少了什么。
+
 ### 控制流伪指令
 
 | 伪指令 | 格式 | 展开结果 |

@@ -170,7 +170,33 @@ static const PseudoEntry pseudo_table[] = {
     {"push",  "addi r2, r2, -4\nsw $r, r2, 0"},
     {"pop",   "lw $r, r2, 0\naddi r2, r2, 4"},
     {"not",   "nor $r, $r, r0"},
+
+    // ---- CSR 家族的可读别名 ----
+    //   纯文本展开：不占 opcode、不占微码、不动 rtl。CTX = CSR 0，
+    //   语义见 rtl-design/cpu_2bus_ver.v 的「CSR 文件」与 doc/OPCODES.md。
+    //
+    //   ⚠ 旧版 `swctx rs1, simm`（`ctx = R[rs1] + simm`）的**偏移形式没了**：
+    //     `csrrw` 的 12 位立即数槽被 CSR **号**占了，写值那一侧没有 `+simm`
+    //     寻址。而"先 addi 再 swctx"需要一个临时寄存器 —— 伪指令悄悄改掉一个
+    //     通用寄存器是不可接受的，所以宁可不提供、让汇编器直接报错，也不要
+    //     一个会静默破坏调用者寄存器的别名。
+    //     真需要偏移就手写：`addi rT, rX, k` 然后 `swctx rT`。
+    {"swctx",  "csrrw r0, $r, r0, 0"},   // ctx ← R[rX]（旧号丢弃）
+    {"xchctx", "csrrw $r, $r, r0, 0"},   // 旧 ctx → rX，ctx ← R[rX]；写同名 = 原子交换
+    {"rdctx",  "csrr $r, r0, 0"},        // rX ← ctx
 };
+
+// 模板要几个操作数 = 里面 $r/$i/$l 的个数。
+//   用来在展开**之前**挡住"多给了操作数"：模板引擎是"每遇到一个占位符就取
+//   下一个操作数"，多出来的**默默丢掉** —— 于是 `mv r1, r2, r3` 会变成
+//   `addi r1, r2, 0`、`swctx r1, 5` 会变成"切到 R[1]"并丢掉 5。
+//   这类"少干了一件事却看不出来"的错最难查，所以在这里硬报。
+static int pseudo_tmpl_ops(const char *tmpl) {
+    int n = 0;
+    for (const char *p = tmpl; *p; p++)
+        if (*p == '$' && (p[1] == 'r' || p[1] == 'i' || p[1] == 'l')) { n++; p++; }
+    return n;
+}
 
 #define PSEUDO_COUNT (sizeof(pseudo_table) / sizeof(pseudo_table[0]))
 
@@ -230,6 +256,19 @@ static bool pseudo_expand(PpContext *ctx, const char *line) {
         const char *args = arg_str(line);
         const char *tmpl = pseudo_table[i].tmpl;
         int op_idx = 0;
+
+        // 多给的操作数必须报错，不能默默丢掉（理由见 pseudo_tmpl_ops）
+        {
+            char extra[PP_MAX_NAME];
+            int want = pseudo_tmpl_ops(tmpl);
+            if (operand_at(args, want, extra, sizeof(extra))) {
+                snprintf(ctx->error_msg, sizeof(ctx->error_msg),
+                         "伪指令 '%s' 只接受 %d 个操作数，多给了 '%s'",
+                         pname, want, extra);
+                ctx->has_error = true;
+                return true;
+            }
+        }
         char result[PP_MAX_LINE * 2];
         size_t ri = 0;
         

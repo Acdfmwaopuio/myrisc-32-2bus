@@ -670,6 +670,37 @@ done:
         fail "伪指令 PP 展开 (内容不一致)"
     fi
     
+    # CSR 家族伪指令：纯文本展开成 csrr / csrrw（CTX = CSR 0）。
+    #   ⚠ 旧版 `swctx rs1, simm` 的**偏移形式没有** —— `csrrw` 的 12 位立即数槽
+    #     被 CSR 号占了，而"先 addi 再 swctx"需要一个临时寄存器，伪指令悄悄改掉
+    #     一个通用寄存器是不可接受的。真需要偏移就手写 `addi rT, rX, k` + `swctx rT`。
+    echo '    swctx r5
+    rdctx r3
+    xchctx r7, r7
+    xchctx r2, r6' > ${asm_test_prefix}/_test_csr_pseudo.asm
+    "$AS_BIN" -i ${asm_test_prefix}/_test_csr_pseudo.asm -o ${asm_test_prefix}/_test_csr_pseudo.pp --pp >/dev/null 2>&1
+    if grep -q 'csrrw r0, r5, r0, 0' ${asm_test_prefix}/_test_csr_pseudo.pp 2>/dev/null && \
+       grep -q 'csrr r3, r0, 0'      ${asm_test_prefix}/_test_csr_pseudo.pp 2>/dev/null && \
+       grep -q 'csrrw r7, r7, r0, 0' ${asm_test_prefix}/_test_csr_pseudo.pp 2>/dev/null && \
+       grep -q 'csrrw r2, r6, r0, 0' ${asm_test_prefix}/_test_csr_pseudo.pp 2>/dev/null; then
+        ok "CSR 伪指令 PP 展开"
+    else
+        fail "CSR 伪指令 PP 展开 (内容不一致)"
+        cat ${asm_test_prefix}/_test_csr_pseudo.pp 2>/dev/null | head -6
+    fi
+
+    # 多给操作数必须硬报错。模板引擎是"每遇到一个占位符就取下一个操作数"，
+    #   多出来的**静默丢掉** —— 于是 `mv r1, r2, r3` 变成 `addi r1, r2, 0`、
+    #   `swctx r1, 5` 变成"切到 R[1]"并丢掉 5。这类"少干了一件事却看不出来"
+    #   的错最难查，所以硬报。
+    echo '    swctx r1, 5' > ${asm_test_prefix}/_test_extra_op.asm
+    expect_fail "伪指令多给操作数必须报错" "只接受" \
+        -i ${asm_test_prefix}/_test_extra_op.asm -o ${asm_test_prefix}/_test_extra_op.hex -f hex
+
+    echo '    mv r1, r2, r3' > ${asm_test_prefix}/_test_extra_op2.asm
+    expect_fail "mv 多给操作数必须报错" "只接受" \
+        -i ${asm_test_prefix}/_test_extra_op2.asm -o ${asm_test_prefix}/_test_extra_op2.hex -f hex
+
     # 伪指令汇编 (rN 格式)
     echo '    mv r1, r2
     li r3, 100
