@@ -2,11 +2,19 @@ module regf#
   (
    parameter data_msb = 32,
    parameter regA_msb = 16,
+   // 上下文（= 寄存器组）个数。物理上是"一根地址线复制出来的维度"，
+   //   见下面「上下文维度」那一节。32 组 × 16 个 = 512 行，正好是一块
+   //   SDPX9B 在 32/36 位宽下能装下的全部（9 根地址线）。
+   parameter ctx_msb  = 32,
    
    parameter data_msb_pos = data_msb - 1,
    parameter regA_msb_pos = regA_msb - 1,
    parameter regA_bitwide = $clog2(regA_msb),
-   parameter regA_bitwide_msb_pos = regA_bitwide - 1    
+   parameter regA_bitwide_msb_pos = regA_bitwide - 1,
+   parameter ctx_bitwide = $clog2(ctx_msb),
+   parameter ctx_bitwide_msb_pos = ctx_bitwide - 1,
+   // BSRAM 地址 = {组号, 寄存器号}。0 号条目（每个组）恒 0，判 0 只看低半段。
+   parameter addr_bitwide = regA_bitwide + ctx_bitwide
    )
    //IO端口定义
    (
@@ -14,20 +22,25 @@ module regf#
      input			    rst,
      // 时钟使能（P3）。写口是被 ce 门住的。
      input			    ce,
+
+     // 当前上下文（寄存器组）号。**本版恒为 0** —— 还没有任何指令/调试口
+     //   能写它，见文件头「上下文维度」。
+     input [ctx_bitwide_msb_pos:0]  ctx,
      
-     input [regA_bitwide_msb_pos:0] wa,	     // 写地址
+     input [regA_bitwide_msb_pos:0] wa,	     // 写地址（组内寄存器号）
      input [data_msb_pos:0]	    wd,	     // 写入数据
      input			    we,	     // 写使能
    
-     input [regA_bitwide_msb_pos:0] ra1,     // 读地址1
-     input [regA_bitwide_msb_pos:0] ra2,     // 读地址2
+     input [regA_bitwide_msb_pos:0] ra1,     // 读地址1（组内寄存器号）
+     input [regA_bitwide_msb_pos:0] ra2,     // 读地址2（组内寄存器号）
 
      output [data_msb_pos:0]	    rd1,
      output [data_msb_pos:0]	    rd2,
     //debug
      input [regA_bitwide_msb_pos:0] regA,
-     // DM 正在读寄存器堆：把端口 A 的地址让给 regA
+     // DM 正在读寄存器堆：把端口 A 的地址让给 {dbg_ctx, regA}
      input			    dbg_sel,
+     input [ctx_bitwide_msb_pos:0]  dbg_ctx,
      output [data_msb_pos:0]	    regV
    );
 
@@ -68,9 +81,32 @@ module regf#
    //     BSRAM 在 b3→body0 那个沿上锁存 id_rs1，body0 拿到的正好是新指令的值。
    //     但 dbg.v 的 RREG / WREG 回读 / REGDMP 各要多等一拍（见 dbg.v）。
    // ==========================================================================
+   // ==========================================================================
+   // 上下文维度（寄存器组）—— 接口预留（2026-10-10）
+   //
+   // 背景：一块 SDPX9B 是 18 Kbit，在 32/36 位宽下是 **512 行 × 9 根地址线**。
+   //   而本模块原来只有 `regA_msb = 16` 行 —— 也就是只用了 4 根，
+   //   白扔 5 根（32 倍）。所以"多 32 个寄存器组"是**零 BSRAM 代价**的：
+   //   还是 2 块（两个读口各复制一份），一行阵列都不用加。
+   //
+   // 形状：地址直接拼成 `{ctx, 寄存器号}`，**不是 mux** —— ctx 那几根线
+   //   直接来自 ctx 输入，地址通路上一个 LUT 都没多。唯一新增的 mux 是
+   //   调试口的 `dbg_ctx` 覆盖（让 DM 能去看别的组，而不是只能看当前组）。
+   //
+   // ⚠ 0 号条目必须**每个组**都恒 0：所以"不写 0 号"的判据只看低半段的
+   //   寄存器号 `wa`，**不能**看拼完的 `waddr` —— 否则组 1 的 r0 会被写进去，
+   //   而 r0 恒 0 是整条数据通路（跳转、比较、`li`…）的前提。
+   //
+   // ⚠ 这一版 `ctx` 由 cpu 的一个**只复位、无处可写**的寄存器驱动，因此
+   //   综合时会被常量传播掉，阵列退回 16 行。这不是 bug —— 是"接口先就位、
+   //   行为零变化"：位流与改动前逐位相同。等 swctx（`ctx ← R[rs1] + simm`）
+   //   的微码接上之后，同一个文件会自然展开成 512 行。
+   // ==========================================================================
 
-   // 有效写脉冲。地址 0 不写 —— 0 号条目就靠这个恒为 0。
+   // 有效写脉冲。**只看组内寄存器号**：0 号条目靠这个在每个组里都恒为 0。
    wire we_int = ce & we & (wa != 0);
+
+   wire [addr_bitwide-1:0] waddr = {ctx, wa};
 
    // 读地址 1：调试器优先，否则 CPU 的 rs1。
    //   ⚠ 这里**不再**和写地址共用一根线。旧版为了迎合"端口 A 读写共址"的
@@ -78,18 +114,23 @@ module regf#
    //   读数寄存器锁存的是 mem[wa] 而不是 mem[rs1] —— 下一拍 rd1 就是错的，
    //   逼着微码 20-jalr 插了一拍空拍躲它。实测（/tmp/sdpexp）证明那个 mux
    //   对综合结果毫无影响：yosys 一律按 SDP 映射，读地址本来就是独立的一根线。
+   //
+   //   组号：CPU 用 ctx，调试器用 dbg_ctx（DM 想查哪个组就查哪个组）。
    wire [regA_bitwide_msb_pos:0] ra1_eff = dbg_sel ? regA : ra1;
+   wire [addr_bitwide-1:0]       raddr1  = {dbg_sel ? dbg_ctx : ctx, ra1_eff};
+
+   wire [addr_bitwide-1:0]       raddr2  = {ctx, ra2};
 
    rf_ram_2r1w #(
 	       .DW (data_msb),
-	       .AW (regA_bitwide)
+	       .AW (addr_bitwide)
 	       ) u_ram (
 			.clk    (clk),
 			.we     (we_int),
-			.waddr  (wa),
+			.waddr  (waddr),
 			.wdata  (wd),
-			.raddr1 (ra1_eff),
-			.raddr2 (ra2),
+			.raddr1 (raddr1),
+			.raddr2 (raddr2),
 			.rdata1 (rd1),
 			.rdata2 (rd2)
 			);
@@ -101,9 +142,11 @@ module regf#
    // 仿真专用：让 rst 也清寄存器堆。
    //   真实 BSRAM 上电后不会被 rst 清零（只能靠 INIT 参数），但 tb 是按
    //   "复位后寄存器全 0"写的，这里保持旧行为不变。
+   //   ⚠ 必须清**整块**（含所有组）。漏了的话现象是"复位后切到某个没用过的
+   //   组会读到上次的垃圾值"，只在多线程下才暴露，极难查。
    task reset_regs;
       integer i;  
-      for (i = 0; i <= regA_msb_pos; i = i + 1)
+      for (i = 0; i < (1 << addr_bitwide); i = i + 1)
 	u_ram.mem[i] = 0;
    endtask // reset_regs      
    always @ (negedge clk) if(rst) reset_regs();     

@@ -311,15 +311,40 @@ module cpu #
    wire [31:0] rf_wd  = dbg_rf_we ? dbg_rf_wd : alu_res_comb;
    wire        rf_we_eff = dbg_rf_we ? 1'b1 : rf_we;
    wire        rf_ce  = ce | dbg_rf_we;
+
+   //--------------------------------------------------------------------------
+   // 上下文（寄存器组）号 —— 接口预留（2026-10-10）
+   //
+   //   regf 的 BSRAM 地址是 `{ctx, 寄存器号}`，一块 SDPX9B 装得下 32 组 ×
+   //   16 个 = 512 行，而原来只用了 16 行 —— 所以多 31 个寄存器组是零 BSRAM
+   //   代价（见 regf.v 顶部「上下文维度」）。
+   //
+   //   ⚠ 本版 `ctx_r` **只复位、无处可写**：swctx 的微码还没接上，调试口也
+   //     还没有读它的索引。因此综合时它会被常量传播成 0，阵列退回 16 行，
+   //     位流与改动前逐位相同 —— 这一步是**纯接口预留**，行为零变化
+   //     （判据：make dbg-sim 的 97 项 + run.sh 的 19 条与改动前一致）。
+   //     等 swctx（`ctx ← (R[rs1] + simm)[4:0]`）落地，这里换成写口即可。
+   //
+   //   ⚠ 不要给它加"非法组号检查"：ctx 是纯粹的地址高位，越界就是取模回绕。
+   //     加守卫只会让它变成一条谁都不敢用的指令，而且守卫本身要进地址通路。
+   //--------------------------------------------------------------------------
+   localparam CTX_BITWIDE = 5;
+   reg [CTX_BITWIDE-1:0] ctx_r;
+   always@(posedge clk)
+     if(rst) ctx_r <= {CTX_BITWIDE{1'b0}};
+
    regf rf(.clk(clk),
 	   .rst(rst),
 	   .ce(rf_ce),
+	   .ctx(ctx_r),
 	   .ra1(id_rs1),
 	   .ra2(id_rs2),
 	   .wa(rf_wa),
 	   .we(rf_we_eff), 
 	   .regA(dbg_idx[3:0]),
 	   .dbg_sel(dbg_sel),
+	   // DM 当前只读"当前组"。等调试口有组索引了再改成 DM 送来的值。
+	   .dbg_ctx(ctx_r),
 	   .regV(rf_regV),
 	   .wd(rf_wd),
 	   .rd1(rf_rd1),
