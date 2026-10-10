@@ -66,7 +66,7 @@ FIELDS = [
     ("abus_sel",       "abus_sel",       "A 总线选择"),
     ("bbus_sel",       "bbus_sel",       "B 总线选择"),
     ("alu_operate",    "au.operate",     "ALU 操作码"),
-    ("pc_fw_en",       "pc_fw_en",       "PC 前推使能"),
+    # bit 12（原 pc_fw_en）已删除，见 rtl-design/mctrl_signal_bitmap_v2.vh
     ("pc_branch_en",   "pc_branch_en",   "分支使能"),
     ("pc_branch_type", "pc_branch_type", "分支类型"),
     ("req_valid",      "req_valid",      "总线请求有效"),
@@ -235,8 +235,6 @@ def active_symbols(d, w):
 
     syms.add("alu_op_" + ALU_OP.get(d["alu_operate"], ("unk",))[0])
 
-    if d["pc_fw_en"]:
-        syms.add("pc_fw_en")
     if d["pc_branch_en"]:
         syms.add("pc_branch_en")
         bn = BRANCH.get(d["pc_branch_type"], ("unk",))[0]
@@ -281,8 +279,6 @@ def sym_expr(d):
 
     toks.append("alu_op_" + ALU_OP.get(d["alu_operate"], ("unk",))[0])
 
-    if d["pc_fw_en"]:
-        toks.append("pc_fw_en")
     if d["pc_branch_en"]:
         toks.append("pc_branch_en")
         toks.append("pc_branch_" + BRANCH.get(d["pc_branch_type"], ("unk",))[0])

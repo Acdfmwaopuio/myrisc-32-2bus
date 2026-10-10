@@ -109,11 +109,16 @@ OP_GROL = 8,  // 统一循环移位
 文件内容是一行或多行控制信号表达式（每行 = 一个微码步 beat）：
 
 ```
+// ⚠ 下面这几行仍是**迁移前**的旧信号名（alup2_sel_* / rf_wd_sel_* / mem_using_stat …），
+//   抄之前请对照现役定义：tools/mcode_processor/rules/mux_macros.h 与
+//   rules/signal_pos_map.txt。原来的 pc_fw_en 已于 2026-10-11 删除（死信号，
+//   见 rtl-design/mctrl_signal_bitmap_v2.vh）。
+
 // ALU R-type 模板
-`alup2_sel_rd2` & `alu_op_gshl` & `rf_wd_sel_alu` & rf_we & pc_fw_en
+`alup2_sel_rd2` & `alu_op_gshl` & `rf_wd_sel_alu` & rf_we
 
 // 分支指令模板
-`imm_use_rdr` & `alup2_sel_rd2` & pc_fw_en & pc_branch_en & `pc_branch_beq`
+`imm_use_rdr` & `alup2_sel_rd2` & pc_branch_en & `pc_branch_beq`
 
 // 加载指令模板
 `imm_use_rdr` & `alup2_sel_sximm16` & ... & mem_using_stat & ...

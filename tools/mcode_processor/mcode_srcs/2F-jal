@@ -1,6 +1,10 @@
 mctl_nrst & `alu_op_nop` & `abus_sel_pc` & rf_we;
 //pc相对跳转到偏移地址: pc += rs1 + simm32
 //1 pc += simm32
-mctl_nrst & `alu_op_add` & `abus_sel_past_pc` & `bbus_sel_simm32` & `imm_use_rs2` & pc_fw_en & `pc_branch_j` & pc_branch_en;
+//  ⚠ 原来这两拍都带 `pc_fw_en`。那一位置的是旧版 pcptr 的第二个写使能，新
+//    pcptr.v 没有这个口，所以它一直是"写进控制字、没人读"的死位（2026-10-11
+//    连同 RTL 侧的位定义一起删了）。PC 能不能写，只看 pc_branch_en + 分支类型
+//    —— 这一点由 i_exec/end_instruct 那套既有路径和回归共同保证。
+mctl_nrst & `alu_op_add` & `abus_sel_past_pc` & `bbus_sel_simm32` & `imm_use_rs2` & `pc_branch_j` & pc_branch_en;
 //2 pc += rs1
-`alu_op_add` & `abus_sel_pc` & `bbus_sel_rd1` &  pc_fw_en & `pc_branch_j` & pc_branch_en;
+`alu_op_add` & `abus_sel_pc` & `bbus_sel_rd1` & `pc_branch_j` & pc_branch_en;

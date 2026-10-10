@@ -67,10 +67,8 @@
 #define imm_use_rs2 ""
 #define imm_use_rdr "imm_use_field"
 
-// pc_fw_en (bit 12)
-#define pc_fw_en     "pc_fw_en"
-
 // pc_branch_en (bit 13)
+//  ⚠ bit 12（原 pc_fw_en）已删除，见 rtl-design/mctrl_signal_bitmap_v2.vh 的说明。
 #define pc_branch_en "pc_branch_en"
 
 // pc_branch_type[2:0] (bits 16:14)

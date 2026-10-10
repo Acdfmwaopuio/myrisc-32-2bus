@@ -8,7 +8,11 @@ assign                   bbus_sel        = mctrl_signal[7:4];
 assign                   alu_operate     = mctrl_signal[11:8];
 
 // 分支控制 
-wire                     pc_fw_en        = mctrl_signal[12];
+//  ⚠ bit 12 空着。它原来是 pc_fw_en —— 旧版 pcptr 的第二个写使能（见 legacy/
+//    cpu_main.v 的 .fw_en(pc_fw_en)）。新 pcptr.v 只有 branch_en 一个写使能，
+//    这一位就成了"微码里写、RTL 里没人读"的死信号，2026-10-11 删掉。
+//    微码那一侧（mcode_srcs / signal_pos_map.txt / mux_macros.h）同步删了，
+//    所以现在**全 32 位里 bit 12 是唯一空位**，加新机制位可以直接用它。
 wire                     pc_branch_en    = mctrl_signal[13];
 wire [2:0]               pc_branch_type  = mctrl_signal[16:14];
 

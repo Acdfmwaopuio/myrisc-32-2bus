@@ -13,7 +13,8 @@
 "au.operate[2]" 10
 "au.operate[3]" 11
 
-"pc_fw_en" 12
+// bit 12 空着（原 pc_fw_en，2026-10-11 删除，理由见 mctrl_signal_bitmap_v2.vh）。
+// 本文件只认带引号的行，不带引号的行会被解析器忽略。
 
 "pc_branch_en" 13
 
