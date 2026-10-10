@@ -30,7 +30,6 @@ typedef enum {
     // ⚠ 新语义类型**只能往后加**：test_instruct.c 把前面每个值都钉死了
     //   （INSN_SEM_ZERO == 9 等），插在中间会让那条单测直接挂。
     INSN_SEM_AUIPC,   // auipc：rd imm（2 操作数，PC 相对；编码与 lui 逐位同形）
-    INSN_SEM_SWCTX,   // swctx：rs1 imm16（切寄存器组，**没有 rd**）
     INSN_SEM_COUNT,
 } InsnSemantics;
 
@@ -99,10 +98,6 @@ typedef enum {
     OPCODE_SB   = 0x42,
     
     OPCODE_IRET = 0x50,
-    // swctx：rs1 simm16 —— 切上下文（寄存器组）
-    //   编码形状同 I-type（rs1[15:12] + simm[31:16]），但 rdr[11:8] 恒 0：
-    //   CPU 微码只取 rs1 和 simm32，不写回任何寄存器。
-    OPCODE_SWCTX = 0x51,
     
     OPCODE_COUNT
 } Opcode;

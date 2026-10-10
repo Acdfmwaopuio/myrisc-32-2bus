@@ -789,46 +789,6 @@ static bool handle_sem_auipc(Parser *p, uint8_t opcode, uint32_t *instr, size_t 
     return true;
 }
 
-// swctx rs1, simm16 —— 切上下文（寄存器组）：ctx = (R[rs1] + simm16)[4:0]
-//
-// 编码故意长得和 I-type 一样（rs1[15:12] + simm[31:16]），因为 CPU 侧的微码
-// 51-swctx 就是把 addi/lw 那套 `rs1 + simm` 寻址算出来的结果直接落进 ctx：
-//     `alu_op_add` & `abus_sel_rd1` & `bbus_sel_simm32` & `imm_use_rs2` & ctx_we
-// 区别只有一个：**没有 rd**。rdr[11:8] 恒 0，微码不写任何寄存器。
-//
-// 因此 r0 的"硬恒为 0"顺带白送了立即数形式：`swctx r0, N` 就是切到组 N，
-// `swctx r5, 0` 是寄存器间接，`swctx r5, k` 是"相对 R[5] 偏 k 组"。
-// 三种写法共用一条指令，见 tools/mcode_processor/mcode_srcs/51-swctx。
-//
-// ⚠ 越界不报错：ctx 就是 BSRAM 地址的高 5 位，取模 32。
-//   汇编器**不**替使用者检查 simm 的合法性（`swctx r1, -1` 是合法的"上一组"）。
-static bool handle_sem_swctx(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
-    uint8_t rs1;
-    int16_t imm;
-
-    if (!parse_reg(p, &rs1)) {
-        fprintf(stderr, "错误: 期望基址寄存器 (行 %zu)\n", line);
-        return false;
-    }
-    if (!expect(p, TOK_COMMA)) {
-        fprintf(stderr, "错误: 期望 ','（swctx 应写成 `swctx rs1, simm`）(行 %zu)\n", line);
-        return false;
-    }
-    // 只收立即数，**不**走 parse_offset：那里遇到标签会发 REL_LO12/REL_PCREL16
-    // 重定位，而组号不是代码/数据地址，被链接器回填进去只会得到一个错的组号。
-    Token *tok = current_token(p);
-    if (!tok || tok->type != TOK_IMM) {
-        fprintf(stderr, "错误: 期望立即数（swctx 的第二个操作数是组号偏移，不能是标签）(行 %zu)\n",
-                line);
-        return false;
-    }
-    imm = (int16_t)tok->value.imm_val;
-    advance(p);
-
-    *instr = encode_i_type(opcode, /*rd*/ 0, rs1, imm);
-    return true;
-}
-
 // ========== 分发表：根据语义类型路由到对应处理器 =========
 static const SemHandler g_sem_handlers[INSN_SEM_COUNT] = {
     [INSN_SEM_NONE]   = NULL,        // 未定义
@@ -842,7 +802,6 @@ static const SemHandler g_sem_handlers[INSN_SEM_COUNT] = {
     [INSN_SEM_ZERO]   = handle_sem_zero,
     [INSN_SEM_LUI]    = handle_sem_lui,
     [INSN_SEM_AUIPC]  = handle_sem_auipc,
-    [INSN_SEM_SWCTX]  = handle_sem_swctx,
 };
 
 // ========== 解析指令 ==========

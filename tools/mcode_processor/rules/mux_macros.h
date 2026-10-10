@@ -96,8 +96,5 @@
 #define mc_op_sel_rst ""
 #define mc_op_sel_id  "mctl_nrst"
 
-// 上下文（寄存器组）切换（ctx_we, bit 31）—— swctx 专用
-#define ctx_we "ctx_we"
-
 //#define dtmp_sel_0 ""
 //#define dtmp_sel_1 "dtmp_idx"

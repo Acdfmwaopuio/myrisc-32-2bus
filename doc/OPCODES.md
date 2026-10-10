@@ -49,7 +49,6 @@
 | 0x41 | sw | STORE | SW-type | 3 | |
 | 0x42 | sb | STORE | SW-type | 3 | |
 | 0x50 | iret | ZERO | — | 0 | |
-| 0x51 | swctx | SWCTX | I-type | 2 | 切寄存器组（上下文）：`ctx = (R[rs1] + simm16) & 31`；**没有 rd** |
 | 0xFE | unknown | NONE | — | 0 | 非指令，lexer 用于表示"未找到" |
 
 ## 说明
@@ -83,37 +82,5 @@
 - `shri` / `shr` 分别是 `shli` / `shl` 的别名，见 `tools/assembler/src/lexer.c` 的
   `lookup_insn()`，不占用额外 opcode。
 - 表中未列出的 opcode 均为未定义（`g_insn_records` 中为 `{NULL, INSN_SEM_NONE}`）。
-- `swctx`（`0x51`，2026-10-10 加）切**寄存器组（上下文）**：
-
-  ```asm
-        swctx rs1, simm16      # ctx = (R[rs1] + sign_ext(simm16)) & 31
-  ```
-
-  它有 3 种写法但只有**一种**编码 —— 因为 `r0` 在**每个组**里都硬恒为 0
-  （`regf.v` 的 `we_int` 判的是组内寄存器号，不是拼完的 BSRAM 地址）：
-
-  | 写法 | 含义 |
-  |---|---|
-  | `swctx r0, N` | 立即数：切到组 `N` |
-  | `swctx r5, 0` | 寄存器间接：切到组 `R[5]` |
-  | `swctx r5, k` | 相对：从 `R[5]` 起偏 `k` 组（`k` 可为负，`-1` 就是"上一组"） |
-
-  实现要点：
-  1. **编码是"没有 rd 的 I-type"**：`opcode[7:0] | rdr=0[11:8] | rs1[15:12]
-     | simm16[31:16]`，和 `lw` 的字段布局一样，只是 `rdr` 恒 0 且不发访存。
-  2. **微码只有 1 个字**（`mcode_srcs/51-swctx`），控制位 `ctx_we` = bit 31：
-     `` `alu_op_add` & `abus_sel_rd1` & `bbus_sel_simm32` & `imm_use_rs2` & ctx_we ``
-     它复用 `addi`/`lw` 那套 `rs1 + simm` 寻址，只是结果不写 `data_temp`、
-     不发总线，而是**直接落进 `cpu_2bus_ver.v` 的 `ctx_r`**。取的是**组合**的
-     `alu_res_comb[4:0]`，所以不需要第二拍。
-  3. **越界不报错**：`ctx` 就是 BSRAM 地址的高 5 位，取模 32。`swctx r1, -1`
-     和 `swctx r0, 32` 都是合法写法，汇编器**不**做合法性检查。
-  4. 硬件代价**零 BSRAM**：一块 SDPX9B 是 512 行 × 9 根地址线，原来只用了
-     16 行，`{ctx, 寄存器号}` 是纯拼接、不是 mux。见 `regf.v` 的「上下文维度」。
-  5. `ctx` 复位为 0，所以上电一定在组 0。**目前没有任何调试口能读它**
-     （`dbg_idx` 的 `0x10-0x1F` 已经满了），要查当前组只能靠软件自己记账。
-
-  回归：`bash test-instr/autotest/run_swctx.sh`（23 项，直接读寄存器堆本体
-  `mem[组号*16+寄存器号]` 并比对 `ctx_r` 的实际跳转轨迹）。
 - 本表需与 `instruct_def.c` 的 `g_insn_records` / `g_insn_sem` 保持一致；
   新增或修改指令时请同步更新本文件。

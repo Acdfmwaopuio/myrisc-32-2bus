@@ -104,15 +104,7 @@ bool asm_encode(const char *mnemonic, const char *operands, uint32_t *out)
         return true;
     }
 
-    case FMT_I:               /* rd, rs1, imm  OR  rd, imm20 (LUI)  OR  rs1, imm16 (SWCTX) */
-        if (op == OPCODE_SWCTX) {
-            /* swctx rs1, simm16 —— 没有 rd：rdr[11:8] 恒 0，见 parser.c */
-            if ((r[0] = lookup_reg(f[0])) < 0) goto bad_reg;
-            im = parse_imm(f[1], &ok);
-            if (!ok) { fprintf(stderr, "bad immediate '%s'\n", f[1]); return false; }
-            *out = ENC_I(op, 0, r[0], (int16_t)im);
-            return true;
-        }
+    case FMT_I:               /* rd, rs1, imm  OR  rd, imm20 (LUI) */
         if (num == 2) {
             /* LUI: rd, imm20 */
             if ((r[0] = lookup_reg(f[0])) < 0) goto bad_reg;
