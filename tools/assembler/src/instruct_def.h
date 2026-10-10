@@ -12,6 +12,7 @@ typedef enum {
     FMT_R,      // rd rs1 rs2
     FMT_I,      // rd rs1 imm
     FMT_SW,     // rs1 rs2 imm
+    FMT_CSR,    // csr 家族：rd / rs1? / rs2 / off12 —— 见 opcode 表
 } InsnFormat;
 
 // ========== 指令语义类型 ==========
@@ -30,6 +31,10 @@ typedef enum {
     // ⚠ 新语义类型**只能往后加**：test_instruct.c 把前面每个值都钉死了
     //   （INSN_SEM_ZERO == 9 等），插在中间会让那条单测直接挂。
     INSN_SEM_AUIPC,   // auipc：rd imm（2 操作数，PC 相对；编码与 lui 逐位同形）
+    // CSR 家族（2026-10-10）。CSR 号不是立即数，而是 `R[rs2] + sext12(offset)`
+    //   算出来的 —— 和 addi/lw/sw 同一套寻址，`rs2 = r0` 时退化成纯立即数。
+    INSN_SEM_CSRR,    // csrr  rd, rs2, offset        （3 操作数）
+    INSN_SEM_CSRRW,   // csrrw rd, rs1, rs2, offset   （4 操作数）
     INSN_SEM_COUNT,
 } InsnSemantics;
 
@@ -98,6 +103,9 @@ typedef enum {
     OPCODE_SB   = 0x42,
     
     OPCODE_IRET = 0x50,
+    // 0x52-0x53: CSR 家族。CSR 号 = R[rs2] + sext12(offset)，见 INSN_SEM_CSRR。
+    OPCODE_CSRR  = 0x52,
+    OPCODE_CSRRW = 0x53,
     
     OPCODE_COUNT
 } Opcode;
@@ -153,6 +161,20 @@ typedef union {
     } fields;
     uint32_t u32;
 } instr_lui_t;
+
+// CSR 家族：opcode | rd[11:8] | rs1[15:12] | rs2[19:16] | off12[31:20]
+//   csrr  不用 rs1 槽（恒 0）
+//   ⚠ off12 是**有符号** 12 位。CSR 号 = R[rs2] + sext12(off12)。
+typedef union {
+    struct {
+        uint8_t opcode;
+        uint8_t rdr : 4;
+        uint8_t rs1 : 4;
+        uint8_t rs2 : 4;
+        uint32_t off12 : 12;
+    } fields;
+    uint32_t u32;
+} instr_csr_t;
 
 // ========== 便捷宏 ==========
 #define INSN_NAME(op)       (g_insn_records[op].name)

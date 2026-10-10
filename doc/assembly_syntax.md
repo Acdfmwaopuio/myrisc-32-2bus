@@ -180,6 +180,8 @@ sw t0, -4(sp)           ; mem[sp - 4] = t0（栈操作）
 | `blt`  | `blt rs1, rs2, offset` | if (rs1 < rs2) pc += offset (有符号) | SW-type |
 | `ble`  | `ble rs1, rs2, offset` | if (rs1 <= rs2) pc += offset (有符号) | SW-type |
 | `iret` | `iret` | 从中断返回 | 特殊 |
+| `csrr` | `csrr rd, rs2, offset` | `rd = csr[R[rs2] + sext(offset)]` | CSR |
+| `csrrw` | `csrrw rd, rs1, rs2, offset` | `rd = csr[a]`；`csr[a] = R[rs1]`（`a = R[rs2] + sext(offset)`）| CSR |
 
 **示例**：
 ```asm

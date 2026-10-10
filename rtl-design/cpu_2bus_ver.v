@@ -313,25 +313,60 @@ module cpu #
    wire        rf_ce  = ce | dbg_rf_we;
 
    //--------------------------------------------------------------------------
-   // 上下文（寄存器组）号 —— 接口预留（2026-10-10）
+   // CSR 文件 —— `csrr` / `csrrw`
    //
-   //   regf 的 BSRAM 地址是 `{ctx, 寄存器号}`，一块 SDPX9B 装得下 32 组 ×
-   //   16 个 = 512 行，而原来只用了 16 行 —— 所以多 31 个寄存器组是零 BSRAM
-   //   代价（见 regf.v 顶部「上下文维度」）。
+   //   访问形状（两条指令共用）：
+   //     字0：`alu_op_add & abus_sel_rd2 & bbus_sel_csr_off & dtmp_we`
+   //          → data_temp[0] = R[rs2] + sext12(offset)  ← 这就是 CSR 号
+   //     字1：`alu_op_nop & abus_sel_csr & [bbus_sel_rd1 &] rf_we [& csr_we]`
+   //          → abus = csr_rdata（读），bbus = R[rs1]（写数据）
    //
-   //   ⚠ 本版 `ctx_r` **只复位、无处可写**：swctx 的微码还没接上，调试口也
-   //     还没有读它的索引。因此综合时它会被常量传播成 0，阵列退回 16 行，
-   //     位流与改动前逐位相同 —— 这一步是**纯接口预留**，行为零变化
-   //     （判据：make dbg-sim 的 97 项 + run.sh 的 19 条与改动前一致）。
-   //     等 swctx（`ctx ← (R[rs1] + simm)[4:0]`）落地，这里换成写口即可。
+   //   为什么分两拍、不装专用加法器：`alu_operate` 一个字只能一个值，没法同拍
+   //   既算号又直通读数据。**复用 ALU** 让每一拍的逻辑长度都不超过现有最长路径
+   //   （实测 60.05 MHz / 16.65 ns vs 周期 16.67 ns，余量≈0，不适合再造新长路径）。
+   //   代价是每次 CSR 访问多一拍 —— 一次上下文切换 ≈170 拍里 3 次访问 ≈ 2%。
+   //   若以后测出余量，可以换成专用加法器把它压回一拍，指令编码不用变。
    //
-   //   ⚠ 不要给它加"非法组号检查"：ctx 是纯粹的地址高位，越界就是取模回绕。
-   //     加守卫只会让它变成一条谁都不敢用的指令，而且守卫本身要进地址通路。
+   //   控制字 bit 31 = csr_we：**1 = 写，0 = 读**。读那一侧不由它选通 ——
+   //   把总线选到 14 号源就是读（见 mctrl_signal_bitmap_v2.vh 的说明）。
+   //
+   //   存储：目前只有 CSR 0 = CTX（寄存器组号，5 位）。它同时是 regf 的 BSRAM
+   //   地址高位（见 regf.v 顶部「上下文维度」），所以必须住在核里、紧挨着 regf。
+   //   其余号一律**读 0**：宁可读 0，不能读 x。
+   //
+   //   ⚠ 未实现的号不报错、不回绕提示：号是算出来的，越界就是读 0。
+   //     不要加"非法 CSR 号"守卫 —— 守卫本身要进地址通路，而且这条指令会
+   //     变成谁都不敢用的东西。
+   //   ⚠ 还没搬进来的：EPC（iret_addr，现在在 intr_ctrl 的 MMIO 0x3E0）和
+   //     ENTRY（isr_entry）。搬它们是一次断代（要动 intr_ctrl 的 MMIO 入口和
+   //     dbg_idx 0x18），等 CSR 表长到 3–4 项时统一做。
    //--------------------------------------------------------------------------
    localparam CTX_BITWIDE = 5;
+   localparam CSR_CTX      = 12'h000;
+
+   // 存储本体。声明必须排在 csr_rdata 的 always 之前（组合读口中的引用）。
    reg [CTX_BITWIDE-1:0] ctx_r;
+
+   wire [11:0] csr_sel   = data_temp[0][11:0];   // CSR 号，由第一个微码字算出
+   wire [31:0] csr_d     = bbus;                 // CSR 写数据，走 B 总线（R[rs1]）
+
+   // CSR 号偏移：`sext12(instr[31:20])`。没有现成的 decoder 输出能给出它 ——
+   //   id_simm32 会把 rs2 一起吞进去（而 rs2 正是基址），id_uimm32 左移了 12 位。
+   //   所以直接切原始指令字，并从 bit31 符号扩展。
+   wire [31:0] csr_off   = {{20{ir_instruct_out[31]}}, ir_instruct_out[31:20]};
+
+   reg [31:0]              csr_rdata;
+   always@(*) case (csr_sel)
+      CSR_CTX: csr_rdata = {{(32-CTX_BITWIDE){1'b0}}, ctx_r};
+      default: csr_rdata = 32'h0;
+   endcase
+
    always@(posedge clk)
      if(rst) ctx_r <= {CTX_BITWIDE{1'b0}};
+     else if (ce) begin
+        if (csr_we && csr_sel == CSR_CTX)
+          ctx_r <= csr_d[CTX_BITWIDE-1:0];
+     end
 
    regf rf(.clk(clk),
 	   .rst(rst),
@@ -437,6 +472,11 @@ module cpu #
 	 11: bus[i] = data_temp[0];
 	 12: bus[i] = data_temp[1];
 	 13: bus[i] = past_pc;
+	 // 14/15 是 CSR 机制专用的两项（见上面「CSR 文件」那一节）。
+	 //   ⚠ 14/15 是 bus_sel 仅剩的两个空位，用掉就没有了 —— 所以
+	 //     "多一个内部寄存器"以后只能走这条通用的 CSR 读口，不能再开新源。
+	 14: bus[i] = csr_rdata;
+	 15: bus[i] = csr_off;
        endcase 
 
 assign abus = bus[0];

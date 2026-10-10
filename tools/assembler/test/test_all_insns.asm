@@ -5,6 +5,12 @@ start:
     // ========== 零操作数指令 (FMT_NONE) ==========
     nop
     iret
+
+    // ========== CSR 家族（FMT_CSR；CSR 号 = R[rs2] + sext12(offset)）==========
+    csrr  r3, r0, 0
+    csrr  r4, r5, -4
+    csrrw r0, r1, r0, 0
+    csrrw r2, r2, r0, 0
     
     // ========== ALU I-type 立即数指令 (FMT_I) ==========
     addi r1, r0, 10

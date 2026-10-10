@@ -14,6 +14,10 @@
 #define ENC_SW(op, rs1, rs2, im) ((uint32_t)(op) | (((uint32_t)(im) >> 12) & 0xF) << 8 | \
                                   ((uint32_t)(rs1) << 12) | ((uint32_t)(rs2) << 16) | \
                                   ((uint32_t)(im) & 0xFFF) << 20)
+#define ENC_CSR(op, rd, rs1, rs2, off) \
+                                 ((uint32_t)(op) | ((uint32_t)(rd)  << 8)  | \
+                                  ((uint32_t)(rs1) << 12) | ((uint32_t)(rs2) << 16) | \
+                                  (((uint32_t)(off) & 0xFFF) << 20))
 #define ENC_LUI(op, rd, imm20)   ((uint32_t)(op) | ((uint32_t)(rd) << 8) | \
                                   (((uint32_t)(imm20) & 0xFFFFF) << 12))
 
@@ -74,8 +78,8 @@ bool asm_encode(const char *mnemonic, const char *operands, uint32_t *out)
 
     /* Parse operands */
     char buf[256];
-    const char *f[3] = {0};
-    int got = split_ops(buf, sizeof(buf), operands, f, 3);
+    const char *f[4] = {0};
+    int got = split_ops(buf, sizeof(buf), operands, f, 4);
 
     if (got != num) {
         fprintf(stderr, "asm_encode: '%s' expects %d operands, got %d\n",
@@ -83,7 +87,7 @@ bool asm_encode(const char *mnemonic, const char *operands, uint32_t *out)
         return false;
     }
 
-    int r[3], im;
+    int r[4], im;
     bool ok;
 
     switch (fmt) {
@@ -118,6 +122,24 @@ bool asm_encode(const char *mnemonic, const char *operands, uint32_t *out)
             im = parse_imm(f[2], &ok);
             if (!ok) { fprintf(stderr, "bad immediate '%s'\n", f[2]); return false; }
             *out = ENC_I(op, r[0], r[1], (int16_t)im);
+        }
+        return true;
+
+    case FMT_CSR:             /* csrr: rd, rs2, off  |  csrrw: rd, rs1, rs2, off */
+        /* CSR 号不是立即数，是 R[rs2] + sext12(off) 算出来的 —— 所以这里
+           把三个寄存器字段都照原样编进去，由 CPU 去算。 */
+        if (num == 4) {
+            for (int i = 0; i < 3; i++)
+                if ((r[i] = lookup_reg(f[i])) < 0) goto bad_reg;   /* rd, rs1, rs2 */
+            im = parse_imm(f[3], &ok);
+            if (!ok) { fprintf(stderr, "bad immediate '%s'\n", f[3]); return false; }
+            *out = ENC_CSR(op, r[0], r[1], r[2], im);
+        } else {
+            if ((r[0] = lookup_reg(f[0])) < 0) goto bad_reg;       /* rd */
+            if ((r[1] = lookup_reg(f[1])) < 0) goto bad_reg;       /* rs2 */
+            im = parse_imm(f[2], &ok);
+            if (!ok) { fprintf(stderr, "bad immediate '%s'\n", f[2]); return false; }
+            *out = ENC_CSR(op, r[0], 0, r[1], im);
         }
         return true;
 

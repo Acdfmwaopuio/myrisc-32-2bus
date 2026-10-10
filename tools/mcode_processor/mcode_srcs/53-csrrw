@@ -1,0 +1,20 @@
+//csrrw rd, rs1, rs2, offset —— 读写 CSR：
+//     rd                    = csr[R[rs2] + sext12(offset)]
+//     csr[R[rs2] + sext12(offset)] = R[rs1]
+//
+// 字0 与 52-csrr 逐字相同：算 CSR 号存 data_temp[0]。
+//
+// 字1 正好用上双总线架构的两条通路，同一拍做两件不相干的事：
+//     abus = csr_rdata（bus 14） —— 经 alu_op_nop 直通 → rf_we 写进 rd
+//     bbus = R[rs1]   （bus 8 ） —— 经 csr_d 写进被选中的 CSR
+//
+// ⚠ 写进 rd 的那个值落在**写口地址 {ctx, rdr}** 上，而 BSRAM 在时钟沿上采到的
+//   是沿**前**的地址 —— 也就是旧的 ctx。这正是 "rd == rs1" 时它对 CTX 构成
+//   一次原子交换（旧组的 rd 拿到旧 ctx，ctx 拿到旧组的 rd）的原因。
+//
+// ⚠ csr_we = 1 是"写"；读那一侧靠 abus_sel = csr，不靠这一位（见
+//   mctrl_signal_bitmap_v2.vh）。
+//
+// ⚠ mctl_nrst 规矩同 52-csrr：第一拍置、第二拍不置。
+mctl_nrst & `alu_op_add` & `abus_sel_rd2` & `bbus_sel_csr_off` & dtmp_we
+`alu_op_nop` & `abus_sel_csr` & `bbus_sel_rd1` & rf_we & csr_we

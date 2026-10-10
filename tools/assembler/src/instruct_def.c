@@ -24,6 +24,10 @@ const InsnSemInfo g_insn_sem[INSN_SEM_COUNT] = {
     [INSN_SEM_ZERO]   = { "zero",   FMT_NONE, 0 },  // 无操作数：iret
     
     // LUI：rd, imm（2 操作数，I-type 编码格式）
+    // CSR 家族：3 / 4 操作数，专用 FMT_CSR
+    [INSN_SEM_CSRR]   = { "csrr",   FMT_CSR,  3 },
+    [INSN_SEM_CSRRW]  = { "csrrw",  FMT_CSR,  4 },
+
     [INSN_SEM_LUI]    = { "lui",    FMT_I,    2 },
 
     // AUIPC：rd, imm（2 操作数）。编码格式和 lui 逐位一样，但语义是 PC 相对，
@@ -96,6 +100,11 @@ const InsnRecord g_insn_records[256] = {
     
     // 0x50: 特殊指令
     [OPCODE_IRET] = { "iret", INSN_SEM_ZERO },
+
+    // 0x52-0x53: CSR 家族。rtl 侧见 rtl-design/cpu_2bus_ver.v 的「CSR 文件」、
+    //   mcode_srcs/52-csrr 与 53-csrrw。
+    [OPCODE_CSRR]  = { "csrr",  INSN_SEM_CSRR },
+    [OPCODE_CSRRW] = { "csrrw", INSN_SEM_CSRRW },
     
     // 0x05: LUI — 装载高20位立即数
     [OPCODE_LUI]  = { "lui",  INSN_SEM_LUI },

@@ -49,6 +49,8 @@
 | 0x41 | sw | STORE | SW-type | 3 | |
 | 0x42 | sb | STORE | SW-type | 3 | |
 | 0x50 | iret | ZERO | — | 0 | |
+| 0x52 | csrr | CSRR | CSR | 3 | 读 CSR：`rd = csr[R[rs2] + sext12(offset)]` |
+| 0x53 | csrrw | CSRRW | CSR | 4 | 读写 CSR：`rd = csr[a]`，`csr[a] = R[rs1]`（`a = R[rs2] + sext12(offset)`）|
 | 0xFE | unknown | NONE | — | 0 | 非指令，lexer 用于表示"未找到" |
 
 ## 说明
@@ -81,6 +83,47 @@
   见 `tools/assembler/src/preprocessor.c` 的 `pseudo_table`。
 - `shri` / `shr` 分别是 `shli` / `shl` 的别名，见 `tools/assembler/src/lexer.c` 的
   `lookup_insn()`，不占用额外 opcode。
+- **CSR 家族**（`0x52`/`0x53`，2026-10-10 加）。目前只实现了 **CSR 0 = `CTX`**
+  （寄存器组号，5 位），它同时是 regf 的 BSRAM 地址高位。
+
+  ```asm
+        csrr  rd, rs2, offset        # rd = csr[R[rs2] + sext12(offset)]
+        csrrw rd, rs1, rs2, offset   # rd = csr[a];  csr[a] = R[rs1]
+                                     #   a = R[rs2] + sext12(offset)
+  ```
+
+  **CSR 号不是立即数，是算出来的** —— 和 `addi`/`lw`/`sw` 同一套 `rs2 + offset`
+  寻址。`rs2 = r0` 时 R[0] 硬恒为 0，就退化成"纯立即数号"，所以不需要单独的
+  立即数变体。`offset` 是**有符号 12 位**（`-1` 就是"上一个号"）。
+
+  实现要点：
+  1. **编码**：`opcode[7:0] | rd[11:8] | rs1[15:12] | rs2[19:16] | off12[31:20]`。
+     反汇编只能把 `rs2` 和 `offset` 都摆出来 —— 号是运行时算的，静态看不出是哪个。
+  2. **微码各两个字**（`mcode_srcs/52-csrr`、`53-csrrw`）：第一拍算号存
+     `data_temp[0]`，第二拍读/写。为什么不分一拍？`alu_operate` 一个字只有
+     一个值，没法同拍既用 ALU 做加法、又把 CSR 读出来的数据直通到 `rd`。
+     复用 ALU 让每拍的逻辑长度都不超过现有最长路径（实测 fmax 60.05 MHz、
+     余量≈0）。代价是每次访问多一拍 —— 一次上下文切换 ≈170 拍里 3 次 ≈ 2%。
+  3. **控制字 bit 31 = `csr_we`：1 = 写，0 = 读。** 读那一侧不由它选通 ——
+     把总线选到 14 号源（`abus_sel_csr`）就是读。
+  4. `abus_sel`/`bbus_sel` 的 14、15 是**仅剩的两个空位**，被这条机制占掉了
+     （14 = CSR 读口，15 = 号偏移）。以后"多一个内部寄存器"只能走这个通用读口。
+  5. **`rd == rs1` 时 `csrrw` 对 `CTX` 是一次原子交换**：写进 `rd` 的值落在写口
+     地址 `{旧 ctx, rd}` 上（BSRAM 在时钟沿上采到的是沿前的地址），而 `ctx` 取
+     的是**旧组**的 `R[rs1]`。一条指令完成"存旧组号 + 装新组号"。
+  6. **越界号读 0，不报错也不回绕提示**：号是算出来的，汇编器不做合法性检查。
+     `default` 必须返回 0 而不是 x —— 读 x 会把 `rd` 写成未知态，然后以完全
+     无关的形式在几百拍之后炸掉。
+  7. **还没搬进来的**：`EPC`（`iret_addr`，现在在 `intr_ctrl` 的 MMIO `0x3E0`）
+     和 `ENTRY`（`isr_entry`）。搬它们是一次断代（要动 `intr_ctrl` 的 MMIO
+     入口和 `dbg_idx 0x18`），等 CSR 表长到 3–4 项时统一做。
+  8. **`csrrs`/`csrrc`（原子置位/清位）没做**。它们唯一的真实用户是"开/关中断"
+     那类 `csrrs STATUS, IE`，而中断使能现在**不打算 CSR 化**（`isr_global_en` /
+     `iret_glb_en` 那套"立即 vs 延期"是控制器耦合的，搬进 CSR 一个字都不会少）。
+     另一个用途"非破坏性读"已经被 `csrr` 覆盖。触发条件：`STATUS` 真的变成 CSR。
+
+  回归：`bash test-instr/autotest/run_csr.sh`（19 项，直接读寄存器堆本体
+  `mem[组号*16+寄存器号]` 并比对 `ctx_r` 的实际跳转轨迹）。
 - 表中未列出的 opcode 均为未定义（`g_insn_records` 中为 `{NULL, INSN_SEM_NONE}`）。
 - 本表需与 `instruct_def.c` 的 `g_insn_records` / `g_insn_sem` 保持一致；
   新增或修改指令时请同步更新本文件。

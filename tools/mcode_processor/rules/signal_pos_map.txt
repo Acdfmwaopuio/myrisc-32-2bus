@@ -43,4 +43,4 @@
 "mc_wait_signum[2]" 29
 
 "dtmp_we" 30
-"dtmp_idx" 31
+"csr_we" 31

@@ -1,0 +1,16 @@
+//csrr rd, rs2, offset —— 读 CSR：rd = csr[R[rs2] + sext12(offset)]
+//
+// 为什么是两个字：CSR 号要先算出来，而 `alu_operate` 一个控制字只能有一个值 ——
+//   不能同一拍既用 ALU 做加法、又把 CSR 读出来的数据直通到 rd。所以：
+//     字0：算号，落 data_temp[0]（复用 addi/lw 那套寻址）
+//     字1：从 CSR 读口取数写进 rd
+//
+// ⚠ 这里没有"非法 CSR 号"的检查：号是算出来的，越界一律读 **0**
+//   （见 cpu_2bus_ver.v 里 csr_rdata 的 default）。宁可读 0，不能读 x ——
+//   读 x 会把 rd 写成未知态，然后在几百拍之后以完全无关的形式炸掉。
+//
+// ⚠ 两拍指令的 mctl_nrst 规矩：**第一拍必须置**（否则 mpc 当场归 0，
+//   第二拍根本不会执行），**最后一拍必须不置**（那一拍才结束整条指令、
+//   回取指公操作）。和 31-lw 的四拍同一条规矩。
+mctl_nrst & `alu_op_add` & `abus_sel_rd2` & `bbus_sel_csr_off` & dtmp_we
+`alu_op_nop` & `abus_sel_csr` & rf_we

@@ -30,4 +30,11 @@ wire [2:0]		 mc_wait_signum  = mctrl_signal[29:27];
 
 //暂存寄存器
 wire                     dtmp_we         = mctrl_signal[30];
-//wire                     dtmp_idx         = mctrl_signal[31];
+
+//CSR 访问（控制字 bit 31）：**1 = 写，0 = 读**。
+//  读那一侧不是由这一位选通的 —— 读就是把总线 mux 选到 14 号源
+//  （`abus_sel_csr`，见 cpu_2bus_ver.v 的 csr_rdata / bus[14]）。
+//  所以"读 CSR"的控制字里 csr_we = 0、abus_sel = 14；"写 CSR"才置这一位。
+//  被写的 CSR 号由 data_temp[0] 给出（csrr/csrrw 的第一个微码字算出来的
+//  `R[rs2] + sext12(offset)`），写数据走 B 总线。
+wire                     csr_we          = mctrl_signal[31];

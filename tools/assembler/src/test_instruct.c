@@ -5,6 +5,7 @@
 #include <string.h>
 #include <stdbool.h>
 #include "instruct_def.h"
+#include "assemble_api.h"
 
 static int tests_run = 0;
 static int tests_passed = 0;
@@ -70,6 +71,7 @@ TEST(test_format_enum) {
     ASSERT(FMT_R    == 1, "FMT_R");
     ASSERT(FMT_I    == 2, "FMT_I");
     ASSERT(FMT_SW   == 3, "FMT_SW");
+    ASSERT(FMT_CSR  == 4, "FMT_CSR");
 }
 
 TEST(test_sem_info_table) {
@@ -192,7 +194,7 @@ TEST(test_all_instructions) {
     for (int i = 0; i < 256; i++) {
         if (INSN_VALID(i)) count++;
     }
-    ASSERT(count == 37, "all 37 instructions registered (not 是伪指令，不算 opcode)");
+    ASSERT(count == 39, "all 39 instructions registered (not 是伪指令，不算 opcode)");
 }
 
 TEST(test_auipc) {
@@ -207,6 +209,36 @@ TEST(test_auipc) {
     ASSERT(INSN_NUM_OPS(OPCODE_AUIPC) == 2, "auipc 2 operands");
     // 偏移不破坏既有枚举值（test_semantics_enum 钉死了 INSN_SEM_ZERO == 9）
     ASSERT(INSN_SEM_AUIPC > INSN_SEM_ZERO, "新语义类型只能往后加");
+}
+
+TEST(test_csr) {
+    // CSR 家族的编码：opcode | rd[11:8] | rs1[15:12] | rs2[19:16] | off12[31:20]
+    //   CSR 号 = R[rs2] + sext12(off12)，不是立即数 —— 这条测试钉住"号怎么进指令"
+    //   以及"有符号 12 位偏移要按补码放"。
+    ASSERT(OPCODE_CSRR  == 0x52, "csrr opcode");
+    ASSERT(OPCODE_CSRRW == 0x53, "csrrw opcode");
+    ASSERT(strcmp(INSN_NAME(OPCODE_CSRR),  "csrr")  == 0, "csrr name");
+    ASSERT(strcmp(INSN_NAME(OPCODE_CSRRW), "csrrw") == 0, "csrrw name");
+    ASSERT(INSN_SEM(OPCODE_CSRR)  == INSN_SEM_CSRR,  "csrr semantics");
+    ASSERT(INSN_SEM(OPCODE_CSRRW) == INSN_SEM_CSRRW, "csrrw semantics");
+    ASSERT(INSN_FORMAT(OPCODE_CSRR)  == FMT_CSR, "csrr uses FMT_CSR");
+    ASSERT(INSN_FORMAT(OPCODE_CSRRW) == FMT_CSR, "csrrw uses FMT_CSR");
+    ASSERT(INSN_NUM_OPS(OPCODE_CSRR)  == 3, "csrr 3 operands");
+    ASSERT(INSN_NUM_OPS(OPCODE_CSRRW) == 4, "csrrw 4 operands");
+
+    uint32_t w = 0;
+    // csrr r3, r5, 0   -> 0x52 | rd=3<<8 | rs1=0 | rs2=5<<16 | off=0
+    ASSERT(asm_encode("csrr", "r3, r5, 0", &w), "asm_encode csrr");
+    ASSERT(w == 0x00050352u, "csrr r3, r5, 0 的编码");
+    // csrrw r1, r2, r3, 0 -> 0x53 | rd=1<<8 | rs1=2<<12 | rs2=3<<16
+    ASSERT(asm_encode("csrrw", "r1, r2, r3, 0", &w), "asm_encode csrrw");
+    ASSERT(w == 0x00032153u, "csrrw r1, r2, r3, 0 的编码");
+    // 负偏移必须按补码进 off12（"上一组"是合法用法，不能被截成 0）
+    ASSERT(asm_encode("csrrw", "r1, r2, r0, -1", &w), "asm_encode csrrw 负数");
+    ASSERT(w == 0xFFF02153u, "csrrw r1, r2, r0, -1 的编码");
+    // r0 当基址 ⇒ CSR 号退化成纯立即数（asr 需要）
+    ASSERT(asm_encode("csrr", "r1, r0, 5", &w), "asm_encode csrr 立即数号");
+    ASSERT(w == 0x00500152u, "csrr r1, r0, 5 的编码");
 }
 
 // ========== 主函数 ==========
@@ -228,6 +260,7 @@ int main(void) {
     RUN_TEST(test_format_reuse);
     RUN_TEST(test_all_instructions);
     RUN_TEST(test_auipc);
+    RUN_TEST(test_csr);
     
     printf("\n=== 测试结果 ===\n");
     printf("通过：%d / %d\n", tests_passed, tests_run);

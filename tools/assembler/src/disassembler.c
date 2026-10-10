@@ -204,6 +204,35 @@ int disasm_instruction(FILE *out, uint32_t addr, uint32_t instr, const DisasmOpt
             }
             break;
         }
+
+        case FMT_CSR: {
+            /* CSR 家族：CSR 号 = R[rs2] + sext12(off12)。
+               反汇编只能把两边都摆出来 —— 号是运行时算的，静态算不出具体是哪个。
+               rs1 槽在 csrr 里恒 0，所以按语义决定打几个操作数。 */
+            instr_csr_t dec;
+            dec.u32 = instr;
+            int rd  = dec.fields.rdr;
+            int rs1 = dec.fields.rs1;
+            int rs2 = dec.fields.rs2;
+            int16_t off = (int16_t)(dec.fields.off12 << 4) >> 4;   /* 有符号 12 位 */
+
+            const char *rd_s  = opts->use_abi ? reg_to_abi(rd)  : NULL;
+            const char *rs1_s = opts->use_abi ? reg_to_abi(rs1) : NULL;
+            const char *rs2_s = opts->use_abi ? reg_to_abi(rs2) : NULL;
+
+            if (sem == INSN_SEM_CSRRW && rs1_s && rs2_s && rd_s) {
+                written += fprintf(out, "    %s %s, %s, %s, %d\n",
+                                   mnemonic, rd_s, rs1_s, rs2_s, off);
+            } else if (sem == INSN_SEM_CSRRW) {
+                written += fprintf(out, "    %s r%d, r%d, r%d, %d\n",
+                                   mnemonic, rd, rs1, rs2, off);
+            } else if (rd_s && rs2_s) {
+                written += fprintf(out, "    %s %s, %s, %d\n", mnemonic, rd_s, rs2_s, off);
+            } else {
+                written += fprintf(out, "    %s r%d, r%d, %d\n", mnemonic, rd, rs2, off);
+            }
+            break;
+        }
     }
     
     return written;

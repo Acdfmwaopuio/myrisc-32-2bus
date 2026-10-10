@@ -4,6 +4,9 @@
 //   0: 0             1: req_rdata     2: iret_addr      3: isr_entry
 //   4: pc.pointing   5: 4             6: id.simm32      7: id.uimm32
 //   8: rf.rd1        9: rf.rd2       10: au.result
+//  11: dtmp[0]      12: dtmp[1]      13: past_pc
+//  14: csr_rdata（CSR 读口，csrr/csrrw 读 CSR 时用）
+//  15: csr_off  （csrr/csrrw 第一个微码字算 CSR 号时要的 sext12(offset)）
 
 // A 总线选择
 #define abus_sel_0         ""
@@ -20,6 +23,8 @@
 #define abus_sel_dtmp0     "abus_sel[3] & abus_sel[1] & abus_sel[0]"
 #define abus_sel_dtmp1     "abus_sel[3] & abus_sel[2]"
 #define abus_sel_past_pc "abus_sel[3] & abus_sel[2] & abus_sel[0]"
+#define abus_sel_csr       "abus_sel[3] & abus_sel[2] & abus_sel[1]"
+#define abus_sel_csr_off   "abus_sel[3] & abus_sel[2] & abus_sel[1] & abus_sel[0]"
 // B 总线选择
 #define bbus_sel_0         ""
 #define bbus_sel_req_rdata "bbus_sel[0]"
@@ -34,6 +39,8 @@
 #define bbus_sel_alu_res   "bbus_sel[3] & bbus_sel[1]"
 #define bbus_sel_dtmp0     "bbus_sel[3] & bbus_sel[1] & bbus_sel[0]"
 #define bbus_sel_dtmp1     "bbus_sel[3] & bbus_sel[2]"
+#define bbus_sel_csr       "bbus_sel[3] & bbus_sel[2] & bbus_sel[1]"
+#define bbus_sel_csr_off   "bbus_sel[3] & bbus_sel[2] & bbus_sel[1] & bbus_sel[0]"
 #define bbus_sel_past_pc "bbus_sel[3] & bbus_sel[2] & bbus_sel[0]"
 // ALU 操作 (au.operate[3:0], bits 11:8)
 #define alu_op_nop   ""
@@ -95,6 +102,9 @@
 
 #define mc_op_sel_rst ""
 #define mc_op_sel_id  "mctl_nrst"
+
+// CSR 写使能（bit 31）：1 = 写，0 = 读。读是靠把总线选到 `abus_sel_csr`。
+#define csr_we "csr_we"
 
 //#define dtmp_sel_0 ""
 //#define dtmp_sel_1 "dtmp_idx"

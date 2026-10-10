@@ -48,7 +48,9 @@ $(LEXER_TEST): $(SRC_DIR)/lexer.c $(SRC_DIR)/instruct_def.c
 	$(CC) $(CFLAGS) -Dtest_lexer -o $@ $^
 
 # 链接指令表测试
-$(INSTRUCT_TEST): $(SRC_DIR)/test_instruct.c $(SRC_DIR)/instruct_def.c
+# 一并编进 assemble_api.c：asm_encode() 是 LIBASM 对外的编码入口，和指令表
+# 同源 —— 表里加一条指令，两边的编码就得一起被钉住（CSR 家族就是这样）。
+$(INSTRUCT_TEST): $(SRC_DIR)/test_instruct.c $(SRC_DIR)/instruct_def.c $(SRC_DIR)/assemble_api.c
 	@mkdir -p $(BIN_DIR)
 	$(CC) $(CFLAGS) -o $@ $^
 

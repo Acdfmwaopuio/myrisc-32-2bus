@@ -789,6 +789,105 @@ static bool handle_sem_auipc(Parser *p, uint8_t opcode, uint32_t *instr, size_t 
     return true;
 }
 
+// ----- CSR 家族编码：opcode | rd[11:8] | rs1[15:12] | rs2[19:16] | off12[31:20] -----
+static uint32_t encode_csr(uint8_t opcode, uint8_t rd, uint8_t rs1,
+                           uint8_t rs2, int16_t off) {
+    instr_csr_t instr = {0};
+    instr.fields.opcode = opcode;
+    instr.fields.rdr    = rd;
+    instr.fields.rs1    = rs1;
+    instr.fields.rs2    = rs2;
+    instr.fields.off12  = (uint32_t)off & 0xFFF;   // 有符号 12 位，负数按补码放
+    return instr.u32;
+}
+
+// CSR 号偏移只收立即数。
+//   ⚠ 不走 parse_offset —— 那里遇到标签会发 REL_LO12/REL_PCREL16 重定位，而
+//     CSR 号不是代码/数据地址，被链接器回填进去只会得到一个错的号。
+static bool parse_csr_off(Parser *p, int16_t *off, size_t line) {
+    Token *tok = current_token(p);
+    if (!tok || tok->type != TOK_IMM) {
+        fprintf(stderr, "错误: 期望立即数（CSR 号偏移不能是标签）(行 %zu)\n", line);
+        return false;
+    }
+    *off = (int16_t)tok->value.imm_val;
+    advance(p);
+    return true;
+}
+
+// csrr rd, rs2, offset —— 读 CSR：rd = csr[R[rs2] + sext12(offset)]
+//
+// CSR 号不是立即数，而是算出来的（和 addi/lw/sw 同一套 `rs2 + offset` 寻址）。
+//   `rs2 = r0` 时 R[0] 恒 0，就退化成"纯立即数号"，所以不需要单独的立即数变体。
+// 对应的 rtl 是两个字：先算号存 data_temp[0]，再从 CSR 读口取数 —— 见
+//   mcode_srcs/52-csrr 与 rtl-design/cpu_2bus_ver.v 的「CSR 文件」。
+static bool handle_sem_csrr(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
+    uint8_t rd, rs2;
+    int16_t off;
+
+    if (!parse_reg(p, &rd)) {
+        fprintf(stderr, "错误: 期望目标寄存器 (行 %zu)\n", line);
+        return false;
+    }
+    if (!expect(p, TOK_COMMA)) {
+        fprintf(stderr, "错误: 期望 ','（csrr 应写成 `csrr rd, rs2, offset`）(行 %zu)\n", line);
+        return false;
+    }
+    if (!parse_reg(p, &rs2)) {
+        fprintf(stderr, "错误: 期望基址寄存器 (行 %zu)\n", line);
+        return false;
+    }
+    if (!expect(p, TOK_COMMA)) {
+        fprintf(stderr, "错误: 期望 ',' (行 %zu)\n", line);
+        return false;
+    }
+    if (!parse_csr_off(p, &off, line)) return false;
+
+    *instr = encode_csr(opcode, rd, /*rs1*/ 0, rs2, off);
+    return true;
+}
+
+// csrrw rd, rs1, rs2, offset —— 读写 CSR：
+//     rd                            = csr[R[rs2] + sext12(offset)]
+//     csr[R[rs2] + sext12(offset)]  = R[rs1]
+//
+// `rd == rs1` 时对 CTX 构成一次**原子交换**：写进 rd 的值落在写口地址
+//   {旧 ctx, rd} 上（BSRAM 在时钟沿上采到的是沿前的地址），而 ctx 取的是
+//   旧组的 R[rs1]。见 mcode_srcs/53-csrrw。
+static bool handle_sem_csrrw(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
+    uint8_t rd, rs1, rs2;
+    int16_t off;
+
+    if (!parse_reg(p, &rd)) {
+        fprintf(stderr, "错误: 期望目标寄存器 (行 %zu)\n", line);
+        return false;
+    }
+    if (!expect(p, TOK_COMMA)) {
+        fprintf(stderr, "错误: 期望 ','（csrrw 应写成 `csrrw rd, rs1, rs2, offset`）(行 %zu)\n", line);
+        return false;
+    }
+    if (!parse_reg(p, &rs1)) {
+        fprintf(stderr, "错误: 期望写数据寄存器 (行 %zu)\n", line);
+        return false;
+    }
+    if (!expect(p, TOK_COMMA)) {
+        fprintf(stderr, "错误: 期望 ',' (行 %zu)\n", line);
+        return false;
+    }
+    if (!parse_reg(p, &rs2)) {
+        fprintf(stderr, "错误: 期望基址寄存器 (行 %zu)\n", line);
+        return false;
+    }
+    if (!expect(p, TOK_COMMA)) {
+        fprintf(stderr, "错误: 期望 ',' (行 %zu)\n", line);
+        return false;
+    }
+    if (!parse_csr_off(p, &off, line)) return false;
+
+    *instr = encode_csr(opcode, rd, rs1, rs2, off);
+    return true;
+}
+
 // ========== 分发表：根据语义类型路由到对应处理器 =========
 static const SemHandler g_sem_handlers[INSN_SEM_COUNT] = {
     [INSN_SEM_NONE]   = NULL,        // 未定义
@@ -802,6 +901,8 @@ static const SemHandler g_sem_handlers[INSN_SEM_COUNT] = {
     [INSN_SEM_ZERO]   = handle_sem_zero,
     [INSN_SEM_LUI]    = handle_sem_lui,
     [INSN_SEM_AUIPC]  = handle_sem_auipc,
+    [INSN_SEM_CSRR]   = handle_sem_csrr,
+    [INSN_SEM_CSRRW]  = handle_sem_csrrw,
 };
 
 // ========== 解析指令 ==========
