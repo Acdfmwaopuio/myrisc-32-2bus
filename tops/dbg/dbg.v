@@ -120,7 +120,18 @@ module dbg
     output reg         dbg_mcrst,    // 复位微码时序
     // DM 正在读寄存器堆：这一拍把 regf 端口 A 的地址让给 dbg_idx。
     // **不能用 debug_stop**：RREG 允许在 CPU 跑着的时候发（doc §3.4 的 PC 采样器）。
-    output wire        dbg_rf_re
+    output wire        dbg_rf_re,
+
+    // CSR 侧带：DM 直接读写 CSR（地址窗 0x20-0x2F = CSR 0-15）。
+    //   dbg_csr_re：DM 正在取 CSR 值。cpu 用它把 csr_sel 让给 dbg_idx[3:0]。
+    //     **不能只看 dbg_idx 的窗口** —— 必须同时限定在下面那几个 pst 状态里
+    //     （和 dbg_rf_re 同一套理由）：否则 dbg_idx 停在 0x2x、CPU 恢复运行后
+    //     执行 csrrw 时会被调试索引顶掉，那是静默改坏正在跑的程序。
+    //   dbg_csr_we：单拍写脉冲。⚠ 它**不进 cpu_ce**（见 soc_v2.v 与 cpu 的
+    //     ctx_r），所以停机期间写一个 CSR 只动那一个寄存器，mpc 一概不动。
+    output wire        dbg_csr_re,
+    output reg         dbg_csr_we,
+    output reg  [31:0] dbg_csr_wd
    );
 
    //========================================================================
@@ -500,6 +511,13 @@ module dbg
                         (pst == P_WRW)   | (pst == P_WRR)   | (pst == P_WRR2) |
                         (pst == P_STRMR) | (pst == P_STRMR2));
 
+   // DM 正在取 CSR：窗口 + 状态两重限定，理由见端口声明处。
+   //   状态集和 dbg_rf_re 完全一样 —— P_WRW/P_WRR/P_WRR2 是**写后回读**那一串。
+   assign dbg_csr_re = (dbg_idx[7:4] == 4'h2) &&
+                       ((pst == P_RREG)  | (pst == P_RREGR) |
+                        (pst == P_WRW)   | (pst == P_WRR)   | (pst == P_WRR2) |
+                        (pst == P_STRMR) | (pst == P_STRMR2));
+
    reg  [7:0]  rst_cnt;
    reg  [31:0] bcnt, burst_len;
    reg  [31:0] bgood;
@@ -632,9 +650,10 @@ module dbg
         // tx_start / 写脉冲都必须是**严格的单拍脉冲**
         tx_start  <= 1'b0;
         frame_ready <= 1'b0;
-        dbg_rf_we <= 1'b0;
-        dbg_pc_we <= 1'b0;
-        dbg_mcrst <= 1'b0;
+        dbg_rf_we  <= 1'b0;
+        dbg_csr_we <= 1'b0;
+        dbg_pc_we  <= 1'b0;
+        dbg_mcrst  <= 1'b0;
 
         //---------------- 帧组装 ----------------
         if (frame_rx_en && rx_valid) begin
@@ -824,8 +843,9 @@ module dbg
                end
 
                OP_RREG: begin
-                  if (cmd_addr >= 32'h20) begin
-                     // 状态窗口只有 0x00-0x1F，越界**精确拒绝**（不别名到别的状态）
+                  if (cmd_addr >= 32'h30) begin
+                     // 窗口只有 0x00-0x1F（GPR + 状态）和 0x20-0x2F（CSR），
+                     //   越界**精确拒绝**（不别名到别的状态）
                      resp_status <= ST_BAD_ADDR;
                      resp_data   <= 32'h0;
                      pst         <= P_TXL;
@@ -848,8 +868,17 @@ module dbg
                      resp_status <= ST_NOT_HALT;
                      resp_data   <= 32'h0;
                      pst         <= P_TXL;
+                  end else if (cmd_addr >= 32'h20 && cmd_addr < 32'h30) begin
+                      // 0x20-0x2F 是 **CSR 窗口，可写** —— 和 0x10-0x1F 那一窗
+                      //   （PC/mpc/... 只读、PC 要走 SETPC）不同：CSR 本来就是
+                      //   软件能写的东西，调试器只是换了个发起者。
+                      //   目标 CSR 由 cpu 按 dbg_idx[3:0] 译码；不存在的号写不动。
+                      dbg_idx    <= cmd_addr[7:0];
+                      dbg_csr_we <= 1'b1;
+                      dbg_csr_wd <= cmd_data;
+                      pst        <= P_WRW;
                   end else if (cmd_addr >= 32'h10) begin
-                     // 0x10 及以上是 PC/mpc/... 那一窗，只读（PC 要用 SETPC）
+                     // 0x10-0x1F 是 PC/mpc/... 那一窗，只读（PC 要用 SETPC）
                      resp_status <= ST_RDONLY;
                      resp_data   <= 32'h0;
                      pst         <= P_TXL;
@@ -1117,8 +1146,9 @@ module dbg
                      resp_status <= ST_BAD_ADDR;
                      resp_data   <= 32'h0;
                      pst         <= P_TXL;
-                  end else if ((cmd_addr + cmd_data) > 32'h20) begin
-                     // 状态窗口只有 0x00-0x1F，**整段**必须落在里面（精确边界检查）
+                  end else if ((cmd_addr + cmd_data) > 32'h30) begin
+                     // 窗口只有 0x00-0x1F 和 0x20-0x2F，**整段**必须落在里面
+                     //   （精确边界检查）
                      resp_status <= ST_BAD_ADDR;
                      resp_data   <= 32'h0;
                      pst         <= P_TXL;

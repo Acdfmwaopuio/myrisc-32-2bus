@@ -199,9 +199,9 @@ DM 挂在**主机口 0**（就是 CPU 那个口，`debug_stop` 时顶替 CPU）�
 | `0x01` | `ID` | — | — | `{caps[15:0], ver_major, ver_minor}` | **能力位**，主机据此判断新命令能不能用 |
 | `0x02` | `STAT` | — | — | 状态字（§3.7） | **不碰总线，跑着也能答** |
 | `0x10` | `LB` | addr | — | `{24'h0, mem[addr]}` | 读一个字节 |
-| `0x11` | `REG_READ` | idx | — | 值 | 读 CPU 状态，`idx` 见 §3.4；`idx ≥ 0x20` 回 `BAD_ADDR` |
+| `0x11` | `REG_READ` | idx | — | 值 | 读 CPU 状态，`idx` 见 §3.4；`idx ≥ 0x30` 回 `BAD_ADDR` |
 | `0x20` | `SB` | addr | val | `{24'h0, val}` | 写一个字节 |
-| `0x21` | `REG_WRITE` | idx | val | 写后回读值 | 只对可写项有效；只读项回 `RDONLY` |
+| `0x21` | `REG_WRITE` | idx | val | 写后回读值 | 只对可写项有效；只读项回 `RDONLY`。可写：`0x01-0x0F`（通用寄存器，r0 除外）与 `0x20-0x2F`（CSR）|
 | `0x30` | `HALT` | flags | — | 0 | `flags[0]=1` → **同步停机**（跑到下一个指令边界再停，见 §3.5） |
 | `0x31` | `RESUME` | flags | — | 0 | 放开（flags 暂未使用） |
 | `0x32` | `RESET` | flags | — | 0 | **默认复位后继续跑**（与加调试之前的 `RESET` 一致）；`flags[1]=1` → 复位后停着等主机 |
@@ -512,7 +512,16 @@ cpu 新增:  input [7:0] dbg_idx ;  output [31:0] dbg_val
 | `1B` | `ALU_RES` | `alu_res` | |
 | `1C/1D/1E` | `BUS_ADDR/WDATA/CTL` | `req_addr` / `req_wdata` / `{valid,we,byte_en,done,ready}` | 抓"卡在哪笔总线事务上" |
 | `1F` | `ISR_ENTRY` | `isr_entry` | |
-| `20+` | — | — | 未实现 → `BAD_ADDR`（**精确译码，不别名**）|
+| `20–2F` | **`CSR0–CSR15`** | `cpu` 的 CSR 文件（`csr_rdata`，由 `dbg_idx[3:0]` 选号）| 2026-10-10 加。目前只有 `CSR0 = CTX`（寄存器组号，5 位）。**可读也可写**（`REG_WRITE`），和 10–1F 那一窗只读不同 —— CSR 本来就是软件能写的东西，调试器只是换了个发起者 |
+| `30+` | — | — | 未实现 → `BAD_ADDR`（**精确译码，不别名**）|
+
+CSR 那一窗的读/写是**侧带**（`dbg_csr_re`/`dbg_csr_we`/`dbg_csr_wd`），不走总线、
+不进内存图。
+
+> ⚠ `dbg_csr_we` **不进 cpu 的 `ce`** —— 停机期间写一个 CSR 只动那一个寄存器，
+> `mpc` / `alu_res` / `data_temp` 一概不动。这跟通用寄存器那条路（`dbg_rf_we`
+> 会把 `cpu_ce` 拉高一拍、再靠 `rf_ce` 单独放行）是刻意不同的做法：CSR 不需要
+> 叫醒 regf，也就没有理由去动整条时钟使能。
 
 因为停机是"冻结"而不是"断电"，这些值在停机期间是静止的，**逐个慢慢读不会互相不一致**，
 不需要为了原子性造快照寄存器组，`SNAPSHOT` 这条命令因此被砍掉。

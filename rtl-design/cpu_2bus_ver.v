@@ -74,6 +74,17 @@ module cpu #
      // 端口 A 是 rd1 与写口共用的那一个（BSRAM 只有两个物理读口）。
      // 注意这不等于"停机"—— RREG 允许在 CPU 跑着的时候发（doc §3.4）。
      input			    dbg_sel,
+
+     // DM 访问 CSR 窗口（da 地址 0x20-0x2F = CSR 0-15）。见 doc/OPCODES.md 的 CSR 家族。
+     //   dbg_csr_re：DM 正在**取** CSR 值。**必须限定在 DM 真正取数的那几个状态里**，
+     //     不能只看 dbg_idx 的窗口 —— 否则 dbg_idx 停在 0x2x、CPU 恢复运行后执行
+     //     csrrw 时，csr_sel 会被调试索引顶掉，那是**静默改坏正在跑的程序**。
+     //     （和 dbg_sel 同一个套路，见 tops/dbg/dbg.v 的 dbg_rf_re。）
+     //   dbg_csr_we：DM 写 CSR 的单拍脉冲。⚠ 它**不进 cpu 的 ce**（见下面 ctx_r），
+     //     所以这一拍除了那个 CSR 之外什么都不动。
+     input			    dbg_csr_re,
+     input			    dbg_csr_we,
+     input [data_digits - 1:0]	    dbg_csr_wd,
      output [11:0]		    dbg_mpc,	  // 给 DM 的断点比较器
      output [data_digits - 1:0]	    dbg_past_pc
      );
@@ -347,7 +358,11 @@ module cpu #
    // 存储本体。声明必须排在 csr_rdata 的 always 之前（组合读口中的引用）。
    reg [CTX_BITWIDE-1:0] ctx_r;
 
-   wire [11:0] csr_sel   = data_temp[0][11:0];   // CSR 号，由第一个微码字算出
+   // CSR 号：平时由第一个微码字算出（data_temp[0]），DM 取数那几拍让给 dbg_idx[3:0]。
+   //   ⚠ 复用同一个 csr_sel 而不是另开一份调试译码 —— 加 CSR 时只有一处要改，
+   //     否则"加了 CSR 却忘了调试口"的表现是调试器静默读到 0。
+   wire        dbg_csr_sel = dbg_csr_re | dbg_csr_we;
+   wire [11:0] csr_sel   = dbg_csr_sel ? {8'h0, dbg_idx[3:0]} : data_temp[0][11:0];
    wire [31:0] csr_d     = bbus;                 // CSR 写数据，走 B 总线（R[rs1]）
 
    // simm12：`instr[31:20]` 单独当成一个有符号 12 位数（从 bit31 符号扩展）。
@@ -366,11 +381,20 @@ module cpu #
       default: csr_rdata = 32'h0;
    endcase
 
+   // ⚠ 调试写在同一个沿、同一个 always 里，但**不经过 cpu 的 ce**：
+   //   dbg_csr_we 不进 cpu_ce（见 tops/dbg/dbg.v），所以停机期间写一个 CSR
+   //   只动这一个寄存器，mpc / alu_res / data_temp 一概不动。
+   //   （regf 那条 dbg_rf_we 是相反的做法：它会把 cpu_ce 拉高一拍，然后靠
+   //     rf_ce 单独放行 —— 对 CSR 没必要，也就不去动 cpu_ce。）
    always@(posedge clk)
      if(rst) ctx_r <= {CTX_BITWIDE{1'b0}};
-     else if (ce) begin
-        if (csr_we && csr_sel == CSR_CTX)
-          ctx_r <= csr_d[CTX_BITWIDE-1:0];
+     else if (ce | dbg_csr_we) begin
+        if (dbg_csr_we) begin
+           if (csr_sel == CSR_CTX)
+             ctx_r <= dbg_csr_wd[CTX_BITWIDE-1:0];
+        end else if (csr_we && csr_sel == CSR_CTX) begin
+           ctx_r <= csr_d[CTX_BITWIDE-1:0];
+        end
      end
 
    regf rf(.clk(clk),
@@ -527,6 +551,9 @@ assign bbus = bus[1];
      end
 
    always@(*) begin
+      // 0x20-0x2F = CSR 窗口。这里必须走同一个 csr_rdata（见上面 dbg_csr_sel）。
+      if (dbg_csr_re) dbg_val = csr_rdata;
+      else
       case (dbg_idx)
 	8'h10:   dbg_val = pc_pointing;                       // PC（下一条取指地址）
 	8'h11:   dbg_val = past_pc;                           // CUR_PC（当前指令地址）

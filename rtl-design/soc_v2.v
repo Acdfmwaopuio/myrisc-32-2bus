@@ -159,6 +159,9 @@ module myrisc32_soc#
    wire        dbg_rf_re;   // DM 正在读寄存器堆（让出 regf 端口 A）
    wire [3:0]  dbg_rf_wa;
    wire [31:0] dbg_rf_wd, dbg_pc_val;
+   // DM ↔ CPU 的 CSR 侧带（地址 0x20-0x2F = CSR 0-15）
+   wire        dbg_csr_re, dbg_csr_we;
+   wire [31:0] dbg_csr_wd;
 
    dbg #(.RELOAD(dbg_reload)) dm(
 	     .clk(clk), .rst(rst),
@@ -182,7 +185,9 @@ module myrisc32_soc#
 	     .dbg_rf_we(dbg_rf_we), .dbg_rf_wa(dbg_rf_wa), .dbg_rf_wd(dbg_rf_wd),
 	     .dbg_pc_we(dbg_pc_we), .dbg_pc_val(dbg_pc_val),
 	     .dbg_mcrst(dbg_mcrst),
-	     .dbg_rf_re(dbg_rf_re)
+	     .dbg_rf_re(dbg_rf_re),
+	     // CSR 侧带：DM 直接读写 CSR（目前只有 CSR 0 = CTX）
+	     .dbg_csr_re(dbg_csr_re), .dbg_csr_we(dbg_csr_we), .dbg_csr_wd(dbg_csr_wd)
 	     );
 `else
    // 不定义 DBG：调试模块整块裁掉，综合结果与加调试之前一致。
@@ -200,6 +205,8 @@ module myrisc32_soc#
    wire        dbg_rf_re = 1'b0;
    wire [3:0]  dbg_rf_wa = 4'h0;
    wire [31:0] dbg_rf_wd = 32'h0, dbg_pc_val = 32'h0;
+   wire        dbg_csr_re = 1'b0, dbg_csr_we = 1'b0;
+   wire [31:0] dbg_csr_wd = 32'h0;
    // ⚠ 这三个是 CPU 的**输出**，不能在这里给常量 —— 那等于两个东西同时驱动
    //   同一根线（yosys 会直接报 "Cell port ... is driving constant bits"）。
    //   没有 DBG 时它们悬空，综合会把整条链裁掉。
@@ -352,6 +359,10 @@ module myrisc32_soc#
 	  .dbg_mcrst(dbg_mcrst),
 	  // DM 正在读寄存器堆：把 regf 端口 A 的地址让给调试索引（BSRAM 只有两个读口）
 	  .dbg_sel(dbg_rf_re),
+	  // DM 访问 CSR（0x20-0x2F）：读口与写口都是侧带，不走总线、不动 cpu_ce
+	  .dbg_csr_re(dbg_csr_re),
+	  .dbg_csr_we(dbg_csr_we),
+	  .dbg_csr_wd(dbg_csr_wd),
 	  .dbg_mpc(dbg_mpc),
 	  .dbg_past_pc(dbg_past_pc)
 	  );
