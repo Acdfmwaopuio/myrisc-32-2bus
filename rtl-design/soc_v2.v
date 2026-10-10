@@ -239,7 +239,13 @@ module myrisc32_soc#
    //
    // ⚠ 代价：每个总线事务 +1 拍（取指 / load / store / DMA 全受影响），CPI 会涨。
    //   **2026-10-09 起它是板级默认开关** —— `make -C tops/dbg full` 会带上它
-   //   （fmax 39.73 -> 61.85 MHz，把 27MHz 直连下的时序余量从 1.47x 抬到 2.29x）。
+   //   （当轮实测 fmax 39.73 -> 61.85 MHz，把 27MHz 直连下的时序余量从 1.47x
+   //   抬到 2.29x）。
+   //   ⚠ 61.85MHz 是 2026-10-09 那一轮**最后一次提交（cfb7cf8）**的实测，是这套
+   //     SoC 目前摸到过的**上限**，**不是 HEAD 的值**：之后加的寄存器组（32 组）/
+   //     CSR / 调试器 CSR 窗口把资源顶到 LUT4 66%，HEAD（2026-10-11）实测
+   //     46.42MHz（余量 1.72x），21.54ns 里 73% 是布线。它现在是否还划算，
+   //     值得用 `make full bus_pipe_flag=` 单变量复验一次。
    //   关掉：`make full bus_pipe_flag=`；A/B 对照：
    //     EXTRA_DEFS="-D BUS_PIPE" bash test-instr/autotest/run.sh
    //   ⚠ 27MHz 下它其实让吞吐降 8%（2.44 -> 2.24 MIPS），盈亏平衡在 29.4MHz ——
