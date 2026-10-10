@@ -67,6 +67,17 @@ echo "源:    $SRC_DIR"
 echo "输出:  $OUT_DIR"
 echo ""
 
+# 全量构建必须先清空 output/。
+#   mcode_packer.py 是按**目录**打包的（它读 output/*.hex），不是按 mcode_srcs/。
+#   所以删掉或改名一个微码源之后，output/ 里那份陈旧的 .hex 会被**静默地编回去** ——
+#   2026-10-10 回退 swctx 时就踩到了：源文件已删，重编后 0x51 又出现在
+#   oem.hex 里。--only 模式**不能**清，它靠的就是别的指令的既有产物。
+if [ "$MODE" = "full" ]; then
+    rm -f "$OUT_DIR"/*.hex
+    echo "  已清空 $OUT_DIR/*.hex（全量构建；见脚本里这段的理由）"
+    echo ""
+fi
+
 # 收集源文件
 src_files=()
 for f in "$SRC_DIR"/*; do [ -f "$f" ] && src_files+=("$f"); done
