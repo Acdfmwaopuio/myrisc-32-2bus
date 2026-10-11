@@ -67,23 +67,23 @@ reg_probe:
 
 // ---- 装魔数：计数器 r3，魔数 r4..r15 ----
 	mv	r3, r5			// r3 = iters（a0 = r5）
-	addi	r4,  r0, 0x1004
-	addi	r5,  r0, 0x1005
-	addi	r6,  r0, 0x1006
-	addi	r7,  r0, 0x1007
-	addi	r8,  r0, 0x1008
-	addi	r9,  r0, 0x1009
-	addi	r10, r0, 0x100A
-	addi	r11, r0, 0x100B
-	addi	r12, r0, 0x100C
-	addi	r13, r0, 0x100D
-	addi	r14, r0, 0x100E
-	addi	r15, r0, 0x100F
+	li	r4,  0x1004
+	li	r5,  0x1005
+	li	r6,  0x1006
+	li	r7,  0x1007
+	li	r8,  0x1008
+	li	r9,  0x1009
+	li	r10, 0x100A
+	li	r11, 0x100B
+	li	r12, 0x100C
+	li	r13, 0x100D
+	li	r14, 0x100E
+	li	r15, 0x100F
 
 // ---- 空转（中断就插在这里）----
 rp_spin:
 	addi	r3, r3, -1
-	bneq	r3, r0, @rp_spin
+	bnez	r3, rp_spin		// = bneq r3, r0, @rp_spin（条件分支直接回边）
 
 // ---- 抄快照：r1(ra) 已经存在栈里了，这里借它当基址 ----
 	lw	r1, 64(sp)		// r1 = snap
@@ -117,7 +117,7 @@ rp_spin:
 	lw	r14, 56(sp)
 	lw	r15, 60(sp)
 	addi	sp, sp, 80
-	jalr	r0, r1, 0
+	ret
 
 //-----------------------------------------------------------------------------
 // void mem_probe(unsigned iters, volatile unsigned *cnt)
@@ -135,23 +135,26 @@ mp_spin:
 	lw	r13, 0(r6)
 	addi	r13, r13, -1
 	sw	r13, 0(r6)
-	bneq	r13, r0, @mp_spin
+	bnez	r13, mp_spin		// = bneq r13, r0, @mp_spin（条件分支直接回边）
 	lw	r1,  0(sp)
 	lw	r13, 4(sp)
 	addi	sp, sp, 16
-	jalr	r0, r1, 0
+	ret
 
 //-----------------------------------------------------------------------------
 // void mem_probe_j(unsigned iters, volatile unsigned *cnt)
-//   **和 mem_probe 唯一的差别：回边用"beq 出去 + jal 跳回"这种无条件跳转**，
+//   **和 mem_probe 唯一的差别：回边用"条件分支往前出 + 无条件跳转跳回"**，
 //   而不是"条件分支直接往回跳"。
 //
 //   为什么要这一对：板上实测 `busy_wait` / `mem_probe` / `reg_probe` 会提前
-//   出来，而 `count_loop`（qbe 恰好也编成 beq+jal 的形状）从不提前出来。
+//   出来，而 `count_loop`（qbe 恰好也编成"beq 出去 + jal 跳回"的形状）从不提前出来。
 //   两者循环体一模一样，差别只在**收尾那条指令**。
 //   这一对把变量收到最小：同一条循环、同一个计数器，只换回边指令。
-//     mem_probe_c : lw / addi / sw / bneq -> 回边（条件分支）
-//     mem_probe_j : lw / addi / sw / beq -> 出口 / jal -> 回边（无条件）
+//   （源码用伪指令写，编码就是下面这种；形状才是关键，助记符写法只是可读性）
+//     mem_probe_c : lw / addi / sw / bnez r13, mp_spin
+//                     └ 编码是 `bneq r13, r0, @mp_spin` —— **条件分支直接回边**
+//     mem_probe_j : lw / addi / sw / beqz r13, mpj_done / j mpj_spin
+//                     └ 编码是 `beq r13, r0` + `jal zero, r0` —— 回边**无条件**
 //   如果 c 坏而 j 好，那问题就锁死在「被中断时，已成立的条件分支没能把 PC
 //   稳定在新地址上」。
 //-----------------------------------------------------------------------------
@@ -165,13 +168,13 @@ mpj_spin:
 	lw	r13, 0(r6)
 	addi	r13, r13, -1
 	sw	r13, 0(r6)
-	beq	r13, r0, @mpj_done
-	j	mpj_spin
+	beqz	r13, mpj_done		// = beq r13, r0, @mpj_done（往前出循环）
+	j	mpj_spin		// 无条件回边（= jal zero, r0, @mpj_spin）
 mpj_done:
 	lw	r1,  0(sp)
 	lw	r13, 4(sp)
 	addi	sp, sp, 16
-	jalr	r0, r1, 0
+	ret
 
 //-----------------------------------------------------------------------------
 // void isr_trivial(void) —— 什么都不做的 ISR：清两个中断源、记一次数就 iret

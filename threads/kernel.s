@@ -78,10 +78,10 @@
 delay_loops:
 dl_loop:
 	addi	a0, a0, -1
-	beq	a0, r0, @dl_done
-	j	dl_loop		// 无条件回边：PC 这一拍就定死，中断抢不走（= jal zero, r0, @dl_loop）
+	beqz	a0, dl_done		// = beq a0, r0, @dl_done（往前出循环，条件分支）
+	j	dl_loop		// 无条件回边：PC 这一拍就定死，中断抢不走
 dl_done:
-	jalr	r0, r1, 0		// 返回（ra = r1）
+	ret			// 返回 ra（r1）—— 本文件里唯一的函数返回
 
 //-----------------------------------------------------------------------------
 // void sched_start(struct ctx *fp)   —— 首次进入某个线程。**永不返回**。
@@ -136,9 +136,10 @@ sched_entry:
 // ---- 2) 交给 C：填 pc、清中断源、选下一个线程 ----
 //   参数 a0 = 刚存好的 framep；返回值 a0 = 下一个线程的 framep。
 //   ⚠ sched_switch 必须是**非 static** 的 C 函数 —— 这样后端才会给它发 .globl，
-//     这一句 `jal` 才能跨 .o 解析到它（myrisc32/emit.c 的 myrisc32_emitfn）。
+//     这一句 `call`（= `jal r1, r0, @sched_switch`）才能跨 .o 解析到它
+//     （myrisc32/emit.c 的 myrisc32_emitfn）。
 	add	a0, sp, r0
-	jal	ra, r0, @sched_switch
+	call	sched_switch
 	add	sp, a0, r0		// sp = 下一个线程的 framep
 
 //-----------------------------------------------------------------------------

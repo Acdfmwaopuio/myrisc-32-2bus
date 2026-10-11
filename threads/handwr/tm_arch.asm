@@ -28,7 +28,7 @@ tm_call_sch_sw:
 	//这里把sp作为传入参数,调度下一个线程，
 	//并把sp作为返回值，得到下一个线程的sp
 	mv	a0, sp
-	jal	ra, r0, @tm_sch_sw
+	call	tm_sch_sw
 	mv	sp, a0
 	
 tm_sch_restore:
