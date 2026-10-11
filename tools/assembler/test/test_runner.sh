@@ -278,6 +278,46 @@ EOF
             echo "$call_dis" | head -4
         fi
     fi
+
+    # j 伪指令（2026-10-11 加）：无条件跳转 = `jal r0, r0, @label`。
+    #   三件事一起盯：
+    #     1) 和手写形式**逐字节相同**（纯文本展开，不许有任何差别）；
+    #     2) 不写链接寄存器（第一操作数是 r0）—— 写错成 r1 就成了 call，
+    #        会把 ra 踩掉，而且跳转本身还是对的，看反汇编才发现；
+    #     3) `j t0, label` 必须**硬报错**。本机 `jal` 是
+    #        `PC = past_pc + simm32 + R[rs1]`，若模板放行 rs1 就会写出
+    #        "PC 相对 + 寄存器偏移" 那种形态 —— 和 jalr 的 @label 同类陷阱。
+    cat > ${asm_test_prefix}/_pseudo_j.asm <<'EOF'
+        .org 0x00
+        j foo
+        .org 0x40
+foo:
+        nop
+EOF
+    printf '        .org 0x00\n        jal r0, r0, @foo\n        .org 0x40\nfoo:\n        nop\n' \
+        > ${asm_test_prefix}/_pseudo_j_ref.asm
+    if expect_ok "j" -i ${asm_test_prefix}/_pseudo_j.asm \
+                     -o ${asm_test_prefix}/_pseudo_j.hex -f hex && \
+       expect_ok "j 的参考写法" -i ${asm_test_prefix}/_pseudo_j_ref.asm \
+                     -o ${asm_test_prefix}/_pseudo_j_ref.hex -f hex; then
+        if cmp -s ${asm_test_prefix}/_pseudo_j.hex ${asm_test_prefix}/_pseudo_j_ref.hex; then
+            ok "j 与 jal r0, r0, @label 逐字节相同"
+        else
+            fail "j 的输出和手写形式不一致"
+            diff ${asm_test_prefix}/_pseudo_j.hex ${asm_test_prefix}/_pseudo_j_ref.hex | head -4
+        fi
+        local j_dis
+        j_dis=$("$AS_BIN" -d ${asm_test_prefix}/_pseudo_j.hex 2>/dev/null)
+        if echo "$j_dis" | grep -qE '^[[:space:]]+jal zero,'; then
+            ok "j → jal zero（不写链接寄存器）"
+        else
+            fail "j 没有展开成 jal zero（会把 ra 当成链接寄存器写掉）"
+            echo "$j_dis" | head -4
+        fi
+    fi
+    echo '    j t0, foo' > ${asm_test_prefix}/_pseudo_j_extra.asm
+    expect_fail "j 多给操作数必须报错" "只接受" \
+        -i ${asm_test_prefix}/_pseudo_j_extra.asm -o /dev/null -f hex
 }
 
 test_error_handling() {
@@ -650,6 +690,7 @@ test_abi_pseudo() {
     pop s2
     ret
     call done
+    j done
     beqz a0, done
     bnez a0, done
     jr ra
@@ -663,6 +704,7 @@ done:
        grep -q 'lw r11, r2, 0' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null && \
        grep -q 'jalr r0, r1, 0' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null && \
        grep -q 'jal r1, r0, @done' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null && \
+       grep -q 'jal r0, r0, @done' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null && \
        grep -q 'beq r5, r0, @done' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null && \
        grep -q 'bneq r5, r0, @done' ${asm_test_prefix}/_test_pp_pseudo.pp 2>/dev/null; then
         ok "伪指令 PP 展开"

@@ -165,6 +165,17 @@ static const PseudoEntry pseudo_table[] = {
     //     寄存器；jal 的 ±32K 由链接器硬报错兜底，不会静默跑飞，够用。）
     //   注：C 工具链（QBE 的 myrisc32 后端 emit.c）一直发的就是 `jal ra, r0, @sym`。
     {"call",  "jal r1, r0, @$l"},
+    // `j` = 无条件跳转，不写链接寄存器。**rd 和 rs1 都必须钉死成 r0**，
+    //   理由和上面 `call` 那条是同一个，而且这里更容易踩：
+    //   本机的 `jal` 语义是 `PC = past_pc + simm32 + R[rs1]`（见
+    //   tools/mcode_processor/mcode_srcs/2F-jal 的三拍），所以
+    //       jal rd, r0, @label   -> 纯 PC 相对        ✅
+    //       jal rd, rX, @label   -> PC 相对 + 寄存器偏移 ⚠ 和 `jalr` 同类陷阱
+    //   模板里 rs1 写死 r0 之后：占位符只剩一个 `$l`，`j t0, label` 会被
+    //   pseudo_tmpl_ops 直接挡掉，那个形态就**写不出来**。
+    //   另外它完全无副作用：rd=r0 的写在 regf 里被丢掉（we_int 判 wa != 0），
+    //   rs1=r0 读出来恒 0 —— 比 `call` 干净（`call` 必然踩掉 ra）。
+    {"j",     "jal r0, r0, @$l"},
     {"beqz",  "beq $r, r0, @$l"},
     {"bnez",  "bneq $r, r0, @$l"},
     {"push",  "addi r2, r2, -4\nsw $r, r2, 0"},

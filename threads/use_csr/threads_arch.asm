@@ -31,10 +31,10 @@
 	.globl th0_start
 th0_start:
 	li	sp, 0x3800		// 只能改到本组（组 1）的 sp
-	jal	zero, r0, @th0		// 不要返回地址：线程体是死循环，不返回
+	j	th0			// 不要返回地址：线程体是死循环，不返回
 
 // 组 2：th1
 	.globl th1_start
 th1_start:
 	li	sp, 0x3000		// 组 2 的 sp
-	jal	zero, r0, @th1
+	j	th1

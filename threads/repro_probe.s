@@ -166,7 +166,7 @@ mpj_spin:
 	addi	r13, r13, -1
 	sw	r13, 0(r6)
 	beq	r13, r0, @mpj_done
-	jal	zero, r0, @mpj_spin
+	j	mpj_spin
 mpj_done:
 	lw	r1,  0(sp)
 	lw	r13, 4(sp)

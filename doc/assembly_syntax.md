@@ -263,6 +263,7 @@ xchctx t1, t2         →  csrrw t1, t2, r0, 0      ; 旧组号→t1；切到 R[
 | `ret`  | `ret` | `jalr zero, ra, 0` |
 | `jr`   | `jr rs` | `jalr zero, rs, 0` |
 | `call` | `call target` | `jal ra, zero, @target` |
+| `j`    | `j label` | `jal zero, zero, @label` |
 | `beqz` | `beqz rs, label` | `beq rs, zero, @label` |
 | `bnez` | `bnez rs, label` | `bneq rs, zero, @label` |
 
@@ -271,9 +272,18 @@ xchctx t1, t2         →  csrrw t1, t2, r0, 0      ; 旧组号→t1；切到 R[
 ret                   →  jalr zero, ra, 0
 jr  t0                →  jalr zero, t0, 0
 call func             →  jal ra, zero, @func
+j   loop              →  jal zero, zero, @loop
 beqz a0, exit         →  beq a0, zero, @exit
 bnez t0, loop         →  bneq t0, zero, @loop
 ```
+
+> ⚠ `j` 把 `rd` 和 `rs1` **都**钉死成 `zero`，这不是省字，是为了堵住一个陷阱：
+> 本机的 `jal` 语义是 `PC = past_pc + simm32 + R[rs1]`，所以
+> `jal rd, r0, @label` 是纯 PC 相对（✅），而 `jal rd, rX, @label` 是
+> "PC 相对 **+ 寄存器偏移**"（⚠ 和 `jalr` 的 `@label` 同一类错误）。
+> 模板里 rs1 写死成 `zero` 之后占位符只剩一个 `$l`，`j t0, label` 会被
+> 汇编器直接拒掉 —— 那个形态根本写不出来。要"PC 相对 + 寄存器偏移"请显式
+> 手写 `jal rd, rX, @label`，别指望伪指令。
 
 ### 栈操作伪指令
 

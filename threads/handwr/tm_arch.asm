@@ -3,7 +3,7 @@ tm_sch_start: //开机开始线程调度的入口
 	mv sp, a0 //因为是初始化，所以移动a0（tcbs[0]）到sp
 	//把第0个清空的现场加载到寄存器,并执行th0
 	//对应的pc已经在之前加载到了iret
-	jal zero, zero, @tm_sch_restore 
+	j   tm_sch_restore
 
 	// 定时器中断服务函数的入口
 	.globl tm_sch_entry
