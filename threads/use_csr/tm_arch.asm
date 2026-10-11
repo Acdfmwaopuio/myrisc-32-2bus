@@ -36,18 +36,28 @@
 	.globl tm_sch_entry
 tm_sch_entry:
 	swctx	r0			// → 内核组（组 0）；线程的寄存器一个都没动
-	jal	ra, r0, @tm_sch_sw	// C：存 pc、清定时器、轮转、写回 iret_addr，返回 a0 = 新组号
-	swctx	a0			// → 下一个线程的组
-	iret				// 跳到 INTR_IRET_ADDR，清 isr_running，恢复中断使能
+
+	call tm_sch_sw	// C：存 pc、清定时器、轮转、写回 iret_addr，返回 a0 = 新组号
 
 //-----------------------------------------------------------------------------
-// tm_sch_start —— 首次进入调度。**在组 0（内核）里被调用**，永不返回。
-//   a0 = 第一个线程的组号（调用者已经先把它的 pc 写进 INTR_IRET_ADDR 了）
+// tm_sch_exit —— 切到 a0 指定的组，然后 iret 进那条线程。
 //
-// 末尾这条 iret 同时也是"中断真正放行"的那一下：isr_global_en 复位是 0，
-// 要到 iret 才按 iret_glb_en（复位 1）恢复。所以这里不需要谁去写 0x00。
+//   **两条进入路径共用这一段**（这就是它存在的理由：以前 tm_sch_start 是
+//     另抄的一份，和这里只差开头那句 swctx r0）：
+//     a) 定时器 ISR 顺着落下来 —— tm_sch_entry 已经 swctx 到内核组、调完
+//        tm_sch_sw，a0 = 下一个线程的组号；
+//     b) main 直接当函数调用 —— a0 = 第一个线程的组号，而它的 pc 已经由
+//        调用者写进 INTR_IRET_ADDR 了。这条路**不经过** tm_sch_entry，
+//        所以那句 `swctx r0` 不会执行 —— 这是对的，main 本来就在组 0。
+//
+//   ⚠ 末尾这条 iret 同时也是"中断真正放行"的那一下：isr_global_en 的**复位
+//     值是 0**（intr_ctrl.v 的复位块），要到 iret 才按 iret_glb_en（复位 1）
+//     恢复。所以启动路径上不需要谁去写 0x00 开中断 —— tm.c 的 tm_init 里
+//     "不需要先关中断再配置"那条注释，依据就是这里。
+//     （这段说明原来挂在 tm_sch_start 上，2026-10-11 两段合并时它被一起删掉了，
+//       提交时补回来。）
 //-----------------------------------------------------------------------------
-	.globl tm_sch_start
-tm_sch_start:
-	swctx	a0			// → 第一个线程的组
-	iret				// 跳到该线程的入口桩
+	.globl tm_sch_exit
+tm_sch_exit:
+	swctx	a0			// → 下一个线程的组
+	iret				// 跳到 INTR_IRET_ADDR，清 isr_running，恢复中断使能

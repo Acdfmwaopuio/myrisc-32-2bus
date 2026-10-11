@@ -17,8 +17,8 @@ void main(void)
      cur_tid        = first_tid;
      INTR_IRET_ADDR = tcbs[first_tid].pc;
 
-     // 开始调度。**不返回**；末尾那条 iret 也是中断真正放行的地方。
-     tm_sch_start(first_tid);
+     // 通过iret立即切换到第一个线程
+     tm_sch_exit(first_tid);
 
      // 不应该执行到这里
      while(1);

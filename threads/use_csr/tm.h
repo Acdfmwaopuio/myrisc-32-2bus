@@ -44,9 +44,9 @@ void tm_create_task(uint32_t tid, void (*entry)(void));
 uint32_t tm_sch_sw(void);
 
 // tm_arch.asm
-void tm_sch_start(uint32_t tid);	// 首次进入调度：a0 = 第一个线程的组号
 void tm_sch_entry(void);		// 定时器 ISR 入口（向量表里登记的就是它）
-
+void tm_sch_exit(uint32_t tid);		// 切到组 tid 并 iret 进去，**永不返回**。
+					//   ISR 尾部和"首次进入调度"共用这一段
 // 时间片。和 ../handwr/ 一样取 20ms @ 27MHz。
 //   ⚠ 别为了"切换看起来更频繁"把它压小：一次切换里有一次 C 调用、4 次 MMIO
 //     （读/写 INTR_IRET_ADDR、清 TIMER0_STATUS/INTR_IRQS），实测约 380 拍。
