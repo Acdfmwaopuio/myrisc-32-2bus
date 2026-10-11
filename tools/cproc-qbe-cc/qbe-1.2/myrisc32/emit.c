@@ -27,7 +27,16 @@ static struct {
 	{ Oswap,   Ki, "mv %?, %0\n\tmv %0, %1\n\tmv %1, %?" },
 	{ Ornez,   Ki, "cmpu %=, %0, r0" },
 	/* Oreqz uses subi+addi (invert cmpu) — handled in emitins() */
-	{ Ocall,   Kw, "jalr %0" },
+	/* ↓ 死代码，注释保留只为可追溯（原本的用途是**寄存器间接调用**：
+	 *   arm64 就是这么用的 —— case Ocall: 对非 RCon 的目标 `goto Table`，
+	 *   由表项 "blr %L0" 发间接调用）。
+	 *   myrisc32 的 case Ocall: 把两种目标都自己发了（符号 → jal ra, r0, @sym；
+	 *   寄存器 → jalr ra, %0, 0），永远落不到 Table: 查表，本行不可达。
+	 *   它本身也是错的：`jalr rs`（单操作数）是 RISC-V 汇编器的省略写法
+	 *   （＝ jalr ra, rs, 0），myrisc32 的 jalr 是**三操作数**、无省略形式，
+	 *   真走到只会报 "错误：期望 ','"。这行是从 rv64/emit.c 抄来的，
+	 *   在那边同样不可达。 */
+	/* { Ocall,   Kw, "jalr %0" }, */
 	{ NOp, 0, 0 }
 };
 
