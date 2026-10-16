@@ -79,9 +79,11 @@ $(pnr_file): $(synth_file) $(cst)
 		--vopt family=$(FAMILY) \
 		--vopt cst=$(cst)
 
+# 同根 Makefile：`-d` 要 chipdb 家族名，传完整型号会被 apicula 化简成 GW2A-18
+# （丢掉 C），那一版的 SIP 焊盘 X0Y10 少一个 IOBB -> KeyError。见根 Makefile 注释。
 $(bit_file): $(pnr_file)
 	@mkdir -p $(BUILD_DIR)
-	$(packer) -d $(DEVICE) -o $(bit_file) $(pnr_file)
+	$(packer) -d $(FAMILY) -o $(bit_file) $(pnr_file)
 
 synth: $(synth_file)
 pnr:   $(pnr_file)

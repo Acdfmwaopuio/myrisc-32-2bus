@@ -504,10 +504,16 @@ $(pnr_file): $(synth_file) $(cst)
 		--vopt family=$(FAMILY) \
 		--vopt cst=$(cst) $(LOGTEE)
 
+# ⚠ gowin_pack 的 `-d` 要的是 **chipdb 家族名（$(FAMILY)），不是完整型号**。
+#   传 `GW2AR-LV18QN88C8/I7` 时 apycula 的正则会把它化简成 `GW2A-18`（尾部字母
+#   被 `[A-Z]*` 吃掉），于是加载**非 C 版**的 chipdb —— 那一版的 X0Y10（左侧
+#   SIP 焊盘，`IO_sdram_dq[2]` 正落在这儿）只有 IOBA、没有 IOBB，打包直接
+#   `KeyError: 'IOBB'`（2026-10-17 踩到）。参考工程 sdram-32b-ctrl 用的就是
+#   `-d $(FAMILY)`；nextpnr 那边本来用的也是 family ✓。
 $(bit_file): $(pnr_file)
 	@mkdir -p $(BUILD_DIR)
 	@$(LOG_HDR)
-	$(packer) -d $(DEVICE) -o $(bit_file) $(pnr_file) $(LOGTEE)
+	$(packer) -d $(FAMILY) -o $(bit_file) $(pnr_file) $(LOGTEE)
 
 synth: $(synth_file)
 pnr:   $(pnr_file)
