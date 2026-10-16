@@ -25,6 +25,8 @@ bash test-instr/autotest/run_owner.sh    # 北桥所有权 mux + 违规通道（
 bash test-instr/autotest/run_dma_e2e.sh  # **整机级**：CPU 程序（汇编）真的去使用 DMA
 bash test-instr/autotest/run_dma_c.sh    # 同一件事的 **C 版** —— 顺带跑通 C 工具链
 bash test-instr/autotest/run_uart.sh     # 串口设备 uart_dev（组件级，自带 FIFO）
+bash test-instr/autotest/run_sdram.sh    # SDRAM 设备（北桥 11/12）CPU 级端到端（真颗粒模型）
+bash test-instr/autotest/run_sdram_exec.sh # **程序住在 SDRAM 里执行**的吞吐量（与住 block0 对拍）
 ```
 
 退出码：`0` = 全过；`1` = 有失败 / 超时 / 汇编编译错误。
@@ -63,11 +65,18 @@ AUTOTEST RESULT: PASS          # 或 FAIL (...)
 | `run_dma_e2e.sh` | `DMA_E2E RESULT: PASS` | `build/dma_e2e.log` | — |
 | `run_dma_c.sh` | `DMA_E2E RESULT: PASS` ※ | `build/dma_e2e_c.log` | — |
 | `run_uart.sh` | `UART RESULT: PASS` | `build/uart.log` | — |
+| `run_sdram.sh` | `SDRAM RESULT: PASS` | `build/sdram.log` | `build/sdram.vcd` |
+| `run_sdram_exec.sh` | `EXEC RESULT: PASS` ×2 ※2 | `build/sdram_exec_{bram,sdram}.log` | `build/sdram_exec_{bram,sdram}.vcd` |
 
 > ※ `run_dma_e2e.sh`（汇编版）与 `run_dma_c.sh`（C 版）**故意共用同一个 tb**
 > （`dma_e2e_tb.v`），所以结论行相同、判据也完全相同 —— 这样跑一遍就同时证明
 > "DMA 能用"和"C 工具链能用"，而且两者的结果字逐项可比。日志文件不同，
 > 按日志 grep 不冲突。
+>
+> ※2 `run_sdram_exec.sh` 是**同一份程序放两个地方各跑一遍**（`+case=bram` 住
+> block0、`+case=sdram` 住 SDRAM），所以一个脚本里出两行 `EXEC RESULT`，
+> 两行都必须是 PASS；日志分文件，`build/sdram_exec_metrics.txt` 里是抽取好的
+> `METRIC <case> <name> <value>` 指标行。
 
 ### 串口设备测试（`run_uart.sh`）
 
@@ -237,6 +246,75 @@ C 版实测 **19398 拍**（汇编版 12560 拍）—— 慢在运行时代码�
 - `.end` 显式认下来（老测试文件里有），不产生字节也不报错
 
 字节级回归见 `tools/assembler/test/test_runner.sh` 的 `test_data_directives`。
+
+### SDRAM：程序住哪，差多少（`run_sdram_exec.sh`）
+
+SDRAM 是块 8MB 的大 RAM，但**代码能不能也住在里面、住进去要付多少代价**？
+这套把**同一份位置无关的二进制**放两个地方各跑一遍：
+
+| case | 取指从哪来 | 数据访问 |
+|---|---|---|
+| `bram`  | block0（片内 RAM，0x0 起） | SDRAM 窗口 0x0080_1000 起 |
+| `sdram` | **SDRAM 窗口 0x0080_0000 起**（block0 里只剩两条指令的跳板） | 同一片窗口 |
+
+三段循环，代码完全一样（`sdram_exec.asm`）：纯 ALU 循环（14 条/轮 × 1000 轮，
+只量取指）、写循环（4 条/字 × 256 字）、读循环（同前）。拍数由**自由运行定时器**
+夹出来（`t0 = COUNT; 循环; t1 = COUNT`），这个定时器在板上拿 REF_PERIOD 校准过。
+
+实测（2026-10-17，27.0MHz，`-D BUS_PIPE`，带真颗粒模型）：
+
+| 指标 | 住 block0 | 住 SDRAM | 倍率 |
+|---|---|---|---|
+| 拍/指令（纯 ALU 循环） | 9.07 | **13.16** | 1.45× |
+| MIPS（同上） | 2.98 | **2.05** | 0.69× |
+| 写 拍/字（4 条/字的循环） | 49.20 | **65.15** | 1.32× |
+| 写 MB/s | 2.20 | **1.66** | 0.76× |
+| 读 拍/字（4 条/字的循环） | 48.34 | **64.47** | 1.33× |
+| 读 MB/s | 2.23 | **1.68** | 0.75× |
+| 整程序总拍数 | 152402 | 223390 | 1.47× |
+| 颗粒 READ 命令数 | 257 | 16343 | 63.6× |
+
+（脚本每次都重算这张表，行在上面 `==> EXIT 0` 之前。SDRAM 侧多出来的
+16343−257 条 READ 就是**每条指令一次取指**；block0 侧只有 257 条 = 数据访问。）
+
+怎么读这张表：
+
+* **取指贵 4.09 拍/条**（9.07 → 13.16）。那 9 拍本来就是微码 + 一次片内总线周转；
+  换成 SDRAM 后每次取指都变成一笔真 DRAM 事务（颗粒背靠背读 9.58 拍），代价只多
+  4 拍 —— `BUS_PIPE` 把取指和上一条指令的执行重叠掉了大半。
+* **一笔数据访问的边际代价 ~12-13 拍/字，与代码住哪无关**：拿"ALU 循环"和
+  "写/读循环"的差算 —— 住 block0 时写 12.9 / 读 12.1，住 SDRAM 时写 12.5 /
+  读 11.8（后者那个差里还含"取指与数据抢同一个颗粒"的部分）。
+* **瓶颈是"每条指令几拍"，不是"访问一次 SDRAM 几拍"**：同一件事用 4 条指令的循环
+  做是 2.2 MB/s，用 C 编译器生成的 11 条指令的循环做是 0.70 MB/s（板上实测，
+  `devices/sdram/README.md` §7.1）—— 3 倍差距全是代码量，不是存储器。
+* **SDRAM 上电那 200us（5415 拍）只付一次**：住 SDRAM 时第一笔取指就撞上它。
+  跑完 223390 拍里 217445 拍能被三个窗口解释掉，差 5945 拍 = 上电等待 + 程序头尾。
+
+复现（约 20 秒）：
+
+```bash
+bash test-instr/autotest/run_sdram_exec.sh
+# 单跑一个 case：vvp build/sdram_exec.vvp +hex=build/sdram_exec_words.hex \
+#     +stub=build/sdram_exec_stub_words.hex +case=sdram
+```
+
+两道**独立裁判**，防止"数字好看但其实是空跑"：
+
+1. `--text-base 0` 与 `--text-base 0x00800000` 链接出来的**指令字节必须逐字节相同**
+   （证明程序位置无关），`cmp` 不过就直接失败；
+2. 跑完拿**颗粒模型内部阵列**对拍：code 区（前 1KB）必须和镜像逐字相同（SDRAM 版
+   的写循环从 +0x1000 起，就是为了别把自己的代码擦掉）、data 区 256 字必须全是
+   `0x1234`，颗粒模型的 `errors` 必须为 0。
+
+⚠ 这套测的是**拍数**（吞吐），不是 fmax —— 时序余量要靠综合/布线，按 AGENTS.md §1
+由人跑。另外"拍/指令"依赖指令组合（CPU 是微码机，每条 opcode 长度不同）：
+9.07 拍是 `addi`/`bneq` 这种最便宜的组合，带 `sw`/`lw` 的真实循环是 12.1-12.3 拍
+（住 block0）。
+
+⚠ 踩过的坑：一开始用 `r15` 当"跑完了"的 marker，而 `r15` 正是 ALU 循环的 12 个
+累加器之一 —— 它第 170 轮就路过 `0xAA`，tb 当场收工，结果块全是 0、总拍数只有 2 万。
+现在完成信号走**内存哨兵**（0x2030 写 `0xDEADBEEF`）。
 
 ### 中断/定时器相关的测试分四类，别混
 
