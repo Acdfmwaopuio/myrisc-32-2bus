@@ -3,7 +3,7 @@
         cputb-remote test_intr commit test_hscb_ram build_asm test_c_language \
         usart_ctrl_tb full_c_compile fifo vpi cputb-dbgr-v2-vpi \
         cputb-dbgr-v2-vpi-run usart1_tty_use dbg-sim jal-tb intr_ctrl_tb mul32_tb \
-        timer_tb timer_pair_tb timer_cpu hex2words
+        timer_tb timer_pair_tb timer_cpu sdram_tb hex2words
 
 # 仓库根相对当前 Makefile 的位置。
 # 板卡目录（如 tops/blinky/）在 include 本文件之前把它覆盖为 ../..，
@@ -20,6 +20,7 @@ DEVS = $(ROOT)/devices
 # ⚠ 定义在 rtl_srcs **之前**：rtl_srcs 会出现在板级 Makefile 的依赖列表里，
 #   那是解析时展开的（见文件里 board_srcs 那段注释），后定义会展开成空串。
 TIMERS_DIR = $(DEVS)/timers
+SDRAM_DIR  = $(DEVS)/sdram
 # 公共 RTL：综合与仿真共用；不含板级顶层，也不含 testbench
 # 板卡目录可在 include 之前用 `rtl_srcs := ...` 整份覆盖（如不例化 CPU 的
 # 原型），下面 board_srcs 是递归变量，会跟着用上覆盖后的值。
@@ -193,6 +194,25 @@ timer_pair_tb:
 # 这条**能测到地址译码和 irq 接线**，前两条不能。
 timer_cpu:
 	bash "$(ROOT)/test-instr/autotest/run_timer_cpu.sh"
+
+# SDRAM 独立设备单元测试（**不跑 CPU**，只编译 devices/sdram/ 下的文件）。
+#   被测：窗口层（字节地址/非对齐）→ 字级层（对齐字+字节使能）→ sdram_32b → 颗粒模型。
+#   本目标只跑**正例**；完整回归（正例 + 6 个负例，负例证明测试不是空跑）在
+#   devices/sdram/run.sh，用 `bash devices/sdram/run.sh all` 跑：
+#     负例靠 python 往 RTL 里注入错误再编译，不适合塞进 Makefile。
+#   ⚠ sdr_model.v 是**仿真专用**颗粒模型（内含 8MB 存储阵列），**不要**加进 rtl_srcs。
+sdram_tb:
+	iverilog -g 2012 -s sdram_dev_tb \
+	    -o "$(SIM_DIR)/sdram_dev_tb.vvp" \
+	    "$(SDRAM_DIR)/sdram_32b.v" "$(SDRAM_DIR)/sdr_model.v" \
+	    "$(SDRAM_DIR)/hsb_sdram.v" "$(SDRAM_DIR)/hsb_sdram_cfg.v" \
+	    "$(SDRAM_DIR)/hsb_sdram_win.v" "$(SDRAM_DIR)/sdram_dev.v" \
+	    "$(SDRAM_DIR)/sdram_dev-tb.v"
+	vvp "$(SIM_DIR)/sdram_dev_tb.vvp" "+vcd=$(SIM_DIR)/sdram_dev.vcd" 2>&1 \
+	    | tee "$(SIM_DIR)/sdram_dev.log"
+	@grep -q "RESULT: PASS" "$(SIM_DIR)/sdram_dev.log" \
+	    && echo "==> sdram_tb: PASS" \
+	    || { echo "==> sdram_tb: FAIL"; exit 1; }
 
 commit:
 	git add .
