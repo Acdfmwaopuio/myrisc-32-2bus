@@ -54,4 +54,11 @@ RTL_SRCS=(
   # 定时器/计数器：两个通道共用一个设备端口（soc_v2.v 的 d10）
   "$ROOT/devices/timers/hsbus_timer.v"
   "$ROOT/devices/timers/hsbus_timer_pair.v"
+  # SDRAM 设备（soc_v2.v 例化；sdr_model.v 是**仿真专用**颗粒模型，不进这里 ——
+  # 需要它的用例自己把那一个文件追加进 iverilog 命令行，见 run_sdram.sh）
+  "$ROOT/devices/sdram/sdram_32b.v"
+  "$ROOT/devices/sdram/hsb_sdram.v"
+  "$ROOT/devices/sdram/hsb_sdram_cfg.v"
+  "$ROOT/devices/sdram/hsb_sdram_win.v"
+  "$ROOT/devices/sdram/sdram_dev.v"
 )

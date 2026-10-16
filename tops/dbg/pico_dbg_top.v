@@ -74,7 +74,21 @@ module pico_dbg_top
    // 不用、但要保持高的 D1/D2。详见 tops/dbg/dbg.cst 与 devices/sd-spi/sd_pins.h。
    inout  [7:0] gpio1,
    //gpio[3:0] 的 ODR 镜像 -> 板载 LED0..LED3（低电平点亮：ODR=0 亮）
-   output [5:0] led
+   output [5:0] led,
+   // ---- 片上 SDRAM（Tang Nano 20K = GW2AR：SDRAM die 与 FPGA die 同封装）----
+   // 端口名与参考工程 sdram-32b-ctrl 一致 ⇒ 那份 cst 里的 55 行 **SIP 键合脚**
+   // 可以整段照贴（换行位置都不用动）。见 doc/sdram-integration.md §5/§6。
+   // ⚠ SDRAM_CLK 由 soc_v2 内部的 clk 取反生成，不是这里送进去的。
+   output        O_sdram_clk,
+   output        O_sdram_cke,
+   output        O_sdram_cs_n,
+   output        O_sdram_cas_n,
+   output        O_sdram_ras_n,
+   output        O_sdram_wen_n,
+   inout  [31:0] IO_sdram_dq,
+   output [10:0] O_sdram_addr,
+   output [1:0]  O_sdram_ba,
+   output [3:0]  O_sdram_dqm
    );
 
 `ifdef CLK_DIV2
@@ -128,6 +142,13 @@ module pico_dbg_top
       .dbg_tx(dbg_tx),
       .uart1_rx(uart1_rx),
       .uart1_tx(uart1_tx)
+      ,
+      // SDRAM 颗粒脚（引脚见 dbg.cst 的 SIP 键合段）
+      .O_sdram_clk(O_sdram_clk),   .O_sdram_cke(O_sdram_cke),
+      .O_sdram_cs_n(O_sdram_cs_n), .O_sdram_cas_n(O_sdram_cas_n),
+      .O_sdram_ras_n(O_sdram_ras_n), .O_sdram_wen_n(O_sdram_wen_n),
+      .IO_sdram_dq(IO_sdram_dq),   .O_sdram_addr(O_sdram_addr),
+      .O_sdram_ba(O_sdram_ba),     .O_sdram_dqm(O_sdram_dqm)
       );
 
    //面板指示：ODR 是确定的 0/1（推挽输出），LED 低电平点亮

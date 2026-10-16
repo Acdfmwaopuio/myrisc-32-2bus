@@ -75,11 +75,13 @@ module bus_ctrl_reg #(
    input                        perr_is_cpu
 );
 
-   // 哪些 OWN 位真的可写：data1-4 的 bit1-4 + usart1 的 bit6 + gpio 的 bit7。
+   // 哪些 OWN 位真的可写：data1-4 的 bit1-4 + usart1 的 bit6 + gpio 的 bit7 +
+   // SDRAM 数据窗口的 bit11。**配置口 bit12 故意不在掩码里** —— 与 0/5/8/9/10 一样
+   // 靠"掩码 + 北桥 own_eff 硬连 0"双保险。
    // ⚠ 它**不是**"唯一需要改的地方"：北桥的 own_eff 还把恒 CPU 的五个设备
    //   （0/5/8/9/10）硬连线成 0。两者是**故意的双保险** —— 掩码管"哪些位可写"，
    //   硬连线管"就算位被置 1 也不认"。代价是新增一个可归 DMA 的设备要改两处。
-   localparam [15:0] OWN_WR_MASK = 16'b0000_0000_1101_1110;   // 0x00DE
+   localparam [15:0] OWN_WR_MASK = 16'b0000_1000_1101_1110;   // 0x08DE（bit11 = SDRAM 数据窗口）
 
    // 寄存器偏移：+0x00 = OWN，+0x04 = PERR，窗口 32 字节。
    // 按 addr[4:2] **精确译码**，其余偏移视为未实现（读 0、写忽略）。

@@ -44,11 +44,15 @@ module owner_tb;
    localparam [31:0] A_GPIO   = 32'hFFFF_F800;
    localparam [31:0] A_DMA    = 32'hFFFF_FC00;
    localparam [31:0] A_OWN    = 32'hFFFF_FC20;
+   // SDRAM：数据窗口（设备 11）/ 配置口（设备 12，槽 26 = 0xFFFF_E800）
+   localparam [31:0] A_SDRAM_WIN = 32'h0080_0000;
+   localparam [31:0] A_SDRAM_CFG = 32'hFFFF_E800;
    localparam [31:0] A_PERR   = 32'hFFFF_FC24;
 
    // 设备号（位号 = 设备号）
    localparam [3:0]  D_BLOCK0 = 4'd0, D_DATA1 = 4'd1, D_INTR = 4'd5,
                      D_USART  = 4'd6, D_GPIO  = 4'd7, D_DMA  = 4'd8,
+                    D_SDRAM  = 4'd11, D_SDRAMC = 4'd12,
                      D_BCTL   = 4'd9;
 
    //========================================================================
@@ -112,6 +116,14 @@ module owner_tb;
    wire        d10_valid, d10_we, d10_ready, d10_done;
    wire [3:0]  d10_be;
    wire [31:0] d10_addr, d10_wdata, d10_rdata;
+
+   wire        d11_valid, d11_we, d11_ready, d11_done;
+   wire [3:0]  d11_be;
+   wire [31:0] d11_addr, d11_wdata, d11_rdata;
+
+   wire        d12_valid, d12_we, d12_ready, d12_done;
+   wire [3:0]  d12_be;
+   wire [31:0] d12_addr, d12_wdata, d12_rdata;
 
    //========================================================================
    // 所有权 / 违规
@@ -182,7 +194,16 @@ module owner_tb;
 
       .d10_valid(d10_valid), .d10_we(d10_we), .d10_byte_en(d10_be),
       .d10_addr(d10_addr), .d10_wdata(d10_wdata),
-      .d10_ready(d10_ready), .d10_done(d10_done), .d10_rdata(d10_rdata)
+      .d10_ready(d10_ready), .d10_done(d10_done), .d10_rdata(d10_rdata),
+
+      // SDRAM：设备 11（数据窗口）/ 设备 12（配置口）
+      .d11_valid(d11_valid), .d11_we(d11_we), .d11_byte_en(d11_be),
+      .d11_addr(d11_addr), .d11_wdata(d11_wdata),
+      .d11_ready(d11_ready), .d11_done(d11_done), .d11_rdata(d11_rdata),
+
+      .d12_valid(d12_valid), .d12_we(d12_we), .d12_byte_en(d12_be),
+      .d12_addr(d12_addr), .d12_wdata(d12_wdata),
+      .d12_ready(d12_ready), .d12_done(d12_done), .d12_rdata(d12_rdata)
    );
 
    //========================================================================
@@ -237,6 +258,13 @@ module owner_tb;
    dev_stub st10(.clk(clk), .valid(d10_valid), .we(d10_we), .byte_en(d10_be),
                  .addr(d10_addr), .wdata(d10_wdata),
                  .rdata(d10_rdata), .done(d10_done), .ready(d10_ready));
+   // d11 = SDRAM 数据窗口 / d12 = SDRAM 配置口（SDRAM 本身由 devices/sdram/ 的 tb 测）
+   dev_stub st11(.clk(clk), .valid(d11_valid), .we(d11_we), .byte_en(d11_be),
+                 .addr(d11_addr), .wdata(d11_wdata),
+                 .rdata(d11_rdata), .done(d11_done), .ready(d11_ready));
+   dev_stub st12(.clk(clk), .valid(d12_valid), .we(d12_we), .byte_en(d12_be),
+                 .addr(d12_addr), .wdata(d12_wdata),
+                 .rdata(d12_rdata), .done(d12_done), .ready(d12_ready));
 
    //========================================================================
    // 记分
@@ -370,13 +398,13 @@ module owner_tb;
       $display("-- TC1 复位值 = 全归 CPU --");
       h0_rd(A_OWN);
       chk("reset.own", rd_val[15:0] === 16'h0000, "复位后 OWN = 0（全 CPU）");
-      chk("reset.latch", nb.own_lat === 11'h000, "owner 锁存也全 0");
+      chk("reset.latch", nb.own_lat === 13'h0000, "owner 锁存也全 0");
 
       //--------------------------------------------------------------------
-      $display("-- TC2 可写位掩码 = 0x00DE --");
+      $display("-- TC2 可写位掩码 = 0x08DE（bit11 = SDRAM 数据口）--");
       h0_wr(A_OWN, 32'h0000_FFFF);
       h0_rd(A_OWN);
-      chk("own.mask", rd_val[15:0] === 16'h00DE, "写 0xFFFF 只留下 0x00DE");
+      chk("own.mask", rd_val[15:0] === 16'h08DE, "写 0xFFFF 只留下 0x08DE");
 
       //--------------------------------------------------------------------
       $display("-- TC3 CPU 撞 DMA 的设备（gpio）应被拒，且设备没被碰 --");
@@ -419,7 +447,51 @@ module owner_tb;
       chk("dma.viol.untouched", st6.touch === 1'b0, "usart1 端口没收到 valid");
 
       //--------------------------------------------------------------------
+      $display("-- TC5b SDRAM：数据口（11）可归 DMA；配置口（12）恒 CPU --");
+      // 复位后两个口都归 CPU：DMA 撞数据口应被拒
+      h0_wr(A_PERR, 32'h0000_8000);
+      st11.touch = 1'b0;
+      h1_wr(A_SDRAM_WIN, 32'h0000_1234);
+      h0_rd(A_PERR);
+      perr_v = rd_val;
+      chk("sdram.dma.viol", (perr_v[15] === 1'b1) && (perr_v[3:0] === D_SDRAM),
+          "DMA 撞数据口(own[11]=0)被拒，设备号 11");
+      chk("sdram.viol.untouched", st11.touch === 1'b0, "被拒时端口没收到 valid");
+
+      // 把数据口交给 DMA（own[11]=1 在掩码里，写得进去）
+      h0_wr(A_OWN, 32'h0000_0800);
+      h0_rd(A_OWN);
+      chk("sdram.own.set", rd_val[11] === 1'b1, "own[11]=1（数据口归 DMA）");
+      st11.touch = 1'b0;
+      h1_wr(A_SDRAM_WIN, 32'h0000_5678);
+      chk("sdram.dma.ok", st11.touch === 1'b1, "归 DMA 后它的写到达了设备 11");
+
+      // 此时 CPU 撞数据口 → 违规（设备号 11）
+      h0_wr(A_PERR, 32'h0000_8000);
+      h0_wr(A_SDRAM_WIN, 32'h0000_9ABC);
+      h0_rd(A_PERR);
+      perr_v = rd_val;
+      chk("sdram.cpu.viol", (perr_v[15] === 1'b1) && (perr_v[3:0] === D_SDRAM),
+          "数据口归 DMA 后 CPU 撞它被拒，设备号 11");
+
+      // 配置口：own[12] 不在掩码里 ⇒ 写 0xFFFF 也置不上，DMA 永远拿不到
+      h0_wr(A_PERR, 32'h0000_8000);
+      st12.touch = 1'b0;
+      h1_wr(A_SDRAM_CFG, 32'h0000_0001);
+      h0_rd(A_PERR);
+      perr_v = rd_val;
+      chk("sdramc.dma.viol", (perr_v[15] === 1'b1) && (perr_v[3:0] === D_SDRAMC),
+          "配置口恒 CPU：DMA 撞它被拒，设备号 12");
+      chk("sdramc.viol.untouched", st12.touch === 1'b0, "被拒时配置口没收到 valid");
+
+      //--------------------------------------------------------------------
       $display("-- TC6 DMA 写归它自己的 gpio 应当成功 --");
+      // ⚠ 这里显式把 gpio 交给 DMA：本用例原来靠 TC3 留下的 own[7]=1，
+      //   任何插在 TC3/TC6 之间的用例（比如 TC5b）只要动过 OWN 就会把它打断。
+      //   自足比"记住前面的副作用"可靠。
+      h0_wr(A_OWN, 32'h0000_0080);              // own[7]=1（gpio 归 DMA）
+      h0_rd(A_OWN);
+      chk("dma.gpio.own", rd_val[7] === 1'b1, "own[7]=1（gpio 归 DMA）");
       h0_wr(A_PERR, 32'h0000_8000);
       st7.touch = 1'b0; st7.wrote = 1'b0; st7.last = 32'h0;
       h1_wr(A_GPIO, 32'h0000_BEEF);

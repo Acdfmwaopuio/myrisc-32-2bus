@@ -33,6 +33,8 @@ rtl_srcs ?= \
   $(addprefix $(DEVS)/fifo/, fifo_ctrl.v dual_port_mem.v) \
   $(addprefix $(DEVS)/, gpio_reg.v) \
   $(addprefix $(TIMERS_DIR)/, hsbus_timer.v hsbus_timer_pair.v) \
+  $(addprefix $(SDRAM_DIR)/, sdram_32b.v hsb_sdram.v hsb_sdram_cfg.v \
+    hsb_sdram_win.v sdram_dev.v) \
 
 # 调试子系统（DM 本体 + 它自己的 UART）自成一套，源文件放在 tops/dbg/ 下 ——
 # 与 tops/uart-mem 把 uart_mem_core.v 放在本目录是同一个组织方式。

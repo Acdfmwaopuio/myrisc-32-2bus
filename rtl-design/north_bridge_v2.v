@@ -31,6 +31,8 @@
 //   8 dma_ctrl    0xFFFF_FC00                    ❌ 恒 CPU（DMA 不能改自己）
 //   9 bus_ctrl_reg 0xFFFF_FC20                   ❌ 恒 CPU（DMA 不能改所有权）
 //  10 timers      0xFFFF_EC00（2 通道）          ❌ 恒 CPU（DMA 不该碰时基）
+//  11 SDRAM 数据窗 0x0080_0000-0x00FF_FFFF  8M  own[11]
+//  12 SDRAM 配置口 0xFFFF_E800（4 寄存器）      ❌ 恒 CPU（DMA 不该改刷新周期）
 //
 //   内存和外设在这张表里**完全平等** —— 这就是"允许 DMA 控制外设"在硬件上的
 //   全部含义：外设只是多几个可以写 1 的 own 位，走的是同一段 mux 代码。
@@ -109,7 +111,7 @@ module north_bridge_v2 #
      output wire		     h0_nodev,	   // h0 的地址没命中任何设备 = 未分配
      output wire		     h0_viol,	   // h0 撞了归 DMA 的设备
 
-    // ===================== 设备端口 ×10 =====================
+    // ===================== 设备端口 ×12 =====================
     // 每设备一套完整通路。之所以不能再用"一根公共 s_addr 广播"：两个主机可能
     // 同拍访问**不同**设备，各有各的地址。
     //
@@ -222,7 +224,36 @@ module north_bridge_v2 #
      output wire [data_digits - 1:0] d10_wdata,
      input wire			     d10_ready,
      input wire			     d10_done,
-     input wire [data_digits - 1:0]  d10_rdata
+     input wire [data_digits - 1:0]  d10_rdata,
+
+    // d11：**SDRAM 数据窗口**（devices/sdram/sdram_dev.v 的 d_* 口）
+    //      0x0080_0000-0x00FF_FFFF（8MB）。窗口按自身大小对齐 ⇒ 设备只吃
+    //      addr[22:0]，北桥不必减基址（与 ram_win_adapter 同一套约定）。
+    //      ⚠ 语义是"字节窗口"：非对齐读要返回"从 req_addr 起的 4 字节"，
+    //        移位由设备侧做（cpu_2bus_ver.v:118-121 只按 byte_en 掩码）。
+     output wire			     d11_valid,
+     output wire			     d11_we,
+     output wire [data_bytes - 1:0]  d11_byte_en,
+     output wire [data_digits - 1:0] d11_addr,
+     output wire [data_digits - 1:0] d11_wdata,
+     input wire			     d11_ready,
+     input wire			     d11_done,
+     input wire [data_digits - 1:0]  d11_rdata,
+
+    // d12：**SDRAM 配置/状态寄存器**（同一设备的第二个口，0xFFFF_E800）
+    //      为什么不合进 d11：归属不同 —— 数据窗口要能归 DMA（own[11] 可写），
+    //      配置口能动 REF_PERIOD / 强制刷新，必须恒 CPU（own[12] 硬连 0）。
+    //      合并会让 own[11]=1 顺手把"改刷新周期"的权力交给 DMA，而一处杂散
+    //      描述符就能静默毁掉整片刷新。既有先例：dma_ctrl 与 bus_ctrl_reg
+    //      共用一个 MMIO 槽却分成两个口，理由相同（见 §5.1 的 OWN 表）。
+     output wire			     d12_valid,
+     output wire			     d12_we,
+     output wire [data_bytes - 1:0]  d12_byte_en,
+     output wire [data_digits - 1:0] d12_addr,
+     output wire [data_digits - 1:0] d12_wdata,
+     input wire			     d12_ready,
+     input wire			     d12_done,
+     input wire [data_digits - 1:0]  d12_rdata
    );
 
    //========================================================================
@@ -236,19 +267,21 @@ module north_bridge_v2 #
    // 它的价值是：内部所有宽度与循环边界只有一个来源，不用满文件找那个 10。
    //
    // ⚠ 真要改这个数，必须同时改这些地方：端口列表、N_DEV（+设备号 localparam）、
-   //    own_eff、端口↔数组的六条拼接，以及 **owner_tb.v**（它自己摆了 11 个端口
-   //    的桩设备）。漏了会怎样（都实测过）：
+   //    decode_addr 的积项、own_eff（**项数必须正好 N_DEV**）、端口↔数组的八条拼接、
+   //    decide_resp 的常量分支、enc_dev，以及 **owner_tb.v**（它自己摆了 11 个端口
    //      * iverilog 报 "out of bounds array access dev_addr[10]" —— autotest 和
    //        板级 `make check` 都会拦下来；
    //      * yosys **不报**：宽度不匹配它静默截断、越界数组访问静默当 x
    //        （`$error` 也不支持，做不了 elaboration 断言）。
    //    所以改完 N_DEV 之后一定要跑一次测试或 `make check`，别直接 make bit。
-   localparam N_DEV = 11;
+   localparam N_DEV = 13;
 
    localparam [3:0] D_BLOCK0 = 4'd0, D_DATA1 = 4'd1, D_DATA2 = 4'd2,
                     D_DATA3  = 4'd3, D_DATA4 = 4'd4, D_INTR  = 4'd5,
                     D_USART  = 4'd6, D_GPIO  = 4'd7, D_DMA   = 4'd8,
-                    D_BCTL   = 4'd9, D_TIMER = 4'd10;
+                    D_BCTL   = 4'd9, D_TIMER = 4'd10,
+                    D_SDRAM  = 4'd11,   // SDRAM 数据窗口（可归 DMA）
+                    D_SDRAMC = 4'd12;   // SDRAM 配置口（恒 CPU）
 
    // MMIO 槽号 = addr[14:10]（5 位 32 槽正好覆盖 32K）。
    // ⚠ **不能只用 addr[13:10]**：那会丢掉 addr[14]，让 0xFFFF_B000 和
@@ -257,7 +290,8 @@ module north_bridge_v2 #
                     MS_USART = 5'd29,	// 0xFFFF_F400  偏移 -0x0C00
                     MS_GPIO  = 5'd30,	// 0xFFFF_F800  偏移 -0x0800
                     MS_CTL   = 5'd31,	// 0xFFFF_FC00(_FC20) 偏移 -0x0400
-                    MS_TIMER = 5'd27;	// 0xFFFF_EC00  偏移 -0x1400
+                    MS_TIMER = 5'd27,	// 0xFFFF_EC00  偏移 -0x1400
+                    MS_SDRAM = 5'd26;	// 0xFFFF_E800  偏移 -0x1800（SDRAM 配置口）
 
    //========================================================================
    // 地址译码：**写一次，两个主机各调一次**，而且**没有优先级链**
@@ -306,6 +340,12 @@ module north_bridge_v2 #
          sel[D_DATA3]  = (a[31:14] == 18'h0_0001) && (a[13:12] == 2'd2);
          sel[D_DATA4]  = (a[31:14] == 18'h0_0001) && (a[13:12] == 2'd3);
 
+         // SDRAM 数据窗口 @0x0080_0000-0x00FF_FFFF（8MB，8MB 对齐）
+         //   与上面三段**天然互斥**：本段 a[31:23]==1，而低 16K/中 16K 要
+         //   a[31:14]==0/1、MMIO 要 a[31:15]==0x1FFFF。所以 one-hot 不受影响，
+         //   仍然是"一条积项"，可以继续并行译码（见上面 275-291 行的说明）。
+         sel[D_SDRAM]  = (a[31:23] == 9'h001);
+
          // 高 32K：MMIO，槽号 a[14:10]
          sel[D_INTR]   = (a[31:15] == 17'h1_FFFF) && (a[14:10] == MS_INTR);
          sel[D_USART]  = (a[31:15] == 17'h1_FFFF) && (a[14:10] == MS_USART);
@@ -315,7 +355,9 @@ module north_bridge_v2 #
          // (0xFC00-0xFC1F)，a[5]=1 -> bus_ctrl_reg (0xFC20-0xFC3F)
          sel[D_DMA]    = (a[31:15] == 17'h1_FFFF) && (a[14:10] == MS_CTL) && !a[5];
          sel[D_BCTL]   = (a[31:15] == 17'h1_FFFF) && (a[14:10] == MS_CTL) &&  a[5];
-         // 其余（含 0x0000_8000-0xFFFF_7FFF 空洞）不进任何积项 → 全 0
+         sel[D_SDRAMC] = (a[31:15] == 17'h1_FFFF) && (a[14:10] == MS_SDRAM);
+         // 其余（含 0x0000_8000-0x007F_FFFF、0x0100_0000-0xFFFF_7FFF 空洞）
+         // 不进任何积项 → 全 0
          // → 走"错误事务"分支
       end
    endtask
@@ -328,12 +370,16 @@ module north_bridge_v2 #
    //========================================================================
    // 所有权：能归 DMA 的取 own，恒 CPU 的硬连线 0
    //========================================================================
-   //   位号：10 timers / 9 bus_ctrl / 8 dma_ctrl / 7 gpio / 6 usart1 / 5 intr_ctrl /
-   //         4..1 data4..data1 / 0 block0
-   //   ⚠ timers（10）与 0/5/8/9 一样**硬连线 0**：定时器是 CPU 的时基，
+   //   位号：12 SDRAM 配置口 / 11 SDRAM 数据窗口 / 10 timers / 9 bus_ctrl /
+   //         8 dma_ctrl / 7 gpio / 6 usart1 / 5 intr_ctrl / 4..1 data4..data1 / 0 block0
+   //   ⚠ timers（10）与 0/5/8/9/12 一样**硬连线 0**：定时器是 CPU 的时基，
+   //     让 DMA 把它拿走（或让 DMA 改 COUNT/CTRL）是能搞乱整个系统的越权；
+   //     SDRAM 配置口同理（DMA 改 REF_PERIOD = 静默毁掉整片刷新）。
+   //   ⚠ 拼接项数必须正好 N_DEV（13）：少写一项**不报错**，是整体错位 —— 那会把
+   //     一台设备的应答交给另一台。改这行请数着写。
    //     让 DMA 把它拿走（或让 DMA 改 COUNT/CTRL）是能搞乱整个系统的越权。
-   wire [N_DEV-1:0] own_eff = {1'b0, 1'b0, 1'b0, own[7], own[6], 1'b0,
-                         own[4], own[3], own[2], own[1], 1'b0};
+   wire [N_DEV-1:0] own_eff = {1'b0, own[11], 1'b0, 1'b0, 1'b0, own[7], own[6],
+                          1'b0, own[4], own[3], own[2], own[1], 1'b0};
 
    //------------------------------------------------------------------------
    // owner 锁存（§7.2）：端口 mux 是组合的，如果 CPU 在 DMA 有事务在飞时写
@@ -408,39 +454,44 @@ module north_bridge_v2 #
    // 必须与上面的端口声明顺序一致 —— 这是全文件唯一需要小心的地方，
    // 所以集中写在这里、只写一次；改端口顺序也要改这里，只改一处。
    //========================================================================
-   assign {d10_valid, d9_valid, d8_valid, d7_valid, d6_valid, d5_valid,
-           d4_valid, d3_valid, d2_valid, d1_valid, d0_valid} = dev_valid;
+   assign {d12_valid, d11_valid, d10_valid, d9_valid, d8_valid, d7_valid, d6_valid,
+           d5_valid, d4_valid, d3_valid, d2_valid, d1_valid, d0_valid} = dev_valid;
 
-   assign {d10_we, d9_we, d8_we, d7_we, d6_we, d5_we,
-           d4_we, d3_we, d2_we, d1_we, d0_we} = dev_we;
+   assign {d12_we, d11_we, d10_we, d9_we, d8_we, d7_we, d6_we,
+           d5_we, d4_we, d3_we, d2_we, d1_we, d0_we} = dev_we;
 
-   assign {d10_byte_en, d9_byte_en, d8_byte_en, d7_byte_en, d6_byte_en, d5_byte_en,
-           d4_byte_en, d3_byte_en, d2_byte_en, d1_byte_en, d0_byte_en}
-        = {dev_byte_en[10], dev_byte_en[9], dev_byte_en[8], dev_byte_en[7],
-           dev_byte_en[6], dev_byte_en[5], dev_byte_en[4], dev_byte_en[3],
-           dev_byte_en[2], dev_byte_en[1], dev_byte_en[0]};
+   assign {d12_byte_en, d11_byte_en, d10_byte_en, d9_byte_en, d8_byte_en, d7_byte_en,
+           d6_byte_en, d5_byte_en, d4_byte_en, d3_byte_en, d2_byte_en, d1_byte_en,
+           d0_byte_en}
+        = {dev_byte_en[12], dev_byte_en[11], dev_byte_en[10], dev_byte_en[9],
+           dev_byte_en[8], dev_byte_en[7], dev_byte_en[6], dev_byte_en[5],
+           dev_byte_en[4], dev_byte_en[3], dev_byte_en[2], dev_byte_en[1],
+           dev_byte_en[0]};
 
-   assign {d10_addr, d9_addr, d8_addr, d7_addr, d6_addr, d5_addr,
-           d4_addr, d3_addr, d2_addr, d1_addr, d0_addr}
-        = {dev_addr[10], dev_addr[9], dev_addr[8], dev_addr[7], dev_addr[6],
-           dev_addr[5], dev_addr[4], dev_addr[3], dev_addr[2], dev_addr[1],
-           dev_addr[0]};
+   assign {d12_addr, d11_addr, d10_addr, d9_addr, d8_addr, d7_addr, d6_addr,
+           d5_addr, d4_addr, d3_addr, d2_addr, d1_addr, d0_addr}
+        = {dev_addr[12], dev_addr[11], dev_addr[10], dev_addr[9], dev_addr[8],
+           dev_addr[7], dev_addr[6], dev_addr[5], dev_addr[4], dev_addr[3],
+           dev_addr[2], dev_addr[1], dev_addr[0]};
 
-   assign {d10_wdata, d9_wdata, d8_wdata, d7_wdata, d6_wdata, d5_wdata,
-           d4_wdata, d3_wdata, d2_wdata, d1_wdata, d0_wdata}
-        = {dev_wdata[10], dev_wdata[9], dev_wdata[8], dev_wdata[7], dev_wdata[6],
-           dev_wdata[5], dev_wdata[4], dev_wdata[3], dev_wdata[2], dev_wdata[1],
-           dev_wdata[0]};
+   assign {d12_wdata, d11_wdata, d10_wdata, d9_wdata, d8_wdata, d7_wdata, d6_wdata,
+           d5_wdata, d4_wdata, d3_wdata, d2_wdata, d1_wdata, d0_wdata}
+        = {dev_wdata[12], dev_wdata[11], dev_wdata[10], dev_wdata[9], dev_wdata[8],
+           dev_wdata[7], dev_wdata[6], dev_wdata[5], dev_wdata[4], dev_wdata[3],
+           dev_wdata[2], dev_wdata[1], dev_wdata[0]};
 
    // 回读侧：同一条拼接，顺序仍是 10→0（必须与端口声明一致）。
    // rdata 是唯一还要被回读循环按下标索引的，所以留扁平向量；
    // 宽度按参数算，不写死 352。
-   wire [N_DEV*data_digits-1:0] dev_rdata = {d10_rdata, d9_rdata, d8_rdata, d7_rdata, d6_rdata, d5_rdata,
-                             d4_rdata, d3_rdata, d2_rdata, d1_rdata, d0_rdata};
-   wire [N_DEV-1:0]	dev_ready = {d10_ready, d9_ready, d8_ready, d7_ready, d6_ready, d5_ready,
-                            d4_ready, d3_ready, d2_ready, d1_ready, d0_ready};
-   wire [N_DEV-1:0]	dev_done  = {d10_done,  d9_done,  d8_done,  d7_done,  d6_done,  d5_done,
-                            d4_done,  d3_done,  d2_done,  d1_done,  d0_done};
+   wire [N_DEV*data_digits-1:0] dev_rdata = {d12_rdata, d11_rdata, d10_rdata, d9_rdata, d8_rdata,
+                              d7_rdata, d6_rdata, d5_rdata, d4_rdata, d3_rdata,
+                              d2_rdata, d1_rdata, d0_rdata};
+   wire [N_DEV-1:0]	dev_ready = {d12_ready, d11_ready, d10_ready, d9_ready, d8_ready, d7_ready,
+                            d6_ready, d5_ready, d4_ready, d3_ready, d2_ready, d1_ready,
+                            d0_ready};
+   wire [N_DEV-1:0]	dev_done  = {d12_done,  d11_done,  d10_done,  d9_done,  d8_done,  d7_done,
+                            d6_done,  d5_done,  d4_done,  d3_done,  d2_done,  d1_done,
+                            d0_done};
 
    //========================================================================
    // 回读 / 应答：同样**写一次，两个主机各调一次**
@@ -520,6 +571,8 @@ module north_bridge_v2 #
               sel[8]:  resp_at(4'd8,  d_ready, d_done, d_rdata, ry, dn, rd);
               sel[9]:  resp_at(4'd9,  d_ready, d_done, d_rdata, ry, dn, rd);
               sel[10]: resp_at(4'd10, d_ready, d_done, d_rdata, ry, dn, rd);
+              sel[11]: resp_at(4'd11, d_ready, d_done, d_rdata, ry, dn, rd);
+              sel[12]: resp_at(4'd12, d_ready, d_done, d_rdata, ry, dn, rd);
               default: begin ry = 1'b0; dn = 1'b0; rd = {data_digits{1'b0}}; end
             endcase
          end
@@ -562,10 +615,10 @@ module north_bridge_v2 #
    function [3:0] enc_dev;
       input [N_DEV - 1:0] v;
       begin
-         enc_dev[0] = v[1]  | v[3]  | v[5]  | v[7]  | v[9];
-         enc_dev[1] = v[2]  | v[3]  | v[6]  | v[7]  | v[10];
-         enc_dev[2] = v[4]  | v[5]  | v[6]  | v[7];
-         enc_dev[3] = v[8]  | v[9]  | v[10];
+         enc_dev[0] = v[1]  | v[3]  | v[5]  | v[7]  | v[9]  | v[11];
+         enc_dev[1] = v[2]  | v[3]  | v[6]  | v[7]  | v[10] | v[11];
+         enc_dev[2] = v[4]  | v[5]  | v[6]  | v[7]  | v[12];
+         enc_dev[3] = v[8]  | v[9]  | v[10] | v[11] | v[12];
       end
    endfunction
 

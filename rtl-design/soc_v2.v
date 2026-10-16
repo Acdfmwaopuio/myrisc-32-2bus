@@ -24,12 +24,35 @@ module myrisc32_soc#
     // 不必走"读引脚"那条会被准双向高阻态搅乱的路。不用就地悬空。
     output [7:0] gpio_odr,
     output [7:0] gpio1_odr,
+     // ---- 片上 SDRAM（Tang Nano 20K 是 GW2AR：SDRAM die 与 FPGA die 封装在一起）----
+     // 端口名刻意与参考工程 sdram-32b-ctrl 的顶层一致，这样那份 cst 里的 55 行
+     // **SIP 键合脚**（IO_LOC 用 IOR11B/IOL13A 这类封装内坐标，不占 package 脚）可以
+     // 整段照贴进 tops/dbg/dbg.cst。见 doc/sdram-integration.md §6。
+     // ⚠ SDRAM_CLK **不从这里进**：它由 clk 取反生成（见下面的 clk_sdram）——
+     //   为什么不是同相直连、也不是非得 PLL，见 doc/sdram-integration.md §5。
+     output        O_sdram_clk,
+     output        O_sdram_cke,
+     output        O_sdram_cs_n,
+     output        O_sdram_cas_n,
+     output        O_sdram_ras_n,
+     output        O_sdram_wen_n,
+     inout  [31:0] IO_sdram_dq,
+     output [10:0] O_sdram_addr,
+     output [1:0]  O_sdram_ba,
+     output [3:0]  O_sdram_dqm,
     //调试链路（板载 USB-UART：pin 70 -> dbg_rx, pin 69 <- dbg_tx）。
     //不定义 DBG 时整块调试逻辑被裁掉，dbg_tx 恒为 1（串口空闲高）、dbg_rx 不用；
     //所以现有的 tb / pico_top 不改一行也不受影响。
     input	dbg_rx,
     output	dbg_tx
     );
+
+   // SDRAM 的转发时钟：与 clk 差半个周期（颗粒在它上升沿采命令/DQ，
+   // 半周期相移把采样点摆到数据窗口正中）。取反只能"延迟"，所以实际相移
+   // 只会 ≥180°，不会退化成同相 —— 同相会结构性错位，见 §5.1。
+   // 27MHz 下半周期 18.5ns，取反 LUT+布线+IO 再吃 2~5ns，余量仍有 14~20ns。
+   wire clk_sdram = ~clk;
+
 
    // ---- 主机口 0：CPU / DM（北桥的两个主机口之一）----
    wire        h0_req_valid, h0_req_we;
@@ -126,6 +149,13 @@ module myrisc32_soc#
 
    // 设备 10：定时器 / 计数器（**两个通道共用一个端口**，基址 0xFFFF_EC00）
    wire        tp_valid,   tp_we,   tp_ready,   tp_done;
+   // SDRAM（设备 11 数据窗口 / 设备 12 配置口）—— 声明必须在北桥例化之前
+   wire        sd_valid, sd_we, sd_ready, sd_done;
+   wire [31:0] sd_addr, sd_wdata, sd_rdata;
+   wire [3:0]  sd_byte_en;
+   wire        sdc_valid, sdc_we, sdc_ready, sdc_done;
+   wire [31:0] sdc_addr, sdc_wdata, sdc_rdata;
+   wire [3:0]  sdc_byte_en;
    wire [31:0] tp_addr,    tp_wdata, tp_rdata;
    wire [3:0]  tp_byte_en;
    wire        timer_irq0, timer_irq1, timer_tick0, timer_tick1;
@@ -456,7 +486,18 @@ module myrisc32_soc#
 		   // ---- 设备 10：定时器 / 计数器（两通道一个端口）----
 		   .d10_valid(tp_valid), .d10_we(tp_we), .d10_byte_en(tp_byte_en),
 		   .d10_addr(tp_addr),   .d10_wdata(tp_wdata),
-		   .d10_ready(tp_ready), .d10_done(tp_done), .d10_rdata(tp_rdata)
+		   .d10_ready(tp_ready), .d10_done(tp_done), .d10_rdata(tp_rdata),
+
+		   // ---- 设备 11：SDRAM 数据窗口（0x0080_0000-0x00FF_FFFF，8MB）----
+		   //      字节窗口语义：非对齐访问由设备侧保证（移位在 sdram_dev 里做）
+		   .d11_valid(sd_valid), .d11_we(sd_we), .d11_byte_en(sd_byte_en),
+		   .d11_addr(sd_addr),   .d11_wdata(sd_wdata),
+		   .d11_ready(sd_ready), .d11_done(sd_done), .d11_rdata(sd_rdata),
+
+		   // ---- 设备 12：SDRAM 配置口（0xFFFF_E800，4 个寄存器）----
+		   .d12_valid(sdc_valid), .d12_we(sdc_we), .d12_byte_en(sdc_byte_en),
+		   .d12_addr(sdc_addr),   .d12_wdata(sdc_wdata),
+		   .d12_ready(sdc_ready), .d12_done(sdc_done), .d12_rdata(sdc_rdata)
 		   );
 
    // ---- 从机 0-4：内存，分 5 块独立 RAM（新内存图，见 north_bridge_v2.v 头部）----
@@ -726,6 +767,29 @@ module myrisc32_soc#
 		       .irq0(timer_irq0), .irq1(timer_irq1),
 		       .tick0(timer_tick0), .tick1(timer_tick1)
 		       );
+
+   // ---- 设备 11/12：片上 SDRAM（devices/sdram/sdram_dev.v）----
+   // 三层：窗口层（字节地址/非对齐）→ 字级层（对齐字+字节使能）→ sdram_32b。
+   // 地址分配与"为什么是两个口"见 north_bridge_v2.v 的设备表 / doc/sdram-integration.md。
+   // 上电后约 5415 拍（200.6us）数据口才 ready —— 这段时间访问 SDRAM 会停在
+   // ready 握手上（不是报错，是协议规定的等 ready），要避开就先读配置口 STATUS.init_done。
+   sdram_dev #(.FREQ(27_000_000)) sdram(
+      .clk(clk), .clk_sdram(clk_sdram), .rst(rst),
+      // 数据口（设备 11）：字节窗口语义
+      .d_valid(sd_valid), .d_we(sd_we), .d_addr(sd_addr), .d_wdata(sd_wdata),
+      .d_byte_en(sd_byte_en), .d_rdata(sd_rdata), .d_ready(sd_ready),
+      .d_done(sd_done), .d_status(),
+      // 配置口（设备 12）：REF_PERIOD / REF_FORCE / STATUS / REF_DONE
+      .c_valid(sdc_valid), .c_we(sdc_we), .c_addr(sdc_addr), .c_wdata(sdc_wdata),
+      .c_rdata(sdc_rdata), .c_ready(sdc_ready), .c_done(sdc_done), .c_status(),
+      // 颗粒引脚（板级直连，见 dbg.cst 里的 SIP 键合脚）
+      .SDRAM_DQ(IO_sdram_dq), .SDRAM_A(O_sdram_addr), .SDRAM_BA(O_sdram_ba),
+      .SDRAM_nCS(O_sdram_cs_n), .SDRAM_nWE(O_sdram_wen_n),
+      .SDRAM_nRAS(O_sdram_ras_n), .SDRAM_nCAS(O_sdram_cas_n),
+      .SDRAM_CLK(O_sdram_clk), .SDRAM_CKE(O_sdram_cke), .SDRAM_DQM(O_sdram_dqm),
+      .sdram_accepting(), .sdram_busy()
+      );
+
 
    // ---- 中断聚合 ----
    // 位号 = intr_ctrl 的 irq_lines 位 = 中断号：
