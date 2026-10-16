@@ -1,12 +1,26 @@
 # 接入 SDRAM：地址分配与集成清单
 
-> 状态：**提案，未落地**（2026-10-17）。
-> 设备本体（RTL + 测试台 + 6 个负例）已经进了 `devices/sdram/`，**没有接进 soc_v2**：
-> 现在 `rtl_srcs` / 北桥 / 顶层 / cst 一行都没改，所以板级构建与现状**逐字节等价**。
-> 本文是"要接的话按这个改"的清单，含理由与可复制的片段。
-> 设备契约、实测数据、负例见 [`devices/sdram/README.md`](../devices/sdram/README.md)。
+> 状态：**已接进 SoC 并在仿真里验完**（2026-10-17）；**还没上板**。
+> 设备契约、实测数据、6 个负例见 [`devices/sdram/README.md`](../devices/sdram/README.md)。
+>
+> 已落地（时钟走 §5 的**方案 A**：`clk_sdram = ~clk`，不引 PLL）：
+> 北桥设备 11/12 + 译码 + `own_eff` + `OWN_WR_MASK`；`soc_v2` 例化 `sdram_dev`
+> 并引出 55 根颗粒脚；顶层透传；`dbg.cst` 贴了 55 行 SIP 键合脚；两份源文件清单。
+>
+> 仿真证据（都是本轮实测）：
+> | 跑什么 | 结果 |
+> |---|---|
+> | `make sdram_tb`（设备级正例） | PASS |
+> | `bash devices/sdram/run.sh all`（正例 + 6 负例） | 正例 PASS，nc1..nc6 全 FAIL（符合预期） |
+> | `bash test-instr/autotest/run_sdram.sh`（**CPU 级端到端**） | 28 PASS / 0 FAIL |
+> | `bash test-instr/autotest/run_owner.sh`（所有权 44 项） | 44 PASS / 0 FAIL |
+> | `bash test-instr/autotest/run_mem.sh`（内存译码 5 项） | 5/5 PASS |
+> | `make -C tops/dbg check`（板级 elaborate） | elaborate OK |
+>
+> **只差上板**：综合/布线/烧写要人自己跑（见 §9），重点看 nextpnr 报告里
+> `~clk` 驱动 IO 的那根脚与资源占用。
 
-## 0. 一句话：动 6~8 个文件（时钟走 §5 的方案 A 就是 6 个）
+## 0. 改动了哪些文件（2026-10-17 已落地；时钟走 §5 方案 A）
 
 | 文件 | 改什么 |
 |---|---|
@@ -14,14 +28,17 @@
 | `rtl-design/bus_ctrl_reg.v` | `OWN_WR_MASK` 加 bit11（1 行） |
 | `rtl-design/soc_v2.v` | 加 55 个颗粒引脚 + 2 个设备口的线 + 例化 `sdram_dev` |
 | `tops/dbg/pico_dbg_top.v` | 透传 55 根颗粒脚；`clk_sdram` 取 `~clk` 或 PLL（**§5 选**） |
-| `tops/dbg/gowin_rpll.v`（新·**仅方案 B 需要**） | 从参考工程原样搬（27MHz，`clkoutp` 180°） |
-| `rtl-design/sim_cells.v`（**仅方案 B 需要**） | `ifdef __ICARUS__` 里加 `rPLL` 仿真替身（`CLKOUTP = ~CLKIN`） |
+| ~~`tops/dbg/gowin_rpll.v`~~（**没动**：走方案 A，不需要 PLL） | — |
+| ~~`rtl-design/sim_cells.v`~~（**没动**：同上） | — |
 | `tops/dbg/dbg.cst` | 贴参考工程那 55 行 SIP 键合脚 |
 | `Makefile` | `rtl_srcs` 加 `devices/sdram/` 那 5 个 .v（`sdr_model.v` **不要**加） |
+| `test-instr/autotest/rtl_srcs.sh` | 同上（CPU 级仿真的那份清单） |
+| `test-instr/autotest/sdram.{asm,tb.v,run_sdram.sh}`（新） | **CPU 级端到端**测试（见上面证据表） |
+| `test-instr/autotest/owner_tb.v` | 掩码期望 0x00DE→0x08DE + 设备 11/12 的归属用例 |
 
 ---
 
-## 1. 地址分配（提案）
+## 1. 地址分配（已定，与 `doc/dma-design.md` §3/§5.1 同步）
 
 | 地址范围 | 内容 | 大小 | 设备口 | 归属 |
 |---|---|---|---|---|

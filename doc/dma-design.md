@@ -197,7 +197,9 @@ block0 与 DMA 访问 data1 仍然争**同一个 BSRAM 口**，就必须额外�
 | `0x0000_5000 - 0x0000_5FFF` | **data2** | 4K | `own[2]` |
 | `0x0000_6000 - 0x0000_6FFF` | **data3** | 4K | `own[3]` |
 | `0x0000_7000 - 0x0000_7FFF` | **data4** | 4K | `own[4]` |
-| `0x0000_8000 - 0xFFFF_7FFF` | 未分配（**可扩展**，见下） | — | — |
+| `0x0000_8000 - 0x007F_FFFF` | 未分配（空洞，走 nodev） | ~8M | — |
+| **`0x0080_0000 - 0x00FF_FFFF`** | **SDRAM 线性窗口**（字节窗口语义，非对齐可用） | **8M** | ✅ `own[11]` |
+| `0x0100_0000 - 0xFFFF_7FFF` | 未分配（**可扩展**，见下） | — | — |
 | `0xFFFF_8000 - 0xFFFF_FFFF` | **MMIO** | 32K | 恒 CPU（可归 DMA 的见 §5.1） |
 
 **为什么正好是 32K / 32K：不是凑的，是立即数的宽度决定的。**
@@ -240,6 +242,7 @@ li  r5, -0x800          ; li 展开成 addi r, r0, imm16，±32K 直接可用
 | `0xFFFF_F400 - 0xFFFF_F7FF` | `usart1` | `-0x0C00` | 29 | `0x1_0400` |
 | `0xFFFF_F800 - 0xFFFF_FBFF` | `gpio` | `-0x0800` | 30 | `0x1_0800` |
 | `0xFFFF_FC00 - 0xFFFF_FC3F` | **DMA 引擎 + 总线控制** | `-0x0400` | 31 | 新增 |
+| `0xFFFF_E800 - 0xFFFF_E8FF` | **SDRAM 配置口**（REF_PERIOD/REF_FORCE/STATUS/REF_DONE） | `-0x1800` | 26 | 已落地 |
 | `0xFFFF_E000 - 0xFFFF_E003` | 周期计数器（**建议加**，§9.5 方案 B） | `-0x2000` | 24 | 新增 |
 | 其余 | 预留 | — | — | — |
 
@@ -438,8 +441,11 @@ tbs/cputb-remote.v   tbs/dbg-tb.v   tbs/debugger-v2/tb.v
 | | | `[7]` | **gpio** | ✅ |
 | | | `[8]` | dma_ctrl | ❌（DMA 不能改自己） |
 | | | `[9]` | bus_ctrl_reg | ❌（DMA 不能改所有权） |
-| | | `[15:10]` | 保留，读 0 | ❌ |
-| `+0x04` | `PERR` | `[3:0]` | 最近一次违规的设备号（0-9，见 §5.1） | 只读 |
+| | | `[10]` | timers | ❌（DMA 不该碰时基） |
+| | | `[11]` | **SDRAM 数据窗口** | ✅ ← 块搬运 |
+| | | `[12]` | SDRAM 配置口 | ❌（DMA 改 REF_PERIOD = 静默毁掉整片刷新） |
+| | | `[15:13]` | 保留，读 0 | ❌ |
+| `+0x04` | `PERR` | `[3:0]` | 最近一次违规的设备号（0-12，见 §5.1） | 只读 |
 | | | `[4]` | 违规方是 DMA | 只读 |
 | | | `[5]` | 违规方是 CPU/DM | 只读 |
 | | | `[6]` | 违规的是内存设备（否则是外设） | 只读 |
@@ -455,6 +461,7 @@ tbs/cputb-remote.v   tbs/dbg-tb.v   tbs/debugger-v2/tb.v
 | block0 | bootcode + 栈永远不能被 DMA 碰。这让"栈不归 DMA"变成结构性保证，不靠软件自律 |
 | intr_ctrl | 否则 DMA 能改 ISR 向量表、甚至凭空触发中断 |
 | dma_ctrl / bus_ctrl_reg | 否则 DMA 能改自己的 SRC/DST、或者临时给自己加权 —— 越权不可回收 |
+| SDRAM 配置口 | 否则一处杂散描述符就能把 `REF_PERIOD` 改大 → 刷新变稀 → **整片 8MB 静默烂掉** |
 
 **其余外设的取舍**：`usart1` 给 DMA 是为了收发和直通（§0）；将来新增的外设默认
 **不可归 DMA**，要放开就在那张表里加位——这是一个需要明确决定（并写测试）的动作。
@@ -481,9 +488,11 @@ tbs/cputb-remote.v   tbs/dbg-tb.v   tbs/debugger-v2/tb.v
 | 8 | `dma_ctrl` | `0xFFFF_FC00` | ❌（DMA 不能改自己） |
 | 9 | `bus_ctrl_reg` | `0xFFFF_FC20` | ❌（DMA 不能改所有权） |
 | 10 | **`timers`**（2 通道共用一个端口；计数输入取 GPIO 的 IDR 反相） | `0xFFFF_EC00` | ❌（DMA 不该碰 CPU 的时基） |
+| 11 | **SDRAM 数据窗口**（8MB，字节窗口语义：非对齐由设备侧保证） | `0x0080_0000` | ✅ `own[11]` ← 块搬运 |
+| 12 | SDRAM 配置口（REF_PERIOD / REF_FORCE / STATUS / REF_DONE） | `0xFFFF_E800` | ❌（见 §4.2 的理由） |
 
 **内存和外设在这里是同一张表**——这就是"外设可以被 DMA 控制"的全部含义。
-`perr_dev` 是 4 位，够到 15 个设备。
+`perr_dev` 是 4 位，够到 15 个设备（现用 0-12）。
 
 > ⚠ 设备 10（timers）是**后加的**，也因此暴露过一处结构性代价：北桥的端口
 > 列表是写死的 `d0_*..d10_*`，加一个设备要同时改端口列表 / `N_DEV` / `own_eff` /
