@@ -41,12 +41,27 @@ python3 tops/dbg/dbg_host.py --port /dev/ttyUSB2 \
 [>>] 跳 0x4000
 ```
 
-**让它变成"上电就跑"**（出厂形态）要把它塞进上电缺省镜像，然后重出比特流 ——
-最后一步涉及综合，按 AGENTS.md §1 由人来做：
+**让它变成"上电就跑"**（出厂形态）：`make full` 的**上电缺省程序现在就是这份
+bootloader**，而且默认走**快的那条后端（SD 原生模式 4-bit）**（2026-10-17 起），
+所以只剩重出比特流这一步 —— 它涉及综合，按 AGENTS.md §1 由人来做：
 
 ```bash
-cd tops/dbg && make build_save=1 prog=../../boot/build/bootloader.hex
+cd tops/dbg && make full build_save=1
 ```
+
+`make full` 会先把 `boot/build/bootloader.hex` 从 `boot/bootloader.c` **现编**
+（不用手动跑 `mkboot.sh`；`.c` / `devices/` 下的头文件 / qbe 一变就自动重编），
+再把它拷成 RAM 的上电缺省镜像。要 SPI 模式（只有 4.16 KB/s）：
+`make full mkboot_defs=`；换别的程序：`make full prog=<别的 hex>`。
+
+⚠ 默认是 4-bit 原生模式，所以**别再拿 SPI 版的二进制去下**：卡一旦在 SPI 模式下
+跑过就一直待在 SPI 模式，必须**拔插断电**才能回到原生模式（§0b），反之亦然。
+
+⚠ 别再用以前那条 `make build_save=1 prog=../../boot/build/bootloader.hex`：那条链
+**不带 `-D USE_USART`**，`uart_dev` 整块不在设计里，bootloader 的第一句
+`uart_putc` 就会死在"等 tx_ready"上 —— 现象是上电没输出、LED 也不动。
+`make full` 带 `USE_USART`，这也是它现在被设成默认的原因。
+（`make` / `make bit` 不带 full，仍是 led_flow.s 流水灯。）
 
 ## 0b. 两条后端：SPI 模式 / SD 原生模式 4-bit
 
@@ -56,8 +71,8 @@ cd tops/dbg && make build_save=1 prog=../../boot/build/bootloader.hex
 
 | 后端 | 编译 | 实测吞吐 |
 |---|---|---|
-| SPI 模式（默认） | `bash boot/mkboot.sh` | 4.16 KB/s |
-| **SD 原生模式 4-bit** | `MKBOOT_DEFS="-D BOOT_SD_NATIVE" bash boot/mkboot.sh boot/bootloader.c boot/build/bootloader_native.hex` | **41.2 KB/s** |
+| SPI 模式（`mkboot.sh` 的默认） | `bash boot/mkboot.sh` | 4.16 KB/s |
+| **SD 原生模式 4-bit**（`make full` 的默认） | `MKBOOT_DEFS="-D BOOT_SD_NATIVE" bash boot/mkboot.sh boot/bootloader.c boot/build/bootloader_native.hex` | **41.2 KB/s** |
 
 两种都跑同一条 `bootcheck.py` 验整条链路：
 
@@ -266,5 +281,6 @@ python3 boot/bootcheck.py
   要加就加在 `mkexe.sh` 里，别在 bootloader 里猜。
 * **回滚 / A-B 分区**：没有。卡一坏就起不来。
 * **压缩**：没有。
-* **上电缺省镜像**：bootloader 目前是下载进去的；要"上电就跑"得按 §0 末尾那条
-  把它并进 `ram_init` 重出比特流。
+* **上电缺省镜像**：开发期仍是下载进去的；出厂形态（上电就跑）走 §0 的
+  `cd tops/dbg && make full build_save=1` 重出比特流 —— bootloader 自
+  2026-10-17 起就是 `make full` 的缺省程序，不用再手敲 `prog=`。

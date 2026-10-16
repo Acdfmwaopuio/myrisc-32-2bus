@@ -9,8 +9,12 @@
 #   make user_flags="-D CLK_DIV2"    CPU 时钟二分频到 13.5MHz（⚠ 实测板上不出时钟，仅作对照）
 #   make user_flags="-D USE_USART"   带上片上 usart
 #   make full                        全功能：**用户 UART + 乘除法 + 总线寄存器片**
+#                                    + **上电缺省程序 = boot/ 的 TF 卡 bootloader**
+#                                      （卡后端 = **SD 原生模式 4-bit**，41.2 KB/s）
 #                                    （= user_flags="-D USE_MULDIV -D USE_USART -D BUS_PIPE"，
 #                                      省得每次敲那串引号；`make full just_run` 也行）
+#   make full mkboot_defs=           程序不变，卡后端换回 **SPI 模式**（只有 4.16 KB/s）
+#   make full prog=<别的 hex>        换掉上电缺省程序（命令行给的 prog 永远优先）
 #   make full bus_pipe_flag=         同上但**不带**总线寄存器片
 #                                    （27MHz 直连、只要吞吐、不要时序余量时用）
 #                                    ⚠ 构建日志**默认开**：yosys/nextpnr/gowin_pack 的
@@ -124,6 +128,31 @@ ifeq ($(filter full,$(MAKECMDGOALS)),full)
 override user_flags += -D USE_MULDIV -D USE_USART $(bus_pipe_flag)
 endif
 
+# ── `make full` 的**上电缺省程序**：boot/ 的 TF 卡 bootloader（2026-10-17）────
+# `make full` 出的比特流默认带的就是 boot/bootloader.c：上电先从**板载卡槽**
+# 读 MAIN.EXE 搬到 0x4000、再跳过去执行（见 boot/README.md）。于是烧完就是
+# "插卡即跑"，不必再手敲 `prog=boot/build/bootloader.hex` —— 那本来是 README §0
+# 里"出厂形态"的手工步骤，现在它是 `make full` 的默认。
+#
+# ⚠ 只在 `full` 上生效：默认的 `make` / `make bit` 仍是 led_flow.s 流水灯
+#   （"上电一眼看出跑没跑"的习惯不变）。判法与上面 user_flags 那段同源 —— 都
+#   必须在 include 根 Makefile **之前**定下来：`$(synth_file): $(board_srcs) $(prog)`
+#   的依赖列表是解析时就展开的，之后再改 prog 只改得到 recipe、改不到依赖。
+#
+# ⚠ 这里用 `:=` 定死，但**命令行给的 prog= 依然赢**（make 的规矩），
+#   所以 `make full prog=...` 这种老用法照旧管用；mkboot_defs 同理。
+mkboot_src  ?= $(ROOT)/boot/bootloader.c
+mkboot_hex  ?= $(ROOT)/boot/build/bootloader.hex
+# 卡后端**默认 = SD 原生模式 4-bit**（板上实测 41.2 KB/s，SPI 只有 4.16 KB/s）。
+# ⚠ 注意这不是 mkboot.sh 自己的默认（那个是 SPI）—— 上板要的是快的那条，所以
+#   这里显式给。要回到 SPI：`make full mkboot_defs=`
+# ⚠ 换协议必须给卡**断电**（拔出来再插回去）：SPI 是单向门。开发期若下过 SPI 版
+#   bootloader，切到这份默认镜像后要先把卡重新拔插一次，详见 boot/README.md §0b。
+mkboot_defs ?= -D BOOT_SD_NATIVE
+ifeq ($(filter full,$(MAKECMDGOALS)),full)
+  prog := $(mkboot_hex)
+endif
+
 extra_flags := -D DBG $(user_flags)
 
 include $(ROOT)/Makefile
@@ -152,3 +181,40 @@ $(FLAG_STAMP):
 	@mkdir -p $(BUILD_DIR)
 	@printf '%s\n' '$(extra_flags)' > $@
 $(synth_file): $(FLAG_STAMP)
+
+# ── `make full` 上电缺省程序的构建规则：boot/bootloader.c -> $(mkboot_hex) ────
+# ⚠ 规则必须写在 include **之后**：`$(assembler)` / `$(QBE)` 是在根 Makefile 里
+#   定义的，写在 include 之前，依赖列表会在解析时展开成空串 —— 工具改了不重编，
+#   而且**静默**（根 Makefile 顶部「汇编器」一节记的就是这个坑）。
+#
+# ⚠ 指**源码** boot/bootloader.c，不是现成的 boot/build/bootloader.hex：后者是
+#   中间产物（.gitignore 掉了），拿它当默认程序会踩"改了 .c 却跑旧二进制"的老坑。
+#   这里让 make 自己从源码重出，并且把该管的依赖都挂上：
+#     · devices/ 下的头文件 —— bootloader 是 C 编出来的，改 .h 会改二进制；
+#     · crt0.s             —— 栈顶与入口就写在这里面；
+#     · $(QBE)             —— myrisc32 后端是我们自己改的，qbe 二进制一变代码
+#                             生成就可能变（cproc 是第三方、极少动，与根 Makefile
+#                             的 full_c_compile 一致，不做依赖）。
+#   少挂哪一条，症状都是"改了源码，刷进去的还是旧 bootloader"。
+MKBOOT_SRCS := $(mkboot_src) $(ROOT)/boot/mkboot.sh \
+  $(wildcard $(ROOT)/devices/sd-spi/*.h) $(wildcard $(ROOT)/devices/soft-spi/*.h) \
+  $(wildcard $(ROOT)/devices/sd-native/*.h) \
+  $(ROOT)/devices/std-uart/uart.h \
+  $(ROOT)/tools/cproc-qbe-cc/qbe-1.2/myrisc32/crt0.s
+
+# 做法：**每次都重编**（bootloader 是 C，秒级），但**只有字节变了才动 $(mkboot_hex)
+# 的时间戳**（先出 $@.new，与旧文件 cmp 相同就丢掉）。于是：
+#   · 程序/开关/工具链真变了 -> 时间戳更新 -> 逼综合，这正确；
+#   · 什么都没变           -> 时间戳不动  -> 不重综合，也正确。
+#
+# 为什么不用上面 FLAG_STAMP 那套「按值换 stamp 文件名」：$(mkboot_hex) 的**路径不随
+# mkboot_defs 变**，A 后端 -> B 后端 -> 再切回 A 时，A 的 stamp 一直是那个旧时间戳，
+# make 会认为 hex 比它新而**不重编** —— 结果是拿到 B 的字节、却当成 A 在跑。
+# 换成"重编 + cmp"就与时间戳的历史无关，任何来回切都成立。
+.PHONY: FORCE
+FORCE:
+$(mkboot_hex): FORCE $(MKBOOT_SRCS) $(assembler) $(QBE)
+	@mkdir -p $(dir $@)
+	MKBOOT_DEFS='$(mkboot_defs)' bash $(ROOT)/boot/mkboot.sh $(mkboot_src) $@.new
+	@if cmp -s $@.new $@; then rm -f $@.new; else mv $@.new $@; fi
+
