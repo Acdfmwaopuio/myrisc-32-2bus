@@ -74,7 +74,7 @@ module pico_dbg_top
    // 不用、但要保持高的 D1/D2。详见 tops/dbg/dbg.cst 与 devices/sd-spi/sd_pins.h。
    inout  [7:0] gpio1,
    //gpio[3:0] 的 ODR 镜像 -> 板载 LED0..LED3（低电平点亮：ODR=0 亮）
-   output [3:0] led
+   output [5:0] led
    );
 
 `ifdef CLK_DIV2
@@ -111,16 +111,18 @@ module pico_dbg_top
      if(rst_cnt != 8'h00) rst_cnt <= rst_cnt - 8'h1;
    wire rst_n = rst | (rst_cnt != 8'h00);
 
-   wire [7:0] gpio_odr;
+   wire [7:0] gpio_odr, gpio1_odr;
 
    myrisc32_soc #(.dbg_reload(DBG_RELOAD)) soc
      (
       .clk(cpu_clk),
       .rst(rst_n),
       .exti(5'b0),
+      //gpio
       .gpio(gpio),
-      .gpio1(gpio1),
       .gpio_odr(gpio_odr),
+      .gpio1(gpio1),
+      .gpio1_odr(gpio1_odr),
       //调试链路
       .dbg_rx(dbg_rx),
       .dbg_tx(dbg_tx),
@@ -129,6 +131,6 @@ module pico_dbg_top
       );
 
    //面板指示：ODR 是确定的 0/1（推挽输出），LED 低电平点亮
-   assign led = gpio_odr[3:0];
-
+   assign led[3:0] = gpio_odr[3:0]; 
+   assign led[5:4] = gpio1_odr[7:6]; 
 endmodule
