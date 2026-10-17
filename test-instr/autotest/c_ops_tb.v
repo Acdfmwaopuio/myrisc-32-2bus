@@ -1,0 +1,151 @@
+//=============================================================================
+// c_ops_tb.v -- 编译器后端新增操作（loaduh / storeh / sar）的整机语义测试
+//
+//   bash test-instr/autotest/run_c_ops.sh
+//
+// 它验的是"**算得对**"，不是"编得过"：
+//   程序（c_ops_probe.c，经 cproc → qbe → 汇编器）把 8 个结果字写在 block0
+//   的 0x1000，末尾往 0x0FFC 写 0xC0DE；本 tb 等 done magic，然后逐字核对。
+//
+//   判据表与 c_ops_probe.c 头部一一对应。
+//
+// 为什么要跑整个 SoC 而不是只看汇编：
+//   16 位读写/算术右移的错法都是"静默算错"（符号扩展、符号位填充），
+//   汇编看起来完全正常。只有真跑一遍才能抓住。
+//
+// 完成标志：C 设不了 r15，所以用 0x0FFC 的 done magic（沿用 dma_e2e 的约定）。
+//=============================================================================
+`timescale 1ns/1ps
+module c_ops_tb;
+
+   //========================================================================
+   reg clk = 1'b0;
+   reg rst = 1'b1;
+   always #5 clk = ~clk;
+
+   wire [7:0] gpio;
+
+   myrisc32_soc soc(.clk(clk), .rst(rst),
+                    .uart1_tx(),
+                    .uart1_rx(1'b1),
+                    .exti(5'b0), .gpio(gpio));
+
+   //========================================================================
+   // 与 c_ops_probe.c 约定的常量
+   //========================================================================
+   localparam [31:0] R_BASE     = 32'h1000;
+   localparam [31:0] DONE_MAGIC = 32'h0000_C0DE;
+   localparam integer DONE_IDX  = (32'h0FFC >> 2);
+
+   localparam integer R_LOADUH   = 0,
+                      R_STOREH   = 1,
+                      R_SAR3     = 2,
+                      R_SAR1     = 3,
+                      R_SAR31    = 4,
+                      R_SAR0     = 5,
+                      R_POSSHIFT = 6,
+                      R_ROUND    = 7;
+
+   function [31:0] rword;
+      input integer i;
+      rword = soc.mem.ram.mem[(R_BASE >> 2) + i];
+   endfunction
+
+   //========================================================================
+   // 记分
+   //========================================================================
+   integer npass = 0, nfail = 0;
+   task chk;
+      input string nm;
+      input        ok;
+      input string note;
+      begin
+         if (ok) begin npass = npass + 1;
+            $display("  PASS  %-12s %0s", nm, note); end
+         else begin nfail = nfail + 1;
+            $display("  FAIL  %-12s %0s", nm, note); end
+      end
+   endtask
+
+   //========================================================================
+   reg [8*256-1:0] hexpath;
+   integer         k, cyc, tmo;
+
+   // ---- 预装程序 ----
+   initial begin
+      if (!$value$plusargs("hex=%s", hexpath)) hexpath = "c_ops_words.hex";
+      #1;
+      for (k = 0; k < 4096; k = k + 1)
+        soc.mem.ram.mem[k] = 32'h0;
+      $readmemh(hexpath, soc.mem.ram.mem);
+      #100 rst = 1'b0;
+   end
+
+   // ---- 主流程 ----
+   initial begin
+      $display("=== c_ops: 后端新操作（loaduh / storeh / sar）语义测试 ===");
+
+      cyc = 0;
+      while ((soc.mem.ram.mem[DONE_IDX] !== DONE_MAGIC) && (cyc < 200000)) begin
+         @(negedge clk);
+         cyc = cyc + 1;
+      end
+      tmo = (soc.mem.ram.mem[DONE_IDX] !== DONE_MAGIC);
+
+      chk("marker", !tmo, "程序跑到末尾（0x0FFC = 0xC0DE）");
+      if (tmo) begin
+         $display("  !! 超时：程序没跑完（可能编出来的指令跑飞了）");
+         $display("\nC_OPS SUMMARY: %0d PASS, %0d FAIL\nC_OPS RESULT: FAIL (timeout)",
+                  npass, nfail + 1);
+         $finish;
+      end
+      $display("  （跑完用了 %0d 拍）", cyc);
+      $display("  结果字: %h %h %h %h %h %h %h %h",
+               rword(0), rword(1), rword(2), rword(3),
+               rword(4), rword(5), rword(6), rword(7));
+
+      //====================================================================
+      $display("-- A. loaduh（无符号 16 位读）--");
+      //====================================================================
+      chk("A.loaduh", rword(R_LOADUH) === 32'h0000_1234,
+          "读到 0x00001234（高字节不能带符号扩展）");
+
+      //====================================================================
+      $display("-- B. storeh + loaduh（16 位写 / 读往返）--");
+      //====================================================================
+      chk("B.storeh", rword(R_STOREH) === 32'h0000_ABCD,
+          "写 0xABCD 读回 0x0000ABCD");
+
+      //====================================================================
+      $display("-- C. sar（有符号右移，常数）--");
+      //====================================================================
+      chk("C.n3",  rword(R_SAR3)  === 32'hFFFF_FFFC, "-32 >> 3  = 0xFFFFFFFC");
+      chk("C.n1",  rword(R_SAR1)  === 32'hFFFF_FFF0, "-32 >> 1  = 0xFFFFFFF0");
+      chk("C.n31", rword(R_SAR31) === 32'hFFFF_FFFF, "-32 >> 31 = 0xFFFFFFFF");
+      chk("C.n0",  rword(R_SAR0)  === 32'hFFFF_FFE0, "-32 >> 0  = 0xFFFFFFE0（n=0 边界）");
+      chk("C.pos", rword(R_POSSHIFT) === 32'h0000_000C, "100 >> 3  = 12（正数不补 1）");
+
+      //====================================================================
+      $display("-- D. 组合：sar 的结果再经 16 位存储往返 --");
+      //====================================================================
+      chk("D.round", rword(R_ROUND) === 32'h0000_FFFE,
+          "(-32>>4) = 0xFFFFFFFE，截 16 位后读回 0x0000FFFE");
+
+      //====================================================================
+      if (nfail == 0)
+        $display("\nC_OPS SUMMARY: %0d PASS, 0 FAIL\nC_OPS RESULT: PASS", npass);
+      else
+        $display("\nC_OPS SUMMARY: %0d PASS, %0d FAIL\nC_OPS RESULT: FAIL",
+                 npass, nfail);
+      $finish;
+   end
+
+   // 兜底超时
+   initial begin
+      #20000000;
+      $display("!! c_ops_tb 兜底超时");
+      $display("\nC_OPS RESULT: FAIL (hard timeout)");
+      $finish;
+   end
+
+endmodule

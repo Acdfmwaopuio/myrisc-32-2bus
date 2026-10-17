@@ -336,6 +336,45 @@ emitins(Ins *i, Fn *fn, FILE *f)
 				rname[i->arg[0].val]);
 			return;
 		}
+		/* 算术右移（sar）—— ISA 只有逻辑右移（shri / shr），
+		 * 所以常数移位量下用"逻辑右移 + 符号填充"合成：
+		 *   to = src >> n            (逻辑)
+		 *   gp = src >> 31           (0/1)
+		 *   gp = 0 - gp              (0 / 0xFFFFFFFF)
+		 *   gp = gp << (32-n)
+		 *   to = to | gp
+		 * gp 在 RGLOB 里，寄存器分配器永远不会分配它（同上面两条路径）。
+		 *
+		 * 限制：**只支持常数移位量**。uC/OS-II 里全部是常数（>>8、>>3）。
+		 * 变量移位量要另加代码（先算 32-n，再用 shl/shr 的寄存器形式）。 */
+		if (i->op == Osar) {
+			Ref src = i->arg[0];
+			Con *c;
+
+			if (rtype(i->arg[1]) != RCon)
+				die("myrisc32: sar with register shift amount");
+			c = &fn->con[i->arg[1].val];
+			assert(c->type == CBits);
+			s = c->bits.i;
+			if (s < 0 || s > 31)
+				die("myrisc32: bad sar amount %"PRId64, s);
+			assert(isreg(src));
+			if (s == 0) {
+				fprintf(f, "\tmv %s, %s\n",
+					rname[i->to.val], rname[src.val]);
+				return;
+			}
+			/* 顺序：先算符号位（用原始 src），再做逻辑右移 ——
+			 * to 可能和 src 是同一个寄存器，先移会丢掉符号。 */
+			fprintf(f, "\tshri gp, %s, 31\n", rname[src.val]);
+			fprintf(f, "\tsub gp, r0, gp\n");
+			fprintf(f, "\tshli gp, gp, %"PRId64 "\n", 32 - s);
+			fprintf(f, "\tshri %s, %s, %"PRId64 "\n",
+				rname[i->to.val], rname[src.val], s);
+			fprintf(f, "\tor %s, %s, gp\n",
+				rname[i->to.val], rname[i->to.val]);
+			return;
+		}
 	Table:
 		for (o=0;; o++) {
 			if (omap[o].op == NOp)
@@ -349,6 +388,49 @@ emitins(Ins *i, Fn *fn, FILE *f)
 		}
 		emitf(omap[o].asm, i, fn, f);
 		break;
+	case Ostoreh:
+	{
+		/* 16 位存（storeh）—— ISA 没有 sh，拆成两条 sb。
+		 *   sb base, data, off      （低字节）
+		 *   shri gp, data, 8        （gp 当暂存，RGLOB 不会被分配）
+		 *   sb base, gp, off+1      （高字节）
+		 */
+		Ref data = i->arg[0];
+		Ref addr = i->arg[1];
+		int con;
+
+		con = (rtype(data) == RCon);
+		if (con) {
+			loadcon(&fn->con[data.val], GP, i->cls, f);
+			data = TMP(GP);
+		}
+		assert(isreg(data));
+		if (rtype(addr) == RTmp) {
+			assert(isreg(addr));
+			fprintf(f, "\tsb %s, %s, 0\n",
+				rname[addr.val], rname[data.val]);
+			fprintf(f, "\tshri gp, %s, 8\n", rname[data.val]);
+			fprintf(f, "\tsb %s, gp, 1\n", rname[addr.val]);
+		} else if (rtype(addr) == RSlot) {
+			int64_t off = slot(addr, fn);
+			fprintf(f, "\tsb s0, %s, %"PRId64 "\n",
+				rname[data.val], off);
+			fprintf(f, "\tshri gp, %s, 8\n", rname[data.val]);
+			fprintf(f, "\tsb s0, gp, %"PRId64 "\n", off + 1);
+		} else {
+			Con *pc = &fn->con[addr.val];
+			if (pc->type != CAddr)
+				die("invalid storeh address");
+			if (con)
+				die("storeh: const value to global not supported");
+			loadaddr(pc, "gp", f);
+			fprintf(f, "\tsb gp, %s, 0\n", rname[data.val]);
+			fprintf(f, "\tshri gp, %s, 8\n", rname[data.val]);
+			loadaddr(pc, "gp", f);	/* 基址被 shri 用掉了，重算 */
+			fprintf(f, "\tsb gp, gp, 1\n");
+		}
+		break;
+	}
 	case Ostoreb:
 	case Ostorew:
 	case Ostorel:
@@ -387,6 +469,49 @@ emitins(Ins *i, Fn *fn, FILE *f)
 				die("invalid store address");
 			}
 		}
+		break;
+	}
+	case Oloaduh:
+	{
+		/* 16 位无符号读（loaduh）—— ISA 没有 lh，拆成两条 lb +
+		 * 零扩展/拼接：
+		 *   lb  to, base, off        （低字节，符号扩展）
+		 *   lb  gp, base, off+1      （高字节，符号扩展）
+		 *   to = (to << 24) >> 24    （零扩展到 8 位）
+		 *   gp = (gp << 24) >> 24
+		 *   gp = gp << 8
+		 *   to = to | gp
+		 * gp 当暂存（RGLOB，分配器不会分配）。
+		 */
+		Ref addr = i->arg[0];
+		assert(isreg(i->to));
+		if (rtype(addr) == RTmp) {
+			assert(isreg(addr));
+			fprintf(f, "\tlb %s, %s, 0\n",
+				rname[i->to.val], rname[addr.val]);
+			fprintf(f, "\tlb gp, %s, 1\n", rname[addr.val]);
+		} else if (rtype(addr) == RSlot) {
+			int64_t off = slot(addr, fn);
+			fprintf(f, "\tlb %s, s0, %"PRId64 "\n",
+				rname[i->to.val], off);
+			fprintf(f, "\tlb gp, s0, %"PRId64 "\n", off + 1);
+		} else {
+			Con *pc = &fn->con[addr.val];
+			if (pc->type != CAddr)
+				die("invalid loaduh address");
+			loadaddr(pc, "gp", f);
+			fprintf(f, "\tlb %s, gp, 0\n", rname[i->to.val]);
+			fprintf(f, "\tlb gp, gp, 1\n");
+		}
+		fprintf(f, "\tshli %s, %s, 24\n",
+			rname[i->to.val], rname[i->to.val]);
+		fprintf(f, "\tshri %s, %s, 24\n",
+			rname[i->to.val], rname[i->to.val]);
+		fprintf(f, "\tshli gp, gp, 24\n");
+		fprintf(f, "\tshri gp, gp, 24\n");
+		fprintf(f, "\tshli gp, gp, 8\n");
+		fprintf(f, "\tor %s, %s, gp\n",
+			rname[i->to.val], rname[i->to.val]);
 		break;
 	}
 	case Oloadsw:
@@ -791,19 +916,41 @@ myrisc32_emitfn(Fn *fn, FILE *f)
 				lbl = 0;
 			break;
 		case Jjnz:
-			neg = 0;
-			if (b->link == b->s2) {
-				s = b->s1;
-				b->s1 = b->s2;
-				b->s2 = s;
-				neg = 1;
+			/* 条件可能是常数（`jnz 0` / `jnz 1`）。qbe 的
+			 * 简化没有全折掉，而 fixarg 不保证把 RCon 物化成
+			 * 寄存器 —— 这里直接按常数值选分支目标，再复用
+			 * 上面的 Jmp 逻辑（目标就是下一条时连 jal 都不发）。 */
+			if (rtype(b->jmp.arg) == RCon) {
+				Con *c = &fn->con[b->jmp.arg.val];
+				assert(c->type == CBits);
+				b->s1 = c->bits.i ? b->s1 : b->s2;
+				goto Jmp;
 			}
-			assert(isreg(b->jmp.arg));
-			fprintf(f,
-				"\tb%s %s, r0, @_L%d\n",
-				neg ? "neq" : "eq",
-				rname[b->jmp.arg.val],
-				id0 + b->s2->id);
+			{
+				char *creg;
+				if (rtype(b->jmp.arg) == RSlot) {
+					/* 条件在栈槽里（qbe 简化后可能留下）。
+					 * 用 gp（RGLOB，分配器不分配）中转一次。 */
+					fprintf(f, "\tlw gp, s0, %"PRId64 "\n",
+						slot(b->jmp.arg, fn));
+					creg = "gp";
+				} else {
+					assert(isreg(b->jmp.arg));
+					creg = rname[b->jmp.arg.val];
+				}
+				neg = 0;
+				if (b->link == b->s2) {
+					s = b->s1;
+					b->s1 = b->s2;
+					b->s2 = s;
+					neg = 1;
+				}
+				fprintf(f,
+					"\tb%s %s, r0, @_L%d\n",
+					neg ? "neq" : "eq",
+					creg,
+					id0 + b->s2->id);
+			}
 			goto Jmp;
 		}
 	}

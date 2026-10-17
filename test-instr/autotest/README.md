@@ -17,6 +17,7 @@ bash test-instr/autotest/run_intr_cpu.sh # 中断（CPU 级：iret 返回地址�
 bash test-instr/autotest/run_iret_branch.sh # 中断返回地址：**分支生效后立刻被中断**，单独跑
 bash test-instr/autotest/run_auipc.sh    # auipc：立即数取址 + PC 相对配对（auipc+addi），单独跑
 bash test-instr/autotest/run_pic.sh      # C 工具链生成的是位置无关代码（纯编译/链接，不用仿真）
+bash test-instr/autotest/run_c_ops.sh    # 后端新增操作：16 位读写 / 算术右移（整机仿真核对数值）
 bash test-instr/autotest/run_timer_cpu.sh # 定时器（CPU 级：MMIO 地址 + irq0/irq1 接线）
 bash test-instr/autotest/run_ramwin.sh   # 宽 RAM + 窗口适配器对拍旧 hsb_ram
 bash test-instr/autotest/run_dma.sh      # DMA 控制器（组件级，自带内存+虚拟 GPIO）
@@ -57,6 +58,7 @@ AUTOTEST RESULT: PASS          # 或 FAIL (...)
 | `run_iret_branch.sh` | `IRET_BR RESULT: PASS` | `build/iret_branch.log` | `build/iret_branch.vcd` |
 | `run_auipc.sh` | `AUIPC RESULT: PASS` | `build/auipc.log` | `build/auipc.vcd` |
 | `run_pic.sh` | `PIC RESULT: PASS` | 直接打 stdout（无日志/波形） | — |
+| `run_c_ops.sh` | `C_OPS RESULT: PASS` | `build/c_ops.log` | — |
 | `run_timer_cpu.sh` | `TIMER_CPU RESULT: PASS` | `build/timer_cpu.log` | `build/timer_cpu.vcd` |
 | `run_ramwin.sh` | `RAMWIN RESULT: PASS` | `build/ram_win.log` | — |
 | `run_dma.sh` | `DMA RESULT: PASS` | `build/dma.log` | — |
@@ -176,6 +178,36 @@ C 版实测 **19398 拍**（汇编版 12560 拍）—— 慢在运行时代码�
 > `myrisc32` 后端），它自己的 14 个提交已用 subtree 式合并并入主仓库。
 > 上面这些修复与坑的来龙去脉，以及"改源码必须重编 qbe"这类注意事项，见
 > `tools/cproc-qbe-cc/README-myrisc32.md`。
+
+#### 后端新增操作：16 位读写 / 算术右移（`run_c_ops.sh`）
+
+2026-10 评估 uC/OS-II/III 时发现：C 代码里一出现 `unsigned short` 或负数
+`>>` 常数，qbe 后端就会死在 `loaduh` / `storeh` / `sar` 上（ISA 只有
+`lw/lb/sw/sb` 和**逻辑**右移）。补法是**用现有指令合成**，不动 RTL：
+
+| QBE 操作 | 合成方式 | 说明 |
+|---|---|---|
+| `loaduh` | 两条 `lb` + `shli/shri` 零扩展 + `shli/or` 拼高字节 | `lb` 是符号扩展，所以每个字节都要 `<<24 >>24` 洗一遍 |
+| `storeh` | 两条 `sb` + `shri 8` 取高字节 | 地址形式（寄存器 / 栈槽 / 全局）三种都要处理 |
+| `sar`（常数） | `shri` + 符号位 `shri 31 / sub r0 / shli (32-n) / or` | 顺序必须是**先取符号再右移**：`to` 可能和 `src` 同一个寄存器 |
+| `jnz` 常数条件 | 按常数值直接选分支目标 | 原来 `assert(isreg(...))` 在 `jnz 0` 上会挂 |
+| `jnz` 条件在栈槽 | `lw gp, s0, off` 中转一次 | 同上 |
+
+实现都在 `tools/cproc-qbe-cc/qbe-1.2/myrisc32/`（`emit.c` + `isel.c`，约 160 行）。
+这三处都是**能编过但可能算错**的典型，所以 `run_c_ops.sh` 不是"编过就算"，
+而是跑整机仿真逐字核对：
+
+| 判据 | 期望 |
+|---|---|
+| `loaduh` 读 `0x1234` | `0x00001234`（高字节不能符号扩展） |
+| `storeh` 写 `0xABCD` 再读 | `0x0000ABCD` |
+| `-32 >> 3 / 1 / 31 / 0` | `FFFFFFFC / FFFFFFF0 / FFFFFFFF / FFFFFFE0` |
+| `100 >> 3` | `0x0000000C`（正数不能补 1） |
+| `(-32>>4)` 存进 16 位再读 | `0x0000FFFE` |
+
+脚本还会静态检查汇编里**确实出现了** sar 的合成序列（`sub gp, r0, gp`），
+防止 C 被常量折叠成空测试；`c_ops_probe.c` 里的 `neg` 必须写成 `volatile`，
+否则编译期就折没了 —— 这是这类测试最容易踩的空跑陷阱。
 
 `run_owner` 为什么必须绕开 CPU：所有权/违规的用例要精确指定"**同一拍**哪个主机
 访问哪个设备"，用 CPU 跑程序根本构造不出来。它覆盖 9 组用例：

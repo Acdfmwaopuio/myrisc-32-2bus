@@ -147,8 +147,8 @@ sel(Ins i, Fn *fn)
 	case Odiv:
 	case Orem:
 		err("myrisc32: no signed div/rem");
-	case Osar:
-		err("myrisc32: no arithmetic shift right");
+	/* Osar 不在这里报错：ISA 没有算术右移，但 emit.c 能用
+	 * shri/sub/shli/or 合成（目前只支持常数移位量）。 */
 	}
 
 	/* 强度削减：**乘以 2 的幂 → 一条左移**。
