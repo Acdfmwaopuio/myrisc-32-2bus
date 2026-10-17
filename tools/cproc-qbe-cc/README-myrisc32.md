@@ -162,6 +162,21 @@ ISA 只有 `lw/lb/sw/sb` 和**逻辑**右移，所以 QBE 里这三类操作后�
 语义由 `test-instr/autotest/run_c_ops.sh` 跑整机仿真核对 —— 这三处都是
 "能编过但可能算错"，只测编译是不够的。
 
+### 7. 临时寄存器一律用 `gp`，不能用可分配的 `t0`
+
+`emit.c` 里有几处"合成一条没有的指令"需要 scratch：`Oreqz`、`Oextsb/Oextub`、
+`Oextuh`、`Oswap`。原来用 `t0` 当 scratch，但 **`t0` 是寄存器分配器会分配的
+可分配寄存器** —— 一旦某个活值正好落在 `t0`，`li t0, 0xFF` 就把它踩掉，
+后面再用就成了垃圾。
+
+uC/OS-II 的 `OSTimeDly` 正好中招：`OSTCBDly = ticks` 前后那段"清就绪位"的
+代码里，`OSTCBCur` 的值被分配到 `t0`，随后 `Oextub` 合成 `li t0, 0xFF` 把它
+覆盖，再 `addi t0, t0, 33` 就加到 0xFF 上去了 —— 现象是任务永不阻塞（只打印
+一个字母后死循环）。改成 `gp`（在 `RGLOB` 里，分配器**永远不会**分配）即可。
+
+验证：uC/OS-II demo 板上 PASS（A/B/C/D 每 20ms 一个）、`run_c_ops.sh` 9/9、
+`run_dma_c.sh` 20/20、`run_pic.sh` 4/4。
+
 ## ⚠ 乘除法的现状
 
 | 写法 | 生成 | 默认构建（不带 `USE_MULDIV`） |

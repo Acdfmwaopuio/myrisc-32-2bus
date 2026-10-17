@@ -107,7 +107,9 @@ emitf(char *s, Ins *i, Fn *fn, FILE *f)
 		default:
 			die("invalid escape");
 		case '?':
-			fputs("t0", f);
+			/* 暂存一律用 gp：t0 是**可分配**寄存器，当前活值可能
+			 * 正好在 t0 里（见下面 Oreqz/Oextub 的注释）。 */
+			fputs("gp", f);
 			break;
 		case '=':
 		case '0':
@@ -683,10 +685,11 @@ emitins(Ins *i, Fn *fn, FILE *f)
 			 */
 			Ref rs = i->arg[0];
 			assert(isreg(rs));
-			fprintf(f, "\tcmpu %s, %s, r0\n", rname[T0], rname[rs.val]);
-			fprintf(f, "\tsub %s, r0, %s\n", rname[T0], rname[T0]);
+			/* 暂存用 gp：t0 是可分配的，可能正存着活值 */
+			fprintf(f, "\tcmpu %s, %s, r0\n", rname[GP], rname[rs.val]);
+			fprintf(f, "\tsub %s, r0, %s\n", rname[GP], rname[GP]);
 			fprintf(f, "\taddi %s, %s, 1\n",
-				rname[i->to.val], rname[T0]);
+				rname[i->to.val], rname[GP]);
 			break;
 		}
 	case Ovastart:
@@ -731,14 +734,16 @@ emitins(Ins *i, Fn *fn, FILE *f)
 		 *   muliu / diviu / remiu。汇编器遇到 `andi` 直接报
 		 *   "未知指令 'andi'" —— 于是**任何用 char/字符串的 C 程序都编不过**
 		 *   （仓库现有的 C 程序全用 int，所以一直没暴露）。
-		 * 用 R 型 `and` + 后端自己的暂存 t0 合成（Oswap 与 fixmem 已经在
-		 * 这么用 t0）。 */
-		emitf("li t0, 0xFF", i, fn, f);
-		emitf("and %=, %0, t0", i, fn, f);
+		 * 用 R 型 `and` + **gp** 当暂存合成。
+		 * ⚠ 以前这里是 t0 —— 但 t0 是**可分配**寄存器，活值可能正好在
+		 * 它里面，`li t0,...` 会把操作数踩掉（uC/OS-II 的 OSTimeDly
+		 * 就因此算错就绪位）。gp 在 RGLOB 里，分配器永远不会分配它。 */
+		emitf("li gp, 0xFF", i, fn, f);
+		emitf("and %=, %0, gp", i, fn, f);
 		break;
 	case Oextub:
-		emitf("li t0, 0xFF", i, fn, f);
-		emitf("and %=, %0, t0", i, fn, f);
+		emitf("li gp, 0xFF", i, fn, f);
+		emitf("and %=, %0, gp", i, fn, f);
 		break;
 	case Oextsh:
 		/* shli rd, rs, 16 + shri rd, rd, 16 */
@@ -749,9 +754,9 @@ emitins(Ins *i, Fn *fn, FILE *f)
 		/* 同样没有 `andi ...,0xFFFF`。注意 `li t0, 0xFFFF` 会被 addi 按
 		 * 16 位**符号扩展**成 -1（掩码失效），所以先取 -1 再逻辑右移 16
 		 * 得到 0x0000FFFF。 */
-		emitf("li t0, -1", i, fn, f);
-		emitf("shri t0, t0, 16", i, fn, f);
-		emitf("and %=, %0, t0", i, fn, f);
+		emitf("li gp, -1", i, fn, f);
+		emitf("shri gp, gp, 16", i, fn, f);
+		emitf("and %=, %0, gp", i, fn, f);
 		break;
 	}
 }
