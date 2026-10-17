@@ -5,10 +5,11 @@
 // ---------------------------------------------------------------------------
 // 从 nand2mario 的 sdram.v（/home/user/srcs/fpga-learn/sey/src/sdram.v，
 // 即 NESTang 用的那份）扩展而来。**颗粒侧接口、状态机骨架、全部 T_xx/CAS
-// 参数一行未改**，改动只有两处：
+// 参数一行未改**，改动只有三处：
 //
 //   (1) 逻辑侧数据通路 8 位 -> 32 位
 //   (2) 自动刷新从"外部喂 refresh 脉冲"改成"控制器内部按寄存器周期自己刷"
+//   (3) 命令编码收进 sdram_cmd() task（**纯可读性重构，时序/拍数不变**）
 //
 // (1) 数据通路
 //   8 位原版                                 本版（32 位）
@@ -31,6 +32,11 @@
 //     * 到点置 refresh_pending，控制器在**下一个 IDLE 拍**优先把它发出去
 //     * 也可通过 REF_FORCE 寄存器强制插一次
 //   于是"刷新会不会被业务流量饿死"不再依赖调用方写对。
+//
+// (3) 命令编码收进 task
+//   原来九处 `{SDRAM_nRAS, SDRAM_nCAS, SDRAM_nWE} <= CMD_*;` 现在都是
+//   `sdram_cmd(CMD_*)`。**纯可读性重构**：还是非阻塞赋值、还是"开头默认 NOP、
+//   case 里覆盖"，时序和拍数与重构前逐字等价（task 上面的注释写了为什么）。
 //
 //=============================================================================
 // 对外契约（集成时按这个来，比原版更严格一点）
@@ -166,6 +172,28 @@ localparam [2:0]  BURST_LEN = 3'b0;
 localparam        BURST_MODE = 1'b0;
 localparam [10:0] MODE_REG = {4'b0, CAS[2:0], BURST_MODE, BURST_LEN};
 
+//=============================================================================
+// 命令编码：{nRAS, nCAS, nWE} 这三根线合起来就是 SDRAM 的命令真值表
+//
+// 为什么收成一个 task
+// ------------------
+//   状态机里原来一行一条 `{SDRAM_nRAS, SDRAM_nCAS, SDRAM_nWE} <= CMD_*;` 写了
+//   九遍 —— 每行都在重复"这三根线是一组命令"这件事，而且命令一多就容易在某个
+//   分支里只拉两根线。收进 task 之后，状态机里读到的是"发什么命令"，不是
+//   "哪三根线怎么拉"。
+//
+//   时序、拍数、优先级**一个字没变**：
+//     * 还是非阻塞赋值（`<=`），和原来逐字等价；
+//     * 每个 always 块开头先发 CMD_NOP、case 里再覆盖 —— 同一 always 块里
+//       后写的非阻塞赋值优先，与原版"默认 NOP + 各分支覆盖"的写法一致。
+//=============================================================================
+task sdram_cmd;
+    input [2:0] cmd;
+    begin
+        {SDRAM_nRAS, SDRAM_nCAS, SDRAM_nWE} <= cmd;
+    end
+endtask
+
 reg cfg_now;              // 上电 200us 后的配置脉冲
 reg [3:0] cycle;          // 一次操作内部的拍计数
 reg [22:0] addr_buf;
@@ -200,8 +228,9 @@ assign accepting = (state == IDLE) && !refresh_req;
 //=============================================================================
 always @(posedge clk) begin
     cycle <= cycle == 4'd15 ? 4'd15 : cycle + 4'd1;
-    // 默认回 NOP
-    {SDRAM_nRAS, SDRAM_nCAS, SDRAM_nWE} <= CMD_NOP;
+    // 默认回 NOP（case 里要发真命令时再覆盖一次）
+    sdram_cmd(CMD_NOP);
+
     refresh_issued <= 1'b0;
 
     casex ({state, cycle})
@@ -217,17 +246,17 @@ always @(posedge clk) begin
         //  cmd            |PC_All |Refresh|       |Refresh|       |  MRD  |       | _next_
         //                 '-T_RP--`----  T_RC  ---'----  T_RC  ---'------T_MRD----'
         {CONFIG, 4'd0}: begin
-            {SDRAM_nRAS, SDRAM_nCAS, SDRAM_nWE} <= CMD_PreCharge;
+            sdram_cmd(CMD_PreCharge);
             SDRAM_A[10] <= 1'b1;                    // all banks
         end
         {CONFIG, T_RP}: begin
-            {SDRAM_nRAS, SDRAM_nCAS, SDRAM_nWE} <= CMD_AutoRefresh;
+            sdram_cmd(CMD_AutoRefresh);
         end
         {CONFIG, T_RP+T_RC}: begin
-            {SDRAM_nRAS, SDRAM_nCAS, SDRAM_nWE} <= CMD_AutoRefresh;
+            sdram_cmd(CMD_AutoRefresh);
         end
         {CONFIG, T_RP+T_RC+T_RC}: begin
-            {SDRAM_nRAS, SDRAM_nCAS, SDRAM_nWE} <= CMD_SetModeReg;
+            sdram_cmd(CMD_SetModeReg);
             SDRAM_A[10:0] <= MODE_REG;
         end
         {CONFIG, T_RP+T_RC+T_RC+T_MRD}: begin
@@ -244,13 +273,13 @@ always @(posedge clk) begin
         {IDLE, 4'bxxxx}: begin
             if (refresh_req) begin
                 // 每次读写都带 auto-precharge，所以刷新前不需要 precharge-all
-                {SDRAM_nRAS, SDRAM_nCAS, SDRAM_nWE} <= CMD_AutoRefresh;
+                sdram_cmd(CMD_AutoRefresh);
                 state          <= REFRESH;
                 cycle          <= 4'd1;
                 busy           <= 1'b1;
                 refresh_issued <= 1'b1;
             end else if (rd | wr) begin
-                {SDRAM_nRAS, SDRAM_nCAS, SDRAM_nWE} <= CMD_BankActivate;
+                sdram_cmd(CMD_BankActivate);
                 SDRAM_BA <= addr[ROW_WIDTH+COL_WIDTH+BANK_WIDTH-1+2 : ROW_WIDTH+COL_WIDTH+2];
                 SDRAM_A  <= addr[ROW_WIDTH+COL_WIDTH-1+2 : COL_WIDTH+2];
                 state    <= rd ? READ : WRITE;
@@ -270,7 +299,7 @@ always @(posedge clk) begin
         //     DQ                          | Dout(32b) |
         //------------------------------------------------------------------------
         {READ, T_RCD}: begin
-            {SDRAM_nRAS, SDRAM_nCAS, SDRAM_nWE} <= CMD_Read;
+            sdram_cmd(CMD_Read);
             SDRAM_A[10]   <= 1'b1;                              // auto precharge
             SDRAM_A[9:0]  <= {1'b0, addr_buf[COL_WIDTH-1+2:2]};  // 列（按字编址）
             SDRAM_DQM     <= 4'b0;                              // 读的时候读整字
@@ -291,7 +320,7 @@ always @(posedge clk) begin
         //     DQ                | Din(32b)  |
         //------------------------------------------------------------------------
         {WRITE, T_RCD}: begin
-            {SDRAM_nRAS, SDRAM_nCAS, SDRAM_nWE} <= CMD_Write;
+            sdram_cmd(CMD_Write);
             SDRAM_A[10]   <= 1'b1;                              // auto precharge
             SDRAM_A[9:0]  <= {1'b0, addr_buf[COL_WIDTH-1+2:2]};
             SDRAM_DQM     <= dqm_buf;                           // 按字节使能屏蔽
