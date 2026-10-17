@@ -27,7 +27,8 @@
 | `tops/` | 板级顶层、引脚约束、调试主机工具（`tops/dbg/dbg_host.py`） |
 | `boot/` | bootloader 与载荷（`main.exe`）的生成与上板验证 |
 | `tbs/` | 仿真测试平台 |
-| `test-instr/autotest/` | RTL 回归 |
+| `test-instr/autotest/` | RTL 回归（仿真） |
+| `board-tests/` | 上板探针（需真板 + DBG 比特流；经 DM 下载程序、真跑 CPU 后读结果块判定） |
 | `tools/assembler/` | 汇编器 / 链接器 / 反汇编器 |
 | `tools/cproc-qbe-cc/` | C 工具链（vendored cproc/qbe + 自研 myrisc32 后端） |
 | `tools/mcode_processor/` | 微码处理 |
@@ -48,6 +49,7 @@
 | 调试系统 | `doc/debug-system-design.md`、`doc/debug-system-mcu-bridge.md` |
 | bootloader 与载荷（main.exe） | `boot/README.md` |
 | 微码数据格式 | `data/README.md` |
+| 上板探针怎么跑 / 哪些坑 | `board-tests/README.md` |
 | 开发流程 | `doc/workflow.md` |
 
 ## 构建
