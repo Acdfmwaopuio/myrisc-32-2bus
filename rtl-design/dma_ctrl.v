@@ -29,7 +29,11 @@
 //                   err_kind: 0=DMA 被总线拒绝（perr）
 //   +0x14  SRC_INC  [31:0] 每次传输后加到 SRC 上的**补码**步长（字节）复位 0
 //   +0x18  DST_INC  [31:0] 同上，加到 DST 上                        复位 0
-//   +0x1C  —— 保留
+//   +0x1C  CNT      [31:0] RO  已完成的传输次数（= 内部 cur_cnt）    复位 0
+//                   ⚠ **末笔完成后不再自增**：LEN=10 全部搬完时读回 9。
+//                     所以"是否搬完"请用 STAT[1]（done），不要用 CNT 判断。
+//                   ⚠ 设计文档 doc/dma-design.md §4.1 把 +0x1C 规划成 DREQ
+//                     （Q7 流控，**RTL 里尚未实现**）；实现 DREQ 时要另分配。
 //
 // 步长编码（补码，就是普通的 32 位加法：addr <= addr + INC）
 // ---------------------------------------------------------------------------
@@ -115,7 +119,8 @@ module dma_ctrl #(
                     R_CTL  = 3'd3,
                     R_STAT = 3'd4,
                     R_SINC = 3'd5,
-                    R_DINC = 3'd6;
+                    R_DINC = 3'd6,
+                    R_CNT  = 3'd7;   // 只读：已完成的传输次数（cur_cnt）
 
    reg [31:0] r_src, r_dst, r_len, r_sinc, r_dinc;
 
@@ -317,6 +322,10 @@ module dma_ctrl #(
         R_STAT: req_rdata = {28'b0, st_err_kind, st_err, st_done, busy};
         R_SINC: req_rdata = r_sinc;
         R_DINC: req_rdata = r_dinc;
+        // 只读进度：**运行期可读**（寄存器口恒归 CPU，DMA 搬着的时候也能读）。
+        // 用途：中止后据此算"搬了多少"，实现可续跑的时分复用；
+        //       或运行中估算公平性。注意末笔不自增，见文件头说明。
+        R_CNT:  req_rdata = cur_cnt;
         default:req_rdata = 32'h0;
       endcase
    end
