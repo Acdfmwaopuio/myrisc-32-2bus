@@ -15,7 +15,7 @@
 判据（三条全过才 PASS）
 -----------------------
   1. 0x4000 处 156 字节 == 本地 boot/build/main.exe（逐字节 + sha256）
-  2. 停机时 PC 落在载荷段 0x4000-0x7FFF 内（说明真的跳过去执行了）
+  2. 停机时 PC 落在载荷段 0x4000-0xBFFF 内（说明真的跳过去执行了）
   3. 0x3FF8/0x3FFC 有载荷 crt0 写的栈帧（s0=0x4000, ra=main 的地址）
 
 用法：
@@ -33,7 +33,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "tops", "dbg"))
 import dbg_host as D  # noqa: E402
 
-PAYLOAD_LO, PAYLOAD_HI = 0x4000, 0x8000
+PAYLOAD_LO, PAYLOAD_HI = 0x4000, 0xC000
 
 
 def main():

@@ -886,7 +886,8 @@ gtkwave test-instr/autotest/build/br.vcd          # 条件分支
 - **预装镜像**：tb 先在 `#1` 把 **block0**（16K = 4096 字）清零，再
   `$readmemh(<build>/xxx.hex, soc.mem.ram.mem)`。
   - `soc.mem` 是 **block0**（`ram_win_adapter #(.AW(12), .INIT(1))`），所以
-    清零与 `$readmemh` **只覆盖低 16K**。data1-4（各 4K）是另外四个例化。
+    清零与 `$readmemh` **只覆盖低 16K**。data1-4（各 8K，2026-10-17 由 4K 加深）
+    是另外四个例化。
     ⚠ **访问 0x4000 以上必须按块分派**（见各 tb 的 `memw()`）：直接写
     `soc.mem.ram.mem[偏移]` 会越界读到 x，而不是报错。
   - 即使 `/tmp/main.hex` 有旧镜像也不会混进来；**本测试不写 `/tmp/main.hex`**。

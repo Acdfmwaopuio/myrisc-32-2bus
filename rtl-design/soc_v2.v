@@ -438,22 +438,22 @@ module myrisc32_soc#
 		   .d0_addr(b0_addr),   .d0_wdata(b0_wdata),
 		   .d0_ready(b0_ready), .d0_done(b0_done), .d0_rdata(b0_rdata),
 
-		   // ---- 设备 1：data1（4K）----
+		   // ---- 设备 1：data1（8K @0x4000-0x5FFF）----
 		   .d1_valid(d1_valid), .d1_we(d1_we), .d1_byte_en(d1_byte_en),
 		   .d1_addr(d1_addr),   .d1_wdata(d1_wdata),
 		   .d1_ready(d1_ready), .d1_done(d1_done), .d1_rdata(d1_rdata),
 
-		   // ---- 设备 2：data2（4K）----
+		   // ---- 设备 2：data2（8K @0x6000-0x7FFF）----
 		   .d2_valid(d2_valid), .d2_we(d2_we), .d2_byte_en(d2_byte_en),
 		   .d2_addr(d2_addr),   .d2_wdata(d2_wdata),
 		   .d2_ready(d2_ready), .d2_done(d2_done), .d2_rdata(d2_rdata),
 
-		   // ---- 设备 3：data3（4K）----
+		   // ---- 设备 3：data3（8K @0x8000-0x9FFF）----
 		   .d3_valid(d3_valid), .d3_we(d3_we), .d3_byte_en(d3_byte_en),
 		   .d3_addr(d3_addr),   .d3_wdata(d3_wdata),
 		   .d3_ready(d3_ready), .d3_done(d3_done), .d3_rdata(d3_rdata),
 
-		   // ---- 设备 4：data4（4K）----
+		   // ---- 设备 4：data4（8K @0xA000-0xBFFF）----
 		   .d4_valid(d4_valid), .d4_we(d4_we), .d4_byte_en(d4_byte_en),
 		   .d4_addr(d4_addr),   .d4_wdata(d4_wdata),
 		   .d4_ready(d4_ready), .d4_done(d4_done), .d4_rdata(d4_rdata),
@@ -510,10 +510,15 @@ module myrisc32_soc#
    //
    //   地址怎么对上：适配器不接基址，直接吃 s_addr，自己按 AW 取低位。
    //   因为每块都比自身大小对齐，s_addr[AW+1:2] 正好是块内字偏移：
-   //     block0 @0x0000  AW=12 -> addr[13:2]   data1 @0x4000 AW=10 -> addr[11:2]
+   //     block0       @0x0000  AW=12 -> addr[13:2]（16K）
+   //     data1-4 各 8K @0x4000/0x6000/0x8000/0xA000 AW=11 -> addr[12:2]
    //   所以桥那边把地址原样广播就行，不需要减基址。
    //
-   //   BSRAM：block0 16K = 8 块，data1-4 各 4K = 2 块，合计 16 块（原 64K 用 32 块）。
+   //   BSRAM：block0 16K = 8 块（4096×4，满块），data1-4 各 8K = 4 块
+   //   （2048×9，满块），合计 **24 块**。
+   //   ⚠ 这里曾经写着"data1-4 各 4K = 2 块，合计 16 块"—— 那是错的：4K 深度
+   //     （1024 字）下每个字节写组只有 1024×9 = 半块可用，实际是 4 块/4K。
+   //     8K 深（2048 字）才让每块 2048×9 装满。见 doc/dma-design.md §3.4。
    //
    //   实例名刻意保持 `mem` 指 block0：tb 里那些 soc.mem.ram.mem[字地址] 对
    //   0x0000-0x3FFF 仍然有效。⚠ 但 block0 现在只有 4096 字，访问 0x4000 以上
@@ -530,7 +535,7 @@ module myrisc32_soc#
 		.req_ready(b0_ready)
 		);
 
-   ram_win_adapter #(.AW(10)) d1(.clk(clk),
+   ram_win_adapter #(.AW(11)) d1(.clk(clk),
 		.rst(rst),
 		.req_wdata(d1_wdata),
 		.req_addr(d1_addr),
@@ -542,7 +547,7 @@ module myrisc32_soc#
 		.req_ready(d1_ready)
 		);
 
-   ram_win_adapter #(.AW(10)) d2(.clk(clk),
+   ram_win_adapter #(.AW(11)) d2(.clk(clk),
 		.rst(rst),
 		.req_wdata(d2_wdata),
 		.req_addr(d2_addr),
@@ -554,7 +559,7 @@ module myrisc32_soc#
 		.req_ready(d2_ready)
 		);
 
-   ram_win_adapter #(.AW(10)) d3(.clk(clk),
+   ram_win_adapter #(.AW(11)) d3(.clk(clk),
 		.rst(rst),
 		.req_wdata(d3_wdata),
 		.req_addr(d3_addr),
@@ -566,7 +571,7 @@ module myrisc32_soc#
 		.req_ready(d3_ready)
 		);
 
-   ram_win_adapter #(.AW(10)) d4(.clk(clk),
+   ram_win_adapter #(.AW(11)) d4(.clk(clk),
 		.rst(rst),
 		.req_wdata(d4_wdata),
 		.req_addr(d4_addr),

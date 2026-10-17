@@ -57,7 +57,7 @@
 #define NCPY 64
 
 #define SRC_ADDR  ((volatile unsigned int *)0x4000)
-#define DST_ADDR  ((volatile unsigned int *)0x7000)
+#define DST_ADDR  ((volatile unsigned int *)0xA000)
 #define RES_ADDR  ((volatile unsigned int *)0x1000)
 #define DONE_ADDR ((volatile unsigned int *)0x0FFC)
 #define DONE_MAGIC 0xC0DE
@@ -79,7 +79,7 @@ void main(void)
 
 	/* (2) 配置：data1 -> data4，64 次，宽 4 字节，步长 +4 */
 	DMA_BASE[R_SRC]  = 0x4000u;
-	DMA_BASE[R_DST]  = 0x7000u;
+	DMA_BASE[R_DST]  = 0xA000u;
 	DMA_BASE[R_LEN]  = NCPY;
 	DMA_BASE[R_SINC] = 4;
 	DMA_BASE[R_DINC] = 4;

@@ -37,22 +37,25 @@
 // 1. 内存图
 //=============================================================================
 //   0x0000_0000 - 0x0000_3FFF   block0   16K   ❌ 恒 CPU（bootcode + 全局量 + 栈）
-//   0x0000_4000 - 0x0000_4FFF   data1     4K   own[1]
-//   0x0000_5000 - 0x0000_5FFF   data2     4K   own[2]
-//   0x0000_6000 - 0x0000_6FFF   data3     4K   own[3]
-//   0x0000_7000 - 0x0000_7FFF   data4     4K   own[4]
-//   0x0000_8000 - 0xFFFF_7FFF   **未译码空洞**
+//   0x0000_4000 - 0x0000_5FFF   data1     8K   own[1]
+//   0x0000_6000 - 0x0000_7FFF   data2     8K   own[2]
+//   0x0000_8000 - 0x0000_9FFF   data3     8K   own[3]   ⚠ 超出 r0 直连区
+//   0x0000_A000 - 0x0000_BFFF   data4     8K   own[4]   ⚠ 超出 r0 直连区
+//   0x0000_C000 - 0xFFFF_7FFF   **未译码空洞**
 //   0xFFFF_8000 - 0xFFFF_FFFF   MMIO      32K
 //
+//   ⚠ data1-4 在 2026-10-17 由 4K 加深到 8K（BSRAM 块数不变：4K 深度时每个字节
+//     写组只占半块）。地址见 doc/dma-design.md §3.1。
+//   ⚠ data3/data4 在 0x8000 以上，`lw/sw off(r0)` 够不到，必须用基址寄存器。
 //   ⚠ 空洞是"**静默成功**"的：北桥对未译码地址返回 done=ready=1 / rdata=0。
 //     往空洞里写不报错、只是全丢；往空洞里当栈用，症状是"能跑，但一用栈就算错"。
 //     地址算错时**不会崩**，这才是最坑的地方。
 #define MEM_BLOCK0  0x00000000u
 #define MEM_DATA1   0x00004000u
-#define MEM_DATA2   0x00005000u
-#define MEM_DATA3   0x00006000u
-#define MEM_DATA4   0x00007000u
-#define MEM_TOP     0x00008000u		// 空洞起点；可用 RAM 到此为止
+#define MEM_DATA2   0x00006000u
+#define MEM_DATA3   0x00008000u
+#define MEM_DATA4   0x0000A000u
+#define MEM_TOP     0x0000C000u		// 空洞起点；可用 RAM 到此为止
 
 // 栈顶：crt0 把 sp 设成 0x4000（= MEM_DATA1）向下生长。
 //   ⚠ 这是**内存图的属性，不是编译器的属性**，改内存图要同步改

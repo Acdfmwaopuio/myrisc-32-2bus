@@ -12,7 +12,7 @@
 |---|---|
 | **CPU** | MyRISC-32：32 位、16 个通用寄存器、**微码**驱动（指令由微指令序列执行，不是硬布线译码）。自定义 ISA，见 `doc/OPCODES.md` |
 | **总线** | 握手总线（`req_valid`/`req_ready`/`req_done`/`req_we`/`req_addr`/`req_wdata`/`req_rdata`），2 主（CPU + DMA）× 11 从 |
-| **内存图** | 低 32K 是 RAM：`block0` 16K（bootcode + 全局量 + 栈，CPU 独占）+ `data1-4` 各 4K（可配所有权，DMA 可达）。高 32K 是 MMIO（`0xFFFF_8000`–`0xFFFF_FFFF`）。这样全系统地址都落在 `r0` 的 16 位符号扩展立即数范围内，任何访问都是一条指令 |
+| **内存图** | RAM 48K：`block0` 16K（bootcode + 全局量 + 栈，CPU 独占）+ `data1-4` 各 8K（`0x4000`–`0xBFFF`，可配所有权，DMA 可达）。高 32K 是 MMIO（`0xFFFF_8000`–`0xFFFF_FFFF`）。低 32K（block0 + data1 + data2）落在 `r0` 的 16 位符号扩展立即数范围内，一条指令就能访问；data3/data4 需要用基址寄存器 |
 | **外设** | 定时器、中断控制器、双串口（调试口 + 应用口 `uart_dev`）、8 位准双向 GPIO、DMA 引擎、总线控制寄存器 |
 | **板子** | Tang Nano 20K，27MHz 直连 |
 | **工具链** | `cproc` → `qbe`（自研 `myrisc32` 后端）→ 自研汇编器 / 链接器 → hex / bin |

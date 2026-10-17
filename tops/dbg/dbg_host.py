@@ -190,7 +190,8 @@ PING_MAGIC = 0x00114514
 # 内存窗口上界（不含）。⚠ 这只是**内存**那一块的上界，**不是** DM 能访问的
 # 上界 —— DM 现在内存和 MMIO 一视同仁，能不能访问由北桥的译码表当场决定。
 # 这个常量留着是给"程序镜像必须落在 RAM 里"这类**语义上属于内存**的判断用的。
-RAM_LIMIT = 0x00008000
+# 2026-10-17：data1-4 由 4K 加深到 8K，RAM 变成 0x0000-0xBFFF（48K）。
+RAM_LIMIT = 0x0000C000
 
 # MMIO 窗口起点（含）。落到这里的访问不是"内存"，读写都可能有副作用：
 #   读 UART 的 DATA 会把 RX FIFO 弹掉；写 intr_ctrl 的 +0x10 会触发中断；
@@ -729,12 +730,11 @@ def main():
     # 挑一个镜像之外的地址，先把原值存下来，测完还回去。
     #
     # ⚠ scratch 必须落在 [0, RAM_LIMIT) 内，而且 scratch+8（本函数用到的最大的
-    #   偏移）也不能越界 —— 也就是 scratch <= 0x7FF7。
-    #   原来写的是 0x8000，正好**等于** RAM_LIMIT：新内存图（64K -> 低 32K RAM +
-    #   高 32K MMIO）之后内存窗口只剩 [0x0000, 0x7FFF]，0x8000 起是"未分配空洞"，
-    #   DM 按 cmd_addr >= RAM_LIMIT 回 BAD_ADDR —— 那是**正确**行为（也正是下面
-    #   "越界 SB -> BAD_ADDR" 那条自检要求的），两条本来互相矛盾。
-    #   0x7FF0 在 data4（0x7000-0x7FFF）末尾，镜像只用到 0x0000 起步的几十字节，不冲突。
+    #   偏移）也不能越界 —— 也就是 scratch <= 0xBFF7（RAM_LIMIT = 0xC000）。
+    #   历史：原先写的是 0x8000，正好**等于**当时的 RAM_LIMIT（[0x0000, 0x7FFF]），
+    #   被判 BAD_ADDR，和下面"越界 SB -> BAD_ADDR"那条自检互相矛盾，于是挪到
+    #   0x7FF0。2026-10-17 data1-4 加深到 8K 后 0x7FF0 落在 **data2**（0x6000-0x7FFF）
+    #   里，仍然有效；镜像只用到 0x0000 起步的几十字节，不冲突。
     scratch = 0x7FF0
     orig = []
     for a in range(scratch + 3, scratch + 8):

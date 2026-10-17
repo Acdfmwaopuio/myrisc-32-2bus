@@ -78,9 +78,9 @@
    打印 `[已自动停机]`，然后记住原状态，`c` 能放回去。
 2. **内存和 MMIO 完全平等**：DM 挂在主机口 0（就是 CPU 那个口），所以能用什么
    由北桥的译码表当场决定，DM 自己不再拿一个地址上界去猜。
-   - 能访问：`0x0000-0x7FFF`（block0 + data1-4）和 `0xFFFF_8000+` 里**已译码**的
+   - 能访问：`0x0000-0xBFFF`（block0 + data1-4，data1-4 各 8K）和 `0xFFFF_8000+` 里**已译码**的
      MMIO 槽（intr_ctrl / usart1 / gpio / dma_ctrl / bus_ctrl）
-   - 拒绝（BAD_ADDR）：`0x0000_8000-0xFFFF_7FFF` 这个空洞、以及 MMIO 里没译码的槽
+   - 拒绝（BAD_ADDR）：`0x0000_C000-0xFFFF_7FFF` 这个空洞、以及 MMIO 里没译码的槽
    - 归 DMA 独占的设备回 `OWN`（和"地址不存在"分开报，排查方向不同）
    ⚠ 所以现在**读写外设是有副作用的**：读 usart1 的 DATA 会把 RX FIFO 弹掉、
      写 intr_ctrl 的 `+0x10` 会触发中断、写 bus_ctrl 会改所有权。`d m` 不再是

@@ -162,9 +162,9 @@ DM 挂在**主机口 0**（就是 CPU 那个口，`debug_stop` 时顶替 CPU）�
 
 | 地址 | 结果 |
 |---|---|
-| `0x0000_0000-0x0000_7FFF`（block0 + data1-4） | `OK` |
+| `0x0000_0000-0x0000_BFFF`（block0 + data1-4，data1-4 各 8K） | `OK` |
 | `0xFFFF_8000+` 里**已译码**的 MMIO 槽 | `OK` |
-| `0x0000_8000-0xFFFF_7FFF` 空洞 | `BAD_ADDR` |
+| `0x0000_C000-0xFFFF_7FFF` 空洞 | `BAD_ADDR` |
 | MMIO 里**未译码**的槽 | `BAD_ADDR` |
 | 译码到了、但设备归 DMA 独占 | `OWN`（与 `BAD_ADDR` 分开报） |
 
@@ -835,12 +835,14 @@ P4（`mcode_ram` 双口 + `MC_WRITE/READ`）仍然是独立的一块，与 P3 �
 >    文档/网上那句"按 Ctrl+X Ctrl+C 进/出终端"作为**退出**手段是不可靠的。
 >    `dbg_host.py` 打开串口后会先自检，是控制台就自动敲一次 `choose uart` 切回。
 >
-> 2. **`RAM_LIMIT` 与 scratch 地址**：新内存图下内存窗口是 `[0x0000, 0x7FFF]`，
+> 2. **`RAM_LIMIT` 与 scratch 地址**：内存窗口是 `[0x0000, 0x7FFF]`，
 >    `0x8000` 起是未分配空洞。`dbg_host.py` 的 scratch 原先是 `0x8000`，**正好等于**
 >    `dbg.v` 的 `RAM_LIMIT` → 被（正确地）回 `BAD_ADDR`，而同一个脚本另一处又断言
 >    `sb(RAM_LIMIT)` 必须报 `BAD_ADDR` —— 前后自相矛盾。P0 改内存图时改了 `dbg.v`
 >    却漏了这个常量，从 `bcb8292` 起这条永远失败。已挪到 `0x7FF0`（`data4` 末尾，
 >    最大用到 `0x7FF8 < 0x8000`）。
+>    **2026-10-17 更新**：data1-4 加深到 8K 后 RAM 是 `[0x0000, 0xBFFF]`，
+>    `dbg_host.py` 的 `RAM_LIMIT` 改成 `0xC000`；`0x7FF0` 现在落在 data2 里，仍然有效。
 | **P3** | 见下面细分的 P3.0–P3.4：时钟使能 → 状态导出 → 断点单步 → watchpoint → 写寄存器 | 能看现场、能下断点、能单步、能改状态 | ✅ **仿真全通**（`make dbg-sim` 98 项；IPC 表逐字节不变；12 支 `run_*.sh` 全 PASS）；⏳ 待上板综合 |
 | **P4** | `mcode_ram` 双口可写 + `MC_WRITE/READ` + `oem` 可写 | **改一段微码 → 下载 → 上板生效，不重综合**（第二个大收益）；并用 §3.6 的 `wtype_dbg` 做微码断点 | ⬜ |
 | **P5** | 环形 trace 缓冲（pc/mpc/opcode/总线地址）；`TRACE_DUMP` | 能抓"跑飞前 N 步"的现场 | ⬜ |

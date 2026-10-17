@@ -26,7 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "tops", "dbg"))
 import dbg_host as D  # noqa: E402
 
-PAYLOAD_LO, PAYLOAD_HI = 0x4000, 0x8000
+PAYLOAD_LO, PAYLOAD_HI = 0x4000, 0xC000
 
 
 def main():

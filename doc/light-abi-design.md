@@ -370,7 +370,7 @@ restore_stub_w0:
 **共享桩 vs 每线程桩**：桩只需要一个"TCB 地址"参数，而这个参数由 CSR 送进来 ——
 所以**任何线程数都只有 2 组桩（窗口 A/B × spill/restore），约 150 字节代码**。
 如果换成"每线程一套桩"，代码量会随线程数线性增长（62 条 × 2 × ~80 B ≈ 10 KB），
-在这个 32 KB RAM 的机器上不可接受。
+在这个 48 KB RAM 的机器上不可接受。
 
 ### 5.4 成本模型
 
@@ -599,12 +599,12 @@ WS2812、红外载波、精确 bit-bang 这类**微秒级时序**，缺的不是
 
 ### 9.1 RAM 才是真正的上限
 
-可寻址 RAM 只有 **32 KB**（`devices/mem_map.h:39-44`）：
+可寻址 RAM 只有 **48 KB**（`devices/mem_map.h:39-44`；2026-10-17 data1-4 由 4K 加深到 8K）：
 
 ```
 block0   16K   0x0000–0x3FFF   代码 + 全局量 + 栈
-data1..4 各 4K 0x4000–0x7FFF
-0x8000 以上到 0xFFFF7FFF 是未译码空洞
+data1..4 各 8K 0x4000–0xBFFF   （0x8000 以上两块要基址寄存器才能访问）
+0xC000 以上到 0xFFFF7FFF 是未译码空洞
 ```
 
 扣掉代码（~3–5 KB）、缓冲、TCB（7 字 + pc + 元数据 ≈ 40 字节），**栈预算约
@@ -703,7 +703,7 @@ data1..4 各 4K 0x4000–0x7FFF
 | 参数 ≤4 个走寄存器、varargs 全走栈 | `tools/cproc-qbe-cc/qbe-1.2/myrisc32/abi.c:40-49, 77, 101-102` |
 | 槽位寻址是 `s0` 相对（帧指针必须有） | `tools/cproc-qbe-cc/qbe-1.2/myrisc32/emit.c:368-410, 496, 511` |
 | 序言/尾声保存哪些寄存器 | `tools/cproc-qbe-cc/qbe-1.2/myrisc32/emit.c:708-739` |
-| 可寻址 RAM 32 KB 与 MMIO 基址 | `devices/mem_map.h:39-44, 65` |
+| 可寻址 RAM 48 KB 与 MMIO 基址 | `devices/mem_map.h:39-44, 65` |
 | BSRAM 占用 29/46 | 最近一次综合报告（2026-10-11） |
 | "等待"现在是忙等 | `devices/mpu6050/mpu6050_bb.c:265, 391` |
 

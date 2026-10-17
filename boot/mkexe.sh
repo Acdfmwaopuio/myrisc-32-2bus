@@ -39,10 +39,11 @@ CRT0="$ROOT/tools/cproc-qbe-cc/qbe-1.2/myrisc32/crt0.s"
 AS="$ROOT/tools/assembler/bin/myrisc32-none-abi-as"
 LD="$ROOT/tools/assembler/bin/myrisc32-none-abi-ld"
 
-# 载荷窗口：0x4000-0x7FFF（data1-4，16KB）。0x8000 以上是未译码空洞，
-# 北桥对空洞是"静默成功"，越界不会当场报错，只会在运行期变成乱数据。
+# 载荷窗口：0x4000-0xBFFF（data1-4，各 8K，共 32KB；2026-10-17 由 16KB 加深）。
+# 0xC000 以上是未译码空洞，北桥对空洞是"静默成功"，越界不会当场报错，
+# 只会在运行期变成乱数据。
 LOAD_ADDR=0x4000
-LOAD_SIZE=0x4000
+LOAD_SIZE=0x8000
 
 BUILD="$ROOT/boot/build"
 mkdir -p "$BUILD"
@@ -69,7 +70,7 @@ SIZE=$(stat -c%s "$OUT")
 # 越界必须**硬失败**：越界之后没有任何症状，只有运行期莫名其妙的错数据，
 # 那种 bug 查起来比这里报一句贵得多。
 if [ "$SIZE" -gt "$((LOAD_SIZE))" ]; then
-    echo "!! 载荷 $SIZE 字节 > 窗口 $((LOAD_SIZE)) 字节 —— 尾部会落进 0x8000 以上的" >&2
+    echo "!! 载荷 $SIZE 字节 > 窗口 $((LOAD_SIZE)) 字节 —— 尾部会落进 0xC000 以上的" >&2
     echo "   未译码空洞（北桥静默成功，不报错也不保存）。请精简程序。" >&2
     exit 1
 fi

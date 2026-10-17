@@ -51,7 +51,8 @@ start:
 	li   r9, -0x3E0           // r9  = 0xFFFF_FC20  总线控制寄存器
 	li   r10, 0x1000          // r10 = 结果字写入指针
 
-// ── 1) CPU 填源 data1（0x4000，64 字），清目标 data4（0x7000，64 字）─────
+// ── 1) CPU 填源 data1（0x4000，64 字），清目标 data4（0xA000，64 字）─────
+//      ⚠ 0xA000 > 0x7FFF，`li`（16 位立即数）装不下，要用 lui 装基址。
 	li   r1, 0x4000
 	lui  r2, 0xA5A50          // r2 = 0xA5A50000（li 只有 16 位，装不下）
 	li   r3, 64
@@ -62,7 +63,7 @@ fill_src:
 	addi r3, r3, -1
 	bneq r3, r0, @fill_src
 
-	li   r1, 0x7000
+	lui  r1, 0xA               // r1 = 0x0000_A000（data4 基址）
 	li   r3, 64
 fill_dst:
 	sw   r0, 0(r1)
@@ -73,8 +74,8 @@ fill_dst:
 // ── 2) 配置 DMA：data1 -> data4，64 次，宽 4 字节，步长 +4 ───────────────
 	li   r5, 0x4000
 	sw   r5, 0x00(r4)         // SRC
-	li   r5, 0x7000
-	sw   r5, 0x04(r4)         // DST
+	lui  r5, 0xA
+	sw   r5, 0x04(r4)         // DST = 0xA000
 	li   r5, 64
 	sw   r5, 0x08(r4)         // LEN
 	li   r5, 4
@@ -99,7 +100,8 @@ wait_a:
 	sw   r6, 0(r10)           // [0x1004]
 	addi r10, r10, 4
 
-	lw   r6, 0x7000(r0)       // data4[0]：违规中止，应仍是 0
+	lui  r1, 0xA               // r1 = data4 基址
+	lw   r6, 0(r1)            // data4[0]：违规中止，应仍是 0
 	sw   r6, 0(r10)           // [0x1008]
 	addi r10, r10, 4
 
@@ -134,7 +136,7 @@ done_b:
 
 	li   r12, 0               // 比对失败字数
 	li   r1, 0x4000           // 源
-	li   r13, 0x7000          // 目标
+	lui  r13, 0xA             // 目标 = 0xA000
 	li   r3, 64
 cmp_lp:
 	lw   r14, 0(r1)
@@ -151,10 +153,12 @@ cmp_nxt:
 
 	sw   r12, 0(r10)          // [0x1014] = 失败字数（期望 0）
 	addi r10, r10, 4
-	lw   r6, 0x7000(r0)
+	lui  r1, 0xA
+	lw   r6, 0(r1)
 	sw   r6, 0(r10)           // [0x1018] = data4[0]   期望 0xA5A50000
 	addi r10, r10, 4
-	lw   r6, 0x70FC(r0)       // 0x7000 + 63*4 = 0x70FC
+	lui  r1, 0xA
+	lw   r6, 0xFC(r1)         // 0xA000 + 63*4 = 0xA0FC
 	sw   r6, 0(r10)           // [0x101C] = data4[63]  期望 0xA5A5003F
 	addi r10, r10, 4
 
