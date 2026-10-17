@@ -30,6 +30,8 @@
 //   +0x14  SRC_INC  [31:0] 每次传输后加到 SRC 上的**补码**步长（字节）复位 0
 //   +0x18  DST_INC  [31:0] 同上，加到 DST 上                        复位 0
 //   +0x1C  CNT      [31:0] RO  已完成的传输次数（= 内部 cur_cnt）    复位 0
+//                   **写 CTL 启动任意一笔（含 LEN=0 的空搬运）即清零**，
+//                   所以可以用一次空搬运把进度归零。
 //                   ⚠ **末笔完成后不再自增**：LEN=10 全部搬完时读回 9。
 //                     所以"是否搬完"请用 STAT[1]（done），不要用 CNT 判断。
 //                   ⚠ 设计文档 doc/dma-design.md §4.1 把 +0x1C 规划成 DREQ
@@ -256,6 +258,9 @@ module dma_ctrl #(
 
            S_IDLE: begin
               if (start_req) begin
+                 // 启动即清零进度：空搬运也要清（否则 +0x1C 会留在上一笔的旧值，
+                 // 软件没法用"空搬运"把进度归零）。分支里两边都写，别只写一边。
+                 cur_cnt <= 32'd0;
                  if (r_len == 32'd0) begin
                     // 空搬运：不产生任何总线事务，立即完成
                     st_done <= 1'b1;
@@ -264,7 +269,6 @@ module dma_ctrl #(
                     cur_dst    <= r_dst;
                     cur_sinc   <= r_sinc;
                     cur_dinc   <= r_dinc;
-                    cur_cnt    <= 32'd0;
                     cur_width  <= ctl_width;
                     cur_cyclic <= ctl_cyclic;
                     state      <= S_RD_RDY;
