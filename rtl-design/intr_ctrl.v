@@ -138,7 +138,38 @@ module intr_ctrl#(
    reg		   iret_glb_en;   //0x3E4：**下一次 iret 之后**的中断使能（复位 **1**，见文件头）
    
    assign intr = irqs != 0; //中断请求
-   assign isr_entry = intr_id[3] == 0 ? isr_addr[intr_id] : 0;
+   // ⚠ `intr` 必须保持**组合**：它同时驱动 CPU 的 interrupt_pending 和
+   //   iret_capture，而 iret_capture 必须与 interrupt_pending **同拍**
+   //   （那一拍 pc_next 才是被打断指令的返回地址）。打一拍会把返回地址
+   //   错成下一条指令 —— 回归 test-instr/autotest/run_iret_branch.sh 守这条。
+
+   //========================================================================
+   // isr_entry 打一拍：切断 irqs → 优先级编码 → 向量表 → CPU 的长组合路径
+   //
+   // 为什么"零中断延迟"（← 这是能加这一级的前提）
+   // -----------------------------------------------------------------------
+   //   CPU 的 interrupt_pending = (mc_mpc==0 && intr && !isr_running) 是**组合**的，
+   //   但入口微码不是当拍执行的：mcode_ctrl_v2.v:85-86 在 interrupt_pending
+   //   那一拍末尾才把 32'h00002003（入口微码）装进 **ctrl_signal 寄存器**，
+   //   真正的入口微码（mcode_srcs/00-0-interrupted-ifetch：
+   //   `alu_op_nop & abus_sel_isr_entry & pc_branch_en & pc_branch_j`）
+   //   在**下一拍**才执行 —— isr_entry 就是在那一拍被采样的。
+   //   所以这里天然空一拍，这一级寄存器正好填进去，中断响应 +0 拍。
+   //
+   // 附带好处
+   //   isr_entry 原来组合自 irqs：入口微码执行期间若 irqs 变化（更高优先级
+   //   中断到来 / 软件清标志），**向量会在微码执行中途改变**。打一拍后整段恒定。
+   //
+   // 只对 isr_entry 打拍，不动 intr_id
+   //   intr_id 外部没有消费者（soc_v2/cpu_2bus_ver 里零引用），
+   //   而且它正是 isr_entry 的上游 —— 让寄存器去切断 intr_id → isr_entry 这条边。
+   //========================================================================
+   wire [31:0] isr_entry_comb = (intr_id[3] == 0) ? isr_addr[intr_id] : 32'h0;
+   reg  [31:0] isr_entry_r;
+   always @(posedge clk)
+     if (rst) isr_entry_r <= 32'h0;
+     else     isr_entry_r <= isr_entry_comb;
+   assign isr_entry = isr_entry_r;
 
    integer i;
 `define assign_irqid(n) if(irqs[n])intr_id = n
@@ -245,7 +276,10 @@ else `assign_irqid(7);
 		       8'h08: req_rdata <= `ZEXT(isr_trig_type);
 		       8'h0c: req_rdata <= `ZEXT(irqs);
 		       8'h10: req_rdata <= {{(32-3){1'b0}}, (intr_id)}; //当前中断号，只读
-		       8'h14: req_rdata <= isr_entry; //当前中断入口，只读
+		       // ⚠ 用**组合值**而不是已寄存的 isr_entry：req_rdata 本身已经是
+		       //    寄存器，若再串一级，软件读 0x14 会比改动前晚一拍。
+		       //    保持软件可见时序一字不变。
+		       8'h14: req_rdata <= isr_entry_comb; //当前中断入口，只读
 		       // 避免在ISR中花费时间通过中断号查找
 		       
 		       16'h03E0: req_rdata <= iret_addr; //中断返回地址，可读可写
