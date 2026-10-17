@@ -496,13 +496,15 @@ $(synth_file): $(board_srcs) $(prog)
 	$(synthesizer) $(extra_flags) $(ram_init_flag) -p "read_verilog -I $(RTL_DIR) $(board_srcs); \
 	synth_gowin -family gw2a -top $(top) -json $(synth_file)" $(LOGTEE)
 
+pnr_freq ?= 30 #最低保障，为55的时候最高可达71MHz
 $(pnr_file): $(synth_file) $(cst)
 	@mkdir -p $(BUILD_DIR)
 	@$(LOG_HDR)
 	$(pnr_tool) --json $(synth_file) --write $(pnr_file) \
 		--device $(DEVICE) \
 		--vopt family=$(FAMILY) \
-		--vopt cst=$(cst) $(LOGTEE)
+		--vopt cst=$(cst) --freq $(pnr_freq) \
+		$(LOGTEE)
 
 # ⚠ gowin_pack 的 `-d` 要的是 **chipdb 家族名（$(FAMILY)），不是完整型号**。
 #   传 `GW2AR-LV18QN88C8/I7` 时 apycula 的正则会把它化简成 `GW2A-18`（尾部字母
