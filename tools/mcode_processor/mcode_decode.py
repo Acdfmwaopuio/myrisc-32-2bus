@@ -66,7 +66,7 @@ FIELDS = [
     ("abus_sel",       "abus_sel",       "A 总线选择"),
     ("bbus_sel",       "bbus_sel",       "B 总线选择"),
     ("alu_operate",    "au.operate",     "ALU 操作码"),
-    # bit 12（原 pc_fw_en）已删除，见 rtl-design/mctrl_signal_bitmap_v2.vh
+    # bit 12 现在是 au.operate[4]（原 pc_fw_en，2026-10 回收给 ALU 5-bit 操作码）
     ("pc_branch_en",   "pc_branch_en",   "分支使能"),
     ("pc_branch_type", "pc_branch_type", "分支类型"),
     ("req_valid",      "req_valid",      "总线请求有效"),

@@ -2,7 +2,7 @@ module alu
   (
    inout	 clk, rst,
    input	 ce,	     // 时钟使能（P3）：透给乘除法单元，本级没有状态
-   input [3:0]	 operate,    // 操作码
+   input [4:0]	 operate,    // 操作码（bit4 来自控制字 bit12）
    input [31:0]	 param_in_1, // 第一个操作数
    input [31:0]	 param_in_2, // 第二个操作数
    output [31:0] result,     // 输出结果
@@ -16,6 +16,8 @@ module alu
    );   
    
    // 操作码定义
+   //   低 4 bit 是历史编码（0..15），bit4 由控制字 bit12 扩展出来（2026-10）。
+   //   11 之前是空码，现在给 SRA；16/17 用了 bit4，给符号扩展。
    localparam	      
 		      OP_NOP  = 0,
 		      OP_ADD  = 1,  // 加法: param_in_1 + param_in_2
@@ -34,7 +36,13 @@ module alu
 		      OP_MULL = 12,
 		      OP_MULH = 13,
 		      OP_DIVU = 14,
-		      OP_REMU = 15; //位提取
+		      OP_REMU = 15,	//位提取
+		      // ---- 2026-10 新增：符号扩展 / 算术右移 ----
+		      //   SRA：p1 是数据，p2[4:0] 是移位量；p2[5]/p2[6] 忽略。
+		      //   SEXT：只用 p1 的低 8/16 位，p2 不参与。
+		      OP_SRA   = 11,	// 5'b01011（原空码）
+		      OP_SEXT8 = 16,	// 5'b10000
+		      OP_SEXT16= 17;	// 5'b10001
       
    wire [31:0]	      p1 = param_in_1,
 		      p2 = param_in_2; 
@@ -120,6 +128,12 @@ module alu
 			      (p1 >> shift_bits) | (p1 << (32 - shift_bits)) :
 			      (p1 << shift_bits) | (p1 >> (32 - shift_bits)) ;
 		
+	// 算术右移：data = p1，移位量 = p2[4:0]（与 GSHL 不同，不看 p2[5] 方向位）
+	OP_SRA:   get_result = $signed(p1) >>> p2[4:0];
+	// 符号扩展：纯连线
+	OP_SEXT8: get_result = {{24{p1[7]}},  p1[7:0]};
+	OP_SEXT16:get_result = {{16{p1[15]}}, p1[15:0]};
+
 	//有符号比较
 	OP_CMP: get_result = GTF ? 1 :
 			    LTF ? 32'hffff_ffff :

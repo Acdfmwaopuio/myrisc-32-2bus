@@ -32,11 +32,15 @@ localparam OP_ADD = 1;
 // ...
 ```
 
-`operate[3:0]` 信号由微码的 `alu_op[3:0]` 驱动，在 `case(operate)` 中实现运算逻辑：
+`operate[4:0]` 信号由微码的 `au.operate[4:0]` 驱动（bit4 用控制字 bit12，
+2026-10 从空的 `pc_fw_en` 位回收），在 `case(operate)` 中实现运算逻辑：
 
 ```verilog
 OP_GSHL = 7,  // 统一移位（rs2[5]控制方向）
 OP_GROL = 8,  // 统一循环移位
+OP_SRA  = 11, // 算术右移（p2[4:0] 是移位量）
+OP_SEXT8= 16, // 8→32 符号扩展
+OP_SEXT16=17, // 16→32 符号扩展
 ```
 
 **已经实现的 ALU 操作：**
@@ -54,6 +58,13 @@ OP_GROL = 8,  // 统一循环移位
 | ROL(统一) | OP_GROL | 8 |
 | CMP(有符号) | OP_CMP | 9 |
 | CMPU(无符号) | OP_CMPU | 10 |
+| SRA(算术右移) | OP_SRA | 11 |
+| SEXT8(符号扩展) | OP_SEXT8 | 16 |
+| SEXT16(符号扩展) | OP_SEXT16 | 17 |
+
+> 2026-10 硬件准备：`operate` 从 4 bit 扩到 5 bit（控制字 bit12 当 bit4），
+> 新增 SRA/SEXT8/SEXT16 三个码，**暂时还没有指令使用它们**（等 lb/lh/lbu/lhu
+> 的 opcode 分配定下来再接微码）。
 
 ---
 

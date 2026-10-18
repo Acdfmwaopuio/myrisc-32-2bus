@@ -105,7 +105,7 @@ module cpu #
    wire [31:0] mc_ctrl_signal;
    wire [31:0] pc_pointing;
    wire        alu_done;
-   wire [3:0]  alu_operate;
+   wire [4:0]  alu_operate;
    wire        alu_RZF, alu_PQF, alu_GTF, alu_LTF, alu_GQF, alu_LQF;
    wire [31:0] ir_instruct_out;
    wire [7:0]  id_opcode;

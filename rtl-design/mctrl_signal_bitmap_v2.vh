@@ -4,15 +4,13 @@ wire [data_digits - 1:0] mctrl_signal    = mc_ctrl_signal;
 assign                   abus_sel        = mctrl_signal[3:0];
 assign                   bbus_sel        = mctrl_signal[7:4];
 
-// ALU 控制 
-assign                   alu_operate     = mctrl_signal[11:8];
+// ALU 控制（2026-10：原来 4 bit，回收 bit12 扩成 5 bit → 32 个 ALU 码）
+assign                   alu_operate     = mctrl_signal[12:8];
 
 // 分支控制 
-//  ⚠ bit 12 空着。它原来是 pc_fw_en —— 旧版 pcptr 的第二个写使能（见 legacy/
-//    cpu_main.v 的 .fw_en(pc_fw_en)）。新 pcptr.v 只有 branch_en 一个写使能，
-//    这一位就成了"微码里写、RTL 里没人读"的死信号，2026-10-11 删掉。
-//    微码那一侧（mcode_srcs / signal_pos_map.txt / mux_macros.h）同步删了，
-//    所以现在**全 32 位里 bit 12 是唯一空位**，加新机制位可以直接用它。
+//  bit 12 原来空着（旧 pc_fw_en，2026-10-11 删）；2026-10 回收成
+//  `alu_operate[4]`，ALU 操作码 4 bit → 5 bit（见 alu.v 的 OP_SRA/OP_SEXT*）。
+//  旧微码这一位恒 0，所以现有 0..15 的 ALU 码值不变。
 wire                     pc_branch_en    = mctrl_signal[13];
 wire [2:0]               pc_branch_type  = mctrl_signal[16:14];
 
