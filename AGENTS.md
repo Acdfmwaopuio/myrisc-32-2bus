@@ -6,18 +6,44 @@
 
 ## 1. 不要擅自综合 —— 综合/布线的过程要由人自己看
 
+> ⚠ **铁律：人没有明确说"你可以跑"，一次都不要跑。** 这条高于本文件其它所有条目。
+>
+> **什么算授权**：只看字面，不看你的推断。
+>
+> - ✅ 算授权："你现在跑一下 `make pnr`" / "你可以综合" / "跑吧"
+> - ❌ **不算**授权："看看 pnr 的问题" / "排查一下这个报错" / 直接贴一段 nextpnr
+>   或 yosys 的输出 / "花时间太多了" / "能不能解决" / "试试这个参数"
+>
+> 上面后几种情况，正确动作**只有一个**：**读人已经跑出来的产物**（`$(BUILD_DIR)/*_build.log`、
+> 综合 json、上板日志），在日志层面分析，给出判断和**可直接复制的命令**让人执行。
+> **"诊断 / 验证 / 对照实验"都不是例外** —— agent 不允许为了让结论"有数据支撑"而
+> 自己跑一遍构建。
+>
+> **事故记录（2026-10-18）**：人贴了一条 pnr 放置失败日志并问"看看 pnr 的问题"，
+> agent 据此自行重跑 PnR 两次（其中一次放大 `--placer-heap-cell-placement-timeout`），
+> 造成约 **14 分钟**时间损失；第二次还因为外层包了 `timeout 900`（`timeout` 收到
+> 信号会把 TERM 转发给 `make`），routing 跑到 **56000/58863** 时被杀，json/bit
+> 一个都没留下。两条教训：
+> ① **"看看" ≠ "让你跑"**；② 长构建任务**禁止**外包 `timeout` 这类会转发信号的壳，
+> 也不要去 kill 它的父进程（会把整条链一起带走）。
+
 **禁止**（除非人明确让你跑）：
 
-- `make bit` / `make synth` / `make pnr` / `make pack` / `make all` / `make just_run` / `make flash`
+- `make bit` / `make synth` / `make pnr` / `make pack` / `make all` / `make full` /
+  `make just_run` / `make flash`
 - `make -C tops/* <上面任一目标>`
-- 直接调 `yosys` / `nextpnr-himbaechel` / `gowin_pack` / `openFPGALoader`
+- 直接调 `yosys` / `nextpnr-himbaechel` / `gowin_pack` / `openFPGALoader`，以及任何
+  `bash -c "source .../oss-cad-suite/environment; <上面任一工具>"` 的等价写法
+- 以"调试 / 验证 / 对照 / 拿数据"为理由跑上面任何一条 —— **这不是例外**
 
 **原因**：综合与布局布线的输出（fmax、critical path、布线 warning、资源占用）是**人**要
 亲自看的判断依据。agent 跑一遍只会把那份输出淹掉，而且一次要几十秒到几十分钟 —— 人还得
-重跑一遍。需要这些数据时，**把命令写给人，读他贴回来的输出**。
+重跑一遍。**需要新数据时，把命令写给人，读他贴回来的输出。**
 
-**允许**（不涉及综合，秒级）：
+**允许**（不涉及综合）：
 
+- **只读**人已经跑出来的构建产物：`$(BUILD_DIR)/*_build.log`、`*_syn.json`、上板日志；
+  用 `python3` 解析 json 取资源/时序数字不算"跑综合"
 - `make check` / `make -C tops/*/check` —— 只做 iverilog **elaborate**，用来确认端口/连接写错没有
 - 任何 iverilog / vvp 仿真、`make timer_tb` 这类组件测试
 
