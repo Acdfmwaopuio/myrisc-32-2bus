@@ -497,19 +497,23 @@ $(synth_file): $(board_srcs) $(prog)
 	synth_gowin -family gw2a -top $(top) -json $(synth_file)" $(LOGTEE)
 
 pnr_freq ?= 30 #最低保障，为55的时候最高可达71MHz
-# ── 放置器每格的尝试次数上限 ────────────────────────────────────────────────
-# nextpnr 默认值是按设计规模算出来的（这套设计约 8664 万次/格）。2026-10-18
-# 的 `make full` 在默认值下**摆不下**：
-#   ERROR: Unable to find legal placement for cell
-#     'soc.cu.alu_res_DFFE_Q_3_D_..._MUX2_LUT7_I1' of type 'MUX2_LUT7'
-#     after 86638867 attempts
-# 背景：ISA 扩成 5-bit operate 后 ALU 结果 mux 从 16:1 变成 32:1，多出一层
-# LUT8 级联；LUT4 用到 71%（14744/20736），放置器已经在可行域边缘，默认
-# 尝试次数不够。放宽到 9 亿次能摆下 —— 代价只是"难摆的时候"多花几分钟
-# （好摆的 cell 一次就成，不会平白消耗尝试次数；日志里能看到放置器要跑
-#  20+ 轮迭代），对时序/资源没有影响。
-# 想回到 nextpnr 的自动值：make pnr pnr_heap_timeout=
-pnr_heap_timeout ?= 900000000
+# ── 放置器每格的尝试次数上限（可选旋钮，默认不传）──────────────────────────
+# ⚠ 参数是**除数 N**，不是次数。nextpnr -h 的原文：
+#       allow placer to attempt up to max(10000, total cells^2 / N)
+#       iterations to place a cell (int N, default: 8, 0 for no timeout)
+#   所以 **N 越大尝试越少**：N=8 是默认值，N 小才更"耐心"，N=0 表示不设上限。
+#
+#   2026-10-18 踩过的坑（写在这里免得再犯）：`make full`（71% LUT）报
+#   "Unable to find legal placement for ... MUX2_LUT7 after 86638867 attempts"，
+#   当时以为"放大约束超时"能救，传了 9e8 —— 实际上把 attempts 从默认的几千万
+#   压到了下限 10000，方向反了。后来那两次能摆下，是因为综合配置换成了只带
+#   -D DBG 的 59% LUT 版本（.flags 变了），**不是这个参数的功劳**。全功能配置
+#   那次失败是设计离放置器可行域太近，光加尝试次数救不了 —— 要降拥塞。
+#
+#   默认不传（= nextpnr 默认 N=8）。真要"再努力一点"：
+#       make pnr pnr_heap_timeout=1     # 尝试次数 = 默认的 8 倍
+#       make pnr pnr_heap_timeout=0     # 不设上限（可能非常久）
+pnr_heap_timeout ?=
 # 空值时不传这个参数 —— nextpnr 不接受后面没有数字的
 # --placer-heap-cell-placement-timeout。
 pnr_placer_args = $(if $(strip $(pnr_heap_timeout)),--placer-heap-cell-placement-timeout $(pnr_heap_timeout))
