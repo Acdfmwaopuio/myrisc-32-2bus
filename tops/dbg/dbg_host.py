@@ -607,7 +607,8 @@ def compile_c(c_src, out_hex):
     as1 = out_hex + ".asm"
 
     for argv, what, e in (
-            ([cc, "-emit-qbe", c_src, "-o", ssa], "cproc", None),
+            ([cc, "-emit-qbe", "-I", os.path.join(root, "stdlib"),
+              c_src, "-o", ssa], "cproc", None),
             ([qbe, "-o", as1, ssa], "qbe", None),
             ([asm, "-i", crt0, "-i", as1, "-o", out_hex, "-f", "hex"], "汇编器", None)):
         r = subprocess.run(argv, capture_output=True, text=True, env=e)
