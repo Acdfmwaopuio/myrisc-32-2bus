@@ -240,6 +240,11 @@ lb rd, rs1, 0             // rd = zero-extended
 
 QBE 的 `Oloadsb` 需要处理这个。或者可以绕过——`lb` + `Oextsb` 两步走，让 ISEL 分别处理。
 
+> **已实现**（2026-10）：`emit.c` 的 `emit_load8()` / `emit_sext8()`——
+> `loadsb` = `lb` + 8→32 符号扩展；`extsb` 也改成真正的符号扩展
+> （以前是 `and 0xFF` 零扩展）。plain `char` 在 cproc 里是无符号的，
+> 走 `loadub`/`extub`，保持零扩展。回归：`run_c_ops.sh`（24 项）。
+
 ---
 
 ## 5. 用户自定义的修改（与标准 TCC 不同）

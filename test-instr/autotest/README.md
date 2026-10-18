@@ -192,13 +192,15 @@ C 版实测 **19398 拍**（汇编版 12560 拍）—— 慢在运行时代码�
 | `loadsh` | 同 `loaduh`，再 16→32 符号扩展 | `0x8000` 必须变 `0xFFFF8000`；三种地址形式都要覆盖 |
 | `storeh` | 两条 `sb` + `shri 8` 取高字节 | 全局形式要保护 `data` 寄存器（store 之后可能还有使用者） |
 | `extsh` | 符号位 / `sub r0` / `shli 16` / `or` | 原来写成 `shli+shri` 是零扩展，`extsh(0x8000)` 会错 |
+| `loadsb` | `lb` + 8→32 符号扩展 | ISA 的 `lb` 是**零扩展**（见 `doc/abi.md`），signed char 由后端补符号 |
+| `extsb` | 符号位 / `sub r0` / `shli 8` / `or` | 原来合成 `and 0xFF` 是零扩展，`0x80..0xFF` 全错 |
 | `sar`（常数） | `shri` + 符号位 `shri 31 / sub r0 / shli (32-n) / or` | 顺序必须是**先取符号再右移**：`to` 可能和 `src` 同一个寄存器 |
 | `jnz` 常数条件 | 按常数值直接选分支目标 | 原来 `assert(isreg(...))` 在 `jnz 0` 上会挂 |
 | `jnz` 条件在栈槽 | `lw gp, s0, off` 中转一次 | 同上 |
 
 实现都在 `tools/cproc-qbe-cc/qbe-1.2/myrisc32/`（`emit.c` + `isel.c`）。
 这些都是**能编过但可能算错**的典型，所以 `run_c_ops.sh` 不是"编过就算"，
-而是跑整机仿真逐字核对（18 项）：
+而是跑整机仿真逐字核对（24 项）：
 
 | 判据 | 期望 |
 |---|---|
@@ -211,8 +213,11 @@ C 版实测 **19398 拍**（汇编版 12560 拍）—— 慢在运行时代码�
 | `loadsh` 的栈槽 / 寄存器地址形式 | `FFFFFFFD` / `FFFFFFE0` |
 | `extsh(0x8000)` | `0xFFFF8000` |
 | `storeh` 全局后 data 仍被使用 | 返回值不能被合成破坏（`FFFFFFF9`） |
+| `loadsb`：`-1 / -128 / 指针读` | `FFFFFFFF / FFFFFF80 / FFFFFF80` |
+| `extsb(0x80)` | `0xFFFFFF80` |
+| plain `char 0xA5` | `0x000000A5`（零扩展，不能补 1） |
 
-脚本还会静态检查 SSA 里**确实出现了** `loadsh` / `extsh` / `sar` 的用法，
+脚本还会静态检查 SSA 里**确实出现了** `loadsh` / `extsh` / `loadsb` / `extsb` / `sar` 的用法，
 以及汇编里的符号扩展序列（`sub gp, r0, gp`、`shri ..., 15`），防止 C 被
 常量折叠成空测试；`c_ops_probe.c` 里相关变量必须写成 `volatile`，
 否则编译期就折没了 —— 这是这类测试最容易踩的空跑陷阱。

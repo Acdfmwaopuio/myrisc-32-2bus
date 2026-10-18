@@ -154,6 +154,8 @@ ISA 只有 `lw/lb/sw/sb` 和**逻辑**右移，所以 QBE 里这些操作后端�
 | `loadsh` | 同 `loaduh`，再 16→32 符号扩展：`shri 15` / `sub r0` / `shli 16` / `or` | 有符号 `short` 读；`0x8000` 必须变 `0xFFFF8000` |
 | `storeh` | 两条 `sb` + `shri 8` 取高字节 | 地址有寄存器/栈槽/全局三种形式；**全局形式**不能就地 `shri data, data, 8`（`data` 在 store 后可能还有使用者），要先压栈、用它自己的寄存器当基址、最后恢复 |
 | `extsh` | `shli 16` + 符号位 / `sub r0` / `shli 16` / `or` | 原来写成 `shli 16 + shri 16` 是**零扩展**，`extsh(0x8000)` 会错成 `0x00008000` |
+| `loadsb` | `lb` + 8→32 符号扩展 | **ISA 的 `lb` 是零扩展**（`doc/abi.md`），signed char 必须由后端补符号位 |
+| `extsb` | 符号位 / `sub r0` / `shli 8` / `or` | 原来合成的是 `and 0xFF`（零扩展），`0x80..0xFF` 全错 |
 | `sar`（常数） | `shri` + `shri 31` / `sub r0` / `shli (32-n)` / `or` | **先取符号再右移**：`to` 可能和 `src` 同一个寄存器，先移会丢符号 |
 | `jnz` 常数条件 | 按常数值直接选分支目标 | 原来 `assert(isreg(...))` 在 `jnz 0` 上会挂 |
 | `jnz` 条件在栈槽 | `lw gp, s0, off` 中转一次 | 同上 |
@@ -162,14 +164,17 @@ ISA 只有 `lw/lb/sw/sb` 和**逻辑**右移，所以 QBE 里这些操作后端�
 所以不会和活值打架。**`sar` 目前只支持常数移位量**（uC/OS-II/III 里
 `>>3`、`>>8` 都是常数；变量移位量要另写，先算 `32-n` 再用寄存器移位）。
 
-语义由 `test-instr/autotest/run_c_ops.sh` 跑整机仿真核对（18 项）——
+语义由 `test-instr/autotest/run_c_ops.sh` 跑整机仿真核对（24 项）——
 16 位读写/符号扩展都是"能编过但可能算错"，只测编译是不够的。用例覆盖
 `loadsh` 的三种地址形式（全局/栈槽/寄存器）、`storeh` 负数、`extsh` 边界
-`0x8000`、以及"`storeh` 之后 data 寄存器仍被使用"（防止合成就地改坏它）。
+`0x8000`、`signed char` 的 `loadsb`/`extsb`（含 `-1`/`-128`/指针读）、
+plain `char` 的零扩展、以及"`storeh` 之后 data 寄存器仍被使用"
+（防止合成就地改坏它）。
 
-> 已知仍未覆盖：`signed char` 的符号扩展（`loadsb` / `extsb`）仍按硬件
-> `lb` 的实际语义走，与 `doc/abi.md` 的 "sign_ext" 说法不一致；
-> 那是 8 位、与本次 16 位支持分开处理。
+> 注意：ISA 的 `lb` 是**零扩展**（`0x00..0xFF`），`doc/abi.md` 以前写成
+> "sign_ext" 是错的（已改）。所以 `signed char` 的符号扩展必须由后端在
+> `loadsb` / `extsb` 里显式合成；plain `char` 在 cproc 里是无符号的，
+> 走 `loadub` / `extub`（`lb` + 零扩展），不需要额外处理。
 
 ### 7. 临时寄存器一律用 `gp`，不能用可分配的 `t0`
 

@@ -4,7 +4,7 @@
 //   bash test-instr/autotest/run_c_ops.sh
 //
 // 它验的是"**算得对**"，不是"编得过"：
-//   程序（c_ops_probe.c，经 cproc → qbe → 汇编器）把 17 个结果字写在 block0
+//   程序（c_ops_probe.c，经 cproc → qbe → 汇编器）把 23 个结果字写在 block0
 //   的 0x1000，末尾往 0x0FFC 写 0xC0DE；本 tb 等 done magic，然后逐字核对。
 //
 //   判据表与 c_ops_probe.c 头部一一对应。
@@ -53,7 +53,13 @@ module c_ops_tb;
                       R_LOADSH_PTR = 13,
                       R_EXTSH      = 14,
                       R_S16_SAR    = 15,
-                      R_STOREH_KEEP = 16;
+                      R_STOREH_KEEP = 16,
+                      R_LOADS_B8   = 17,
+                      R_LOADS_B80  = 18,
+                      R_LOADS_BPTR = 19,
+                      R_STOREB_NEG = 20,
+                      R_EXTSB      = 21,
+                      R_CHAR_U     = 22;
 
    function [31:0] rword;
       input integer i;
@@ -116,6 +122,9 @@ module c_ops_tb;
                rword(8), rword(9), rword(10), rword(11),
                rword(12), rword(13), rword(14), rword(15));
       $display("          %h", rword(16));
+      $display("          %h %h %h %h %h %h",
+               rword(17), rword(18), rword(19),
+               rword(20), rword(21), rword(22));
 
       //====================================================================
       $display("-- A. loaduh（无符号 16 位读）--");
@@ -185,6 +194,30 @@ module c_ops_tb;
       //====================================================================
       chk("J.keep", rword(R_STOREH_KEEP) === 32'hFFFF_FFF9,
           "keep_s16(-7) 返回 -7（storeh 合成不能就地改掉 data）");
+
+      //====================================================================
+      $display("-- K. loadsb（有符号 char 读：lb 零扩展 + 后端补符号）--");
+      //====================================================================
+      chk("K.ff",  rword(R_LOADS_B8) === 32'hFFFF_FFFF,
+          "signed char -1 -> 0xFFFFFFFF");
+      chk("K.80",  rword(R_LOADS_B80) === 32'hFFFF_FF80,
+          "signed char -128 -> 0xFFFFFF80（lb 零扩展后会错成 0x00000080）");
+      chk("K.ptr", rword(R_LOADS_BPTR) === 32'hFFFF_FF80,
+          "通过指针读 signed char -128（RTmp 地址）");
+
+      //====================================================================
+      $display("-- L. storeb 负数 + loadsb / extsb --");
+      //====================================================================
+      chk("L.round", rword(R_STOREB_NEG) === 32'hFFFF_FFFE,
+          "写 -2 读回 0xFFFFFFFE");
+      chk("L.extsb", rword(R_EXTSB) === 32'hFFFF_FF80,
+          "extsb(0x80) = 0xFFFFFF80");
+
+      //====================================================================
+      $display("-- M. plain char（cproc 里无符号，必须零扩展）--");
+      //====================================================================
+      chk("M.char", rword(R_CHAR_U) === 32'h0000_00A5,
+          "char 0xA5 -> 0x000000A5（不能补成 0xFFFFFFA5）");
 
       //====================================================================
       if (nfail == 0)

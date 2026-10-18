@@ -5,8 +5,10 @@
  *   1. `unsigned short` 读：QBE 的 loaduh（ISA 没有 lh，后端用两条 lb 拼）
  *   2. `short` 读（有符号）：QBE 的 loadsh（同上 + 16→32 符号扩展）
  *   3. 16 位写：QBE 的 storeh（ISA 没有 sh，后端用两条 sb 拆）
- *   4. 16→32 符号扩展：QBE 的 extsh（ISA 只有逻辑右移，后端补符号位）
- *   5. 有符号整数 `>>` 常数：QBE 的 sar（ISA 只有逻辑右移，后端补符号位）
+ *   4. `signed char` 读 / 8→32 扩展：loadsb / extsb
+ *      （ISA 的 lb 是**零扩展**，signed char 必须由后端补符号位）
+ *   5. 16→32 符号扩展：QBE 的 extsh（ISA 只有逻辑右移，后端补符号位）
+ *   6. 有符号整数 `>>` 常数：QBE 的 sar（ISA 只有逻辑右移，后端补符号位）
  *
  * 为什么必须有这个测试
  * --------------------
@@ -34,6 +36,12 @@
  *   +0x38  extsh：int 0x8000 -> short -> int  期望 0xFFFF8000
  *   +0x3C  负 short 参与算术（>>1）   期望 0xFFFFFFF0
  *   +0x40  storeh 全局后 data 仍被使用 期望 0xFFFFFFF9（-7）
+ *   +0x44  loadsb 全局 -1            期望 0xFFFFFFFF（lb 零扩展，后端补符号）
+ *   +0x48  loadsb 全局 -128          期望 0xFFFFFF80
+ *   +0x4C  loadsb 寄存器地址（指针）  期望 0xFFFFFF80
+ *   +0x50  storeb 负数后 loadsb      期望 0xFFFFFFFE（-2）
+ *   +0x54  extsb(0x80)               期望 0xFFFFFF80
+ *   +0x58  plain char 0xA5（无符号） 期望 0x000000A5
  *
  * 注意
  * ----
@@ -58,6 +66,11 @@ static volatile short          g_s16_max = (short)32767;	/* 0x7FFF */
  * 而不是被 cproc 折成一个 @g_s16 全局地址常量。 */
 static int  read_s16 (volatile short *p)        { return (int)(*p); }
 static void write_s16(volatile short *p, short v) { *p = v; }
+
+static volatile signed char g_s8 = -1;
+static volatile char        g_c8 = (char)0xA5;	/* cproc 的 plain char 是无符号 */
+
+static int read_s8(volatile signed char *p) { return (int)(*p); }
 
 /* v 在 storeh 之后仍被使用：后端合成全局 storeh 时不能把 data 寄存器
  * 就地右移掉（会破坏返回值）。 */
@@ -122,6 +135,26 @@ void main(void)
 
 	/* 12. storeh 全局之后 data 寄存器仍被使用（检查合成不破坏它） */
 	RES(16) = (unsigned int)keep_s16((short)-7);	/* -7 -> 0xFFFFFFF9 */
+
+	/* 13. loadsb：有符号 char 读（lb 是零扩展，后端补符号位） */
+	RES(17) = (unsigned int)g_s8;			/* -1   -> 0xFFFFFFFF */
+
+	g_s8 = (signed char)-128;			/* storeb 负数 */
+	RES(18) = (unsigned int)g_s8;			/* -128 -> 0xFFFFFF80 */
+	RES(19) = (unsigned int)read_s8(&g_s8);		/* RTmp 地址 */
+
+	/* 14. storeb + loadsb 往返 */
+	g_s8 = (signed char)-2;
+	RES(20) = (unsigned int)read_s8(&g_s8);		/* -2   -> 0xFFFFFFFE */
+
+	/* 15. extsb：int 0x80 -> signed char -> int */
+	{
+		volatile int xb = 0x00000080;
+		RES(21) = (unsigned int)(int)(signed char)xb;	/* 0xFFFFFF80 */
+	}
+
+	/* 16. plain char 在 cproc 里是无符号：必须零扩展 */
+	RES(22) = (unsigned int)g_c8;			/* 0xA5 -> 0x000000A5 */
 
 	*((volatile unsigned int *)0x0FFC) = 0xC0DEu;
 

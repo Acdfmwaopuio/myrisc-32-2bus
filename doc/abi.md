@@ -22,7 +22,7 @@
 ```
 lw rd, rs1, imm16    ; rd = MEM[rs1 + imm16]
 sw rs1, rs2, imm16   ; MEM[rs1 + imm16] = rs2
-lb rd, rs1, imm16    ; rd = sign_ext(MEM[rs1 + imm16])
+lb rd, rs1, imm16    ; rd = zext(MEM[rs1 + imm16])   ; 0x00..0xFF（零扩展）
 sb rs1, rs2, imm16   ; MEM[rs1 + imm16] = rs2 (低 8 位)
 li rd, imm           ; rd = sign_ext(imm16) (汇编器伪指令)
 mv rd, rs            ; rd = rs
