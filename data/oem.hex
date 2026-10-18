@@ -98,39 +98,39 @@
 // jal (0x2f), 3 words
 @2F
 02F
-// lw (0x31), 4 words
+// lw (0x31), 3 words
 @31
 032
-// lbu (0x32), 4 words
+// lbu (0x32), 3 words
 @32
-036
-// lb (0x33), 4 words
+035
+// lb (0x33), 3 words
 @33
-03A
-// lhu (0x34), 4 words
+038
+// lhu (0x34), 3 words
 @34
-03E
-// lh (0x35), 4 words
+03B
+// lh (0x35), 3 words
 @35
-042
-// sw (0x41), 4 words
+03E
+// sw (0x41), 3 words
 @41
-046
-// sb (0x42), 4 words
+041
+// sb (0x42), 3 words
 @42
-04A
-// sh (0x43), 4 words
+044
+// sh (0x43), 3 words
 @43
-04E
+047
 // iret (0x50), 1 word
 @50
-052
+04A
 // csrr (0x52), 2 words
 @52
-053
+04B
 // csrrw (0x53), 2 words
 @53
-055
+04D
 // undefined opcode 0xa → IF
 @0A
 000

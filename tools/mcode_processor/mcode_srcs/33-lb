@@ -1,6 +1,5 @@
 //lb rd rs1 sximm16-to-32 —— 有符号字节读
-//等内存就绪
-mctl_nrst & `mc_wait_req_ready`
+//（ifetch 的 b2 已经等过 req_ready，这里不用再等；2026-10 去掉这一拍）
 //生成偏移地址到data_temp[0]
 mctl_nrst & `calc_data_offset_rs2`
 //读取一个字节到data_temp[1]
