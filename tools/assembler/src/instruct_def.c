@@ -59,6 +59,12 @@ const InsnRecord g_insn_records[256] = {
 
     // 0x09: AUIPC — PC 相对取址（编码与 lui 同形：rd[11:8] | uimm20[31:12]）
     [OPCODE_AUIPC] = { "auipc", INSN_SEM_AUIPC },
+
+    // 0x0A-0x0C: 逻辑立即数。复用 ALU 的 AND/OR/XOR + I 型 sximm16 操作数，
+    //   微码各一行（0A-andi / 0B-ori / 0C-xori），不需要新 ALU 操作码。
+    [OPCODE_ANDI] = { "andi", INSN_SEM_ALU_I },
+    [OPCODE_ORI]  = { "ori",  INSN_SEM_ALU_I },
+    [OPCODE_XORI] = { "xori", INSN_SEM_ALU_I },
     
     // 0x11-0x15/0x17-0x18: ALU R-type 算术逻辑指令
     //   （0x16 原来是 rol，2026-10-18 随 GROL 码一起删除）

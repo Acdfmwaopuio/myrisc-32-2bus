@@ -12,6 +12,7 @@
 #     * sh       ：半字写
 #     * srai/sra ：算术右移（立即数 / 寄存器移位量）
 #     * sextb/sexth：独立 8/16→32 符号扩展
+#     * andi/ori/xori（2026-10-18 晚）：逻辑立即数（复用 AND/OR/XOR + sximm16）
 #
 #   这些都是"**能编过但可能算错**"的地方，所以本测试是**跑仿真核对数值**，
 #   不是只看编译是否成功。
@@ -21,7 +22,8 @@
 #   1. cproc → qbe → 汇编器 → 链接 全链条能过（补丁不把老代码搞坏）；
 #   2. SSA 里**确实出现** loadsh / extsh / loadsb / extsb / sar（防止 C 被
 #      常量折叠成空测试）；
-#   3. 整机仿真里 23 个结果字全对（判据表见 c_ops_probe.c 头部）。
+#   3. asm 里出现 andi/ori/xori（常量逻辑真的走了立即数形式）；
+#   4. 整机仿真里 27 个结果字全对（判据表见 c_ops_probe.c 头部）。
 #
 # 退出码：0 = 全过；1 = 有失败
 # 产物都在 test-instr/autotest/build/（已被 .gitignore 忽略）
@@ -77,6 +79,15 @@ if [ "${NSRA:-0}" -lt 1 ] || [ "${NSXTB:-0}" -lt 1 ] || [ "${NSXTH:-0}" -lt 1 ];
     echo "C_OPS RESULT: FAIL (sra/sext not exercised)"; exit 1
 fi
 echo "  新指令：srai $NSRAI、sra $NSRA、lbu $NLBU、lb $NLB、lhu $NLHU、lh $NLH、sh $NSH、sextb $NSXTB、sexth $NSXTH"
+
+# 逻辑立即数（andi/ori/xori）：C 里带常量掩码的 &/|/^ 必须走立即数形式，
+# 否则说明后端常量路径退回了 li gp + 寄存器 op。
+NANDI=$(CNT andi); NORI=$(CNT ori); NXORI=$(CNT xori)
+if [ "${NANDI:-0}" -lt 1 ] || [ "${NORI:-0}" -lt 1 ] || [ "${NXORI:-0}" -lt 1 ]; then
+    echo "  !! andi=$NANDI ori=$NORI xori=$NXORI（期望各 >=1）"
+    echo "C_OPS RESULT: FAIL (andi/ori/xori not exercised)"; exit 1
+fi
+echo "  逻辑立即数：andi $NANDI、ori $NORI、xori $NXORI"
 
 # loadsh / extsh 至少各出现一次，否则说明测试被折叠、测不到新实现。
 NLSH=$(grep -cE '^[[:space:]]*%.*=[[:space:]]*[wl][[:space:]]+loadsh' "$BUILD/c_ops.ssa" || true)

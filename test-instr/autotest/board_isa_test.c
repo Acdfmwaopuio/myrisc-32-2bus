@@ -22,6 +22,10 @@
  *     那样真正被测的 ALU/访存指令根本没发出来；
  *   · 类型全部用 stdlib/stdint.h 的定宽名字（int8_t 等），顺带验证这套
  *     8/16 位类型在 cproc/qbe 上的宽度和行为——本项目以前只定义过 uint32_t。
+ *
+ * ⚠ andi / ori / xori 三项要 **2026-10-18 之后重新综合**的比特流才有
+ *   （它们的微码 0A/0B/0C 是那天加的，旧比特流的 BSRAM 里没有）。
+ *   旧比特流上跑会在这三项 FAIL，其余项不受影响。
  *=============================================================================*/
 
 #include "../../devices/std-uart/uart.h"
@@ -136,6 +140,13 @@ int main(void)
 	/* ---- 指针（寄存器基址）路径，顺带 sw/lw 自检 ---- */
 	varr[0] = 0xDEADBEEF;
 	chk("sw/lw        ", (uint32_t)varr[0], 0xDEADBEEFu);
+
+	/* ---- andi / ori / xori：常量逻辑走立即数形式（0x0A/0x0B/0x0C）----
+	 * 需要 2026-10-18 之后重新综合的比特流（见文件头说明）。 */
+	vi = 0x12345678;
+	chk("andi 0xFF    ", (uint32_t)(vi & 0x000000FF), 0x00000078u);
+	chk("ori  0x0F    ", (uint32_t)(vi | 0x0000000F), 0x1234567Fu);
+	chk("xori 0x0F    ", (uint32_t)(vi ^ 0x0000000F), 0x12345677u);
 
 	/* ---- 汇总 ---- */
 	uart_puts("BOARD ISA TEST: ");

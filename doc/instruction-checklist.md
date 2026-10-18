@@ -173,3 +173,32 @@ after 86638867 attempts`，fmax 估计也从 46.42MHz 掉到 34.44MHz。
 ✅ ⑧ 测试                             test_ir 的 [1]/[11] 换成 srai/sra；test-comb 同步
 ✅ ⑨ 文档                             OPCODES / assembly_syntax / workflow 同步
 ```
+
+## 本次(2026-10-18 晚) 加逻辑立即数 andi / ori / xori
+
+和之前"补 ALU 操作"不同，这三条**不需要动 ALU/RTL**：ALU 本来就有
+AND/OR/XOR，I 型微码前缀 `i_exec` 已经把第二操作数选成 `sximm16`，
+所以每条只有一行微码，和 addi/subi 同构：
+
+```
+andi rd, rs1, imm16   ; 0x0A   mcode_srcs/0A-andi   `i_exec` & `alu_op_and`
+ori  rd, rs1, imm16   ; 0x0B   mcode_srcs/0B-ori    `i_exec` & `alu_op_or`
+xori rd, rs1, imm16   ; 0x0C   mcode_srcs/0C-xori   `i_exec` & `alu_op_xor`
+```
+
+⚠ 立即数是 **16 位符号扩展**：`andi 0xFF` ✓；`andi 0xFFFF` 等于 `& -1`（无效掩码）。
+C 后端只在"常量 == 符号扩展(低 16 位)"时才发立即数形式，否则退回
+`lui/addi` 造常量再 `and/or/xor`（`v & 0xFFFF` 就是这条路）。
+
+```
+✅ ① mcode_srcs/0A-andi, 0B-ori, 0C-xori   新增
+✅ ② data/mcode_init.hex / oem.hex         重新生成 — 83 字 / 47 条指令
+✅ ③ 汇编器                                OPCODE_ANDI/ORI/XORI = 0x0A/0x0B/0x0C，计数 45→48
+✅ ④ qbe 后端 emit.c                       常量逻辑改发立即数形式；Oextub 改 andi 0xFF
+✅ ⑤ c_ops_probe.c / c_ops_tb.v / run_c_ops.sh  新增 3 项（27 个结果字，28 PASS）
+✅ ⑥ 文档                                 OPCODES / assembly_syntax / abi
+```
+
+验证（仿真）：`run.sh` PASS；`run_c_ops.sh` **28 PASS / 0 FAIL**（asm 里
+andi/ori/xori 各出现、数值全对）。**没跑综合/上板** —— 板上要生效必须重新
+综合（微码 BSRAM 内容变了）。

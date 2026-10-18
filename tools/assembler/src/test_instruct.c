@@ -206,7 +206,8 @@ TEST(test_all_instructions) {
     }
     // 2026-10：原 39 + lb/lhu/lh/sh/srai/sra/sextb/sexth（lbu 是改名，不增） = 47
     // 2026-10-18：删 roli/rol（GROL 码回收给 SEXT8/SEXT16） = 45
-    ASSERT(count == 45, "all 45 instructions registered (not 是伪指令，不算 opcode)");
+    // 2026-10-18 晚些：加 andi/ori/xori（I 型逻辑立即数，复用 AND/OR/XOR）= 48
+    ASSERT(count == 48, "all 48 instructions registered (not 是伪指令，不算 opcode)");
 }
 
 TEST(test_auipc) {

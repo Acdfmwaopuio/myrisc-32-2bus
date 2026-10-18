@@ -65,6 +65,15 @@ typedef enum {
     // PC 相对取址（编码与 lui 逐位同形：opcode | rd[11:8] | uimm20[31:12]）。
     // 语义 rd = CUR_PC + (uimm20<<12) —— 微码见 mcode_srcs/09-auipc。
     OPCODE_AUIPC = 0x09,
+
+    // 逻辑立即数（2026-10-18 加）：rd = rs1 &/|/^ sximm16
+    //   不需要新 ALU 操作码 —— 复用现成的 OP_AND/OP_OR/OP_XOR，
+    //   第二操作数走 I 型的 sximm16 路径（微码 `i_exec`），所以每条
+    //   只有一行微码（mcode_srcs/0A-andi 等）。
+    //   ⚠ 立即数是 16 位**符号扩展**：andi 0xFF ✓，andi 0xFFFF 会变成 & -1。
+    OPCODE_ANDI = 0x0A,
+    OPCODE_ORI  = 0x0B,
+    OPCODE_XORI = 0x0C,
     
     OPCODE_ADD  = 0x11,
     OPCODE_CMP  = 0x12,

@@ -22,6 +22,9 @@
 | 0x07 | diviu | ALU_I | I-type | 3 | |
 | 0x08 | remiu | ALU_I | I-type | 3 | |
 | 0x09 | auipc | AUIPC | I-type | 2 | `rd = CUR_PC + (imm20<<12)`；PC 相对取址，编码与 `lui` 逐位同形 |
+| 0x0A | andi | ALU_I | I-type | 3 | `rd = rs1 & sximm16`（复用 ALU 的 AND，微码 0A-andi） |
+| 0x0B | ori | ALU_I | I-type | 3 | `rd = rs1 \| sximm16` |
+| 0x0C | xori | ALU_I | I-type | 3 | `rd = rs1 ^ sximm16` |
 | 0x11 | add | ALU_R | R-type | 3 | |
 | 0x12 | cmp | ALU_R | R-type | 3 | |
 | 0x13 | and | ALU_R | R-type | 3 | |

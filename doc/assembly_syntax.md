@@ -122,6 +122,9 @@ addi ra, r2, -16
 |--------|------|------|------|
 | `addi` | `addi rd, rs1, imm16` | rd = rs1 + sext(imm16) | I-type |
 | `subi` | `subi rd, rs1, imm16` | rd = rs1 - sext(imm16) | I-type |
+| `andi` | `andi rd, rs1, imm16` | rd = rs1 & sext(imm16)（⚠ 立即数符号扩展） | I-type |
+| `ori`  | `ori rd, rs1, imm16`  | rd = rs1 \| sext(imm16) | I-type |
+| `xori` | `xori rd, rs1, imm16` | rd = rs1 ^ sext(imm16) | I-type |
 | `shli` | `shli rd, rs1, imm16` | rd = rs1 << (imm16[4:0]) | I-type |
 | `srai` | `srai rd, rs1, imm16` | rd = rs1 >>> (imm16[4:0])（算术右移；0x03 原为 roli，已删） | I-type |
 | `lui`  | `lui rd, imm20` / `lui rd, label` | rd = imm20 << 12（绝对地址的高 20 位，配 `addi rd, rd, label`） | I-type |
@@ -637,6 +640,9 @@ main:
 | `addi` | 0x01         | I-type |
 | `shli` | 0x02         | I-type |
 | `subi` | 0x04         | I-type |
+| `andi` | 0x0A         | I-type |
+| `ori`  | 0x0B         | I-type |
+| `xori` | 0x0C         | I-type |
 | `add`  | 0x11         | R-type |
 | `cmp`  | 0x12         | R-type |
 | `and`  | 0x13         | R-type |

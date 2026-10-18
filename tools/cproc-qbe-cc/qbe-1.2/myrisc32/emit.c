@@ -295,6 +295,24 @@ emitins(Ins *i, Fn *fn, FILE *f)
 			|| i->op == Osub || i->op == Omul) {
 			con = &fn->con[i->arg[1].val];
 			assert(con->type == CBits);
+			/* andi / ori / xori：常量能塞进 16 位**符号扩展**立即数时
+			 * 直接用立即数形式（ISA 0x0A/0x0B/0x0C，复用 ALU 的
+			 * AND/OR/XOR，微码各一行）。判据：32 位常量 == 符号扩展
+			 * (低 16 位)。例：
+			 *   0xFF    ✓（0x000000FF）   -1      ✓（0xFFFFFFFF，等效无操作）
+			 *   0xFFFF  ✗（会变 -1）       0x8000  ✗（会变 0xFFFF8000）
+			 * 不满足就退回下面的 li gp + 寄存器 op。 */
+			if (i->op == Oand || i->op == Oor || i->op == Oxor) {
+				s = con->bits.i;
+				if (s >= -32768 && s < 32768) {
+					fprintf(f, "\t%s %s, %s, %d\n",
+						i->op == Oand ? "andi" :
+						i->op == Oor  ? "ori"  : "xori",
+						rname[i->to.val],
+						rname[i->arg[0].val], (int)s);
+					return;
+				}
+			}
 			/* ⚠ 常量**不能**装进 t0 当暂存。
 			 *
 			 * t0 是**可分配**的（它只在 myrisc32_rsave 里、不在 RGLOB 里），
@@ -635,8 +653,8 @@ emitins(Ins *i, Fn *fn, FILE *f)
 		emitf("sextb %=, %0", i, fn, f);
 		break;
 	case Oextub:
-		emitf("li gp, 0xFF", i, fn, f);
-		emitf("and %=, %0, gp", i, fn, f);
+		/* 8→32 零扩展：ISA 有 andi 0xFF（0xFF 能塞进 sximm16 的符号扩展） */
+		emitf("andi %=, %0, 0xFF", i, fn, f);
 		break;
 	case Oextsh:
 		/* 16→32 符号扩展：ISA 有 sexth（2 操作数，rd, rs1） */

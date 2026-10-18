@@ -4,7 +4,7 @@
 //   bash test-instr/autotest/run_c_ops.sh
 //
 // 它验的是"**算得对**"，不是"编得过"：
-//   程序（c_ops_probe.c，经 cproc → qbe → 汇编器）把 24 个结果字写在 block0
+//   程序（c_ops_probe.c，经 cproc → qbe → 汇编器）把 27 个结果字写在 block0
 //   的 0x1000，末尾往 0x0FFC 写 0xC0DE；本 tb 等 done magic，然后逐字核对。
 //
 //   判据表与 c_ops_probe.c 头部一一对应。
@@ -60,7 +60,10 @@ module c_ops_tb;
                       R_STOREB_NEG = 20,
                       R_EXTSB      = 21,
                       R_CHAR_U     = 22,
-                      R_VAR_SAR    = 23;
+                      R_VAR_SAR    = 23,
+                      R_ANDI       = 24,
+                      R_ORI        = 25,
+                      R_XORI       = 26;
 
    function [31:0] rword;
       input integer i;
@@ -126,6 +129,8 @@ module c_ops_tb;
       $display("          %h %h %h %h %h %h %h",
                rword(17), rword(18), rword(19),
                rword(20), rword(21), rword(22), rword(23));
+      $display("          %h %h %h",
+               rword(24), rword(25), rword(26));
 
       //====================================================================
       $display("-- A. loaduh（无符号 16 位读）--");
@@ -225,6 +230,16 @@ module c_ops_tb;
       //====================================================================
       chk("N.sra", rword(R_VAR_SAR) === 32'hFFFF_FFFC,
           "-32 >> 变量 3 = -4（sra rd, rs1, rs2）");
+
+      //====================================================================
+      $display("-- O. 逻辑立即数 andi / ori / xori --");
+      //====================================================================
+      chk("O.andi", rword(R_ANDI) === 32'h0000_0078,
+          "0x12345678 & 0xFF = 0x78（andi，不能靠 li gp + and）");
+      chk("O.ori",  rword(R_ORI)  === 32'h1234_567F,
+          "0x12345678 | 0x0F = 0x1234567F（ori）");
+      chk("O.xori", rword(R_XORI) === 32'h1234_5677,
+          "0x12345678 ^ 0x0F = 0x12345677（xori）");
 
       //====================================================================
       if (nfail == 0)

@@ -163,6 +163,15 @@ void main(void)
 		RES(23) = (unsigned int)(neg >> sh);	/* -32 >> 3 = -4 */
 	}
 
+	/* 18. 逻辑立即数：andi / ori / xori（常量装得进 sximm16 的符号扩展时，
+	 *     后端应发 0x0A/0x0B/0x0C，而不是 li gp + 寄存器 and/or/xor） */
+	{
+		volatile unsigned int lv = 0x12345678u;
+		RES(24) = lv & 0x000000FFu;	/* andi 0xFF -> 0x00000078 */
+		RES(25) = lv | 0x0000000Fu;	/* ori  0x0F -> 0x1234567F */
+		RES(26) = lv ^ 0x0000000Fu;	/* xori 0x0F -> 0x12345677 */
+	}
+
 	*((volatile unsigned int *)0x0FFC) = 0xC0DEu;
 
 	for (;;) {
