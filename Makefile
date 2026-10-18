@@ -497,10 +497,26 @@ $(synth_file): $(board_srcs) $(prog)
 	synth_gowin -family gw2a -top $(top) -json $(synth_file)" $(LOGTEE)
 
 pnr_freq ?= 30 #最低保障，为55的时候最高可达71MHz
+# ── 放置器每格的尝试次数上限 ────────────────────────────────────────────────
+# nextpnr 默认值是按设计规模算出来的（这套设计约 8664 万次/格）。2026-10-18
+# 的 `make full` 在默认值下**摆不下**：
+#   ERROR: Unable to find legal placement for cell
+#     'soc.cu.alu_res_DFFE_Q_3_D_..._MUX2_LUT7_I1' of type 'MUX2_LUT7'
+#     after 86638867 attempts
+# 背景：ISA 扩成 5-bit operate 后 ALU 结果 mux 从 16:1 变成 32:1，多出一层
+# LUT8 级联；LUT4 用到 71%（14744/20736），放置器已经在可行域边缘，默认
+# 尝试次数不够。放宽到 9 亿次能摆下 —— 代价只是"难摆的时候"多花几分钟
+# （好摆的 cell 一次就成，不会平白消耗尝试次数；日志里能看到放置器要跑
+#  20+ 轮迭代），对时序/资源没有影响。
+# 想回到 nextpnr 的自动值：make pnr pnr_heap_timeout=
+pnr_heap_timeout ?= 900000000
+# 空值时不传这个参数 —— nextpnr 不接受后面没有数字的
+# --placer-heap-cell-placement-timeout。
+pnr_placer_args = $(if $(strip $(pnr_heap_timeout)),--placer-heap-cell-placement-timeout $(pnr_heap_timeout))
 $(pnr_file): $(synth_file) $(cst)
 	@mkdir -p $(BUILD_DIR)
 	@$(LOG_HDR)
-	$(pnr_tool) --json $(synth_file) --write $(pnr_file) \
+	$(pnr_tool) $(pnr_placer_args) --json $(synth_file) --write $(pnr_file) \
 		--device $(DEVICE) \
 		--vopt family=$(FAMILY) \
 		--vopt cst=$(cst) --freq $(pnr_freq) \
