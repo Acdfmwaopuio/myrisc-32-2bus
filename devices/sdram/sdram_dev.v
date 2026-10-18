@@ -150,7 +150,11 @@ module sdram_dev #(
    //   c_*  ：配置口
    //========================================================================
    wire                  w_valid, w_we, w_ready, w_done;
-   wire [ADDR_W-1:0]     w_addr;          // 23 位（字级从机那边是 32 位口，高位补 0）
+   wire [ADDR_W-1:0]     w_addr;          // 23 位：窗口内字地址（窗口 8MB = ADDR_W=23）
+   // hsb_sdram 的 req_addr 是**总线宽度**的口（32 位，内部只取 [ADDR_W-1:0]），
+   // 这里显式补 0 再连过去。隐式连接功能上等价（输入口高位补 0），但 iverilog
+   // 会报 "Port 5 (req_addr) ... expects 32 bit(s), given 23"，所以写明白。
+   wire [data_digits-1:0] w_addr_bus = {{(data_digits-ADDR_W){1'b0}}, w_addr};
    wire [data_digits-1:0] w_wdata, w_rdata;
    wire [data_digits/8-1:0] w_byte_en;
    wire [1:0]            w_status;
@@ -188,7 +192,7 @@ module sdram_dev #(
       .rst          (rst),
       .req_valid    (w_valid),
       .req_we       (w_we),
-      .req_addr     (w_addr),
+      .req_addr     (w_addr_bus),
       .req_wdata    (w_wdata),
       .req_byte_en  (w_byte_en),
       .req_rdata    (w_rdata),
