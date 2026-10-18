@@ -6,13 +6,12 @@
 #
 # 背景
 # ----
-#   2026-10 为了评估 uC/OS-II/III，给 qbe 的 myrisc32 后端补了这些操作：
-#     * loaduh：无符号 16 位读（ISA 没有 lh，用两条 lb 拼）
-#     * loadsh：有符号 16 位读（同上 + 16→32 符号扩展）
-#     * storeh：16 位写（ISA 没有 sh，用两条 sb 拆）
-#     * extsh ：16→32 符号扩展（原实现 shli+shri 是零扩展，0x8000 会错）
-#     * loadsb/extsb：有符号 char（ISA 的 lb 是**零扩展**，后端补符号位）
-#     * sar   ：有符号右移（ISA 只有逻辑右移，补符号位）
+#   2026-10 给 ISA 补了硬件指令，后端从"软件合成"改成"直接发指令"：
+#     * lbu / lb ：字节零扩展 / 符号扩展（原 lb 改名 lbu，编码不变）
+#     * lhu / lh ：半字零扩展 / 符号扩展
+#     * sh       ：半字写
+#     * srai     ：算术右移（移位量取低 5 位）
+#   extsb/extsh（对寄存器值符号扩展）没有独立 sext 指令，仍由后端软件合成。
 #   再加上两处 jnz 的边界（常数条件 / 条件在栈槽里）。
 #
 #   这些都是"**能编过但可能算错**"的地方，所以本测试是**跑仿真核对数值**，
@@ -53,20 +52,26 @@ if ! "$CPROC" -emit-qbe "$DIR/c_ops_probe.c" -o "$BUILD/c_ops.ssa"; then
     echo "C_OPS RESULT: FAIL (cproc error)"; exit 1
 fi
 
-echo "== [2/4] qbe : .ssa -> .asm（含 loaduh/loadsh/storeh/extsh/loadsb/extsb/sar 合成）=="
+echo "== [2/4] qbe : .ssa -> .asm（应出现 lbu/lb/lhu/lh/sh/srai 新指令）=="
 if ! "$QBE" -o "$BUILD/c_ops.asm" "$BUILD/c_ops.ssa"; then
     echo "C_OPS RESULT: FAIL (qbe error)"; exit 1
 fi
 
-echo "== [3/4] 静态检查：loadsh / extsh / sar 真的被用到了 =="
-# sar 的合成一定会出现 `shri gp, X, 31` + `sub gp, r0, gp`。
-# 如果 C 被折叠成常量，这里就什么都抓不到 —— 那测试等于空跑。
-NSAR=$(grep -cE '^[[:space:]]*sub[[:space:]]+gp,[[:space:]]*r0,[[:space:]]*gp' "$BUILD/c_ops.asm" || true)
-if [ "${NSAR:-0}" -lt 3 ]; then
-    echo "  !! 只找到 $NSAR 处 sar 合成（期望 >= 3），C 可能被常量折叠了"
-    echo "C_OPS RESULT: FAIL (sar not exercised)"; exit 1
+echo "== [3/4] 静态检查：新指令和符号扩展语义真的被用到了 =="
+# 2026-10 起 ISA 原生支持 lbu/lb/lhu/lh/sh/srai，qbe 不再用 lb 拼 16 位读、
+# 也不再合成 sar。这里检查 asm 里确实出现了这些新指令，防止 C 被常量折叠成空跑。
+# 注意 `grep -w lb` 会同时匹配 lbu/lhu 里的 lb 前缀，必须用"整行助记符"匹配。
+CNT() { grep -cE "^[[:space:]]*$1[[:space:]]" "$BUILD/c_ops.asm" 2>/dev/null || true; }
+NSRAI=$(CNT srai); NLBU=$(CNT lbu); NLB=$(CNT lb); NLHU=$(CNT lhu); NLH=$(CNT lh); NSH=$(CNT sh)
+if [ "${NSRAI:-0}" -lt 3 ]; then
+    echo "  !! 只找到 ${NSRAI:-0} 处 srai（期望 >= 3）"; echo "C_OPS RESULT: FAIL (srai not exercised)"; exit 1
 fi
-echo "  sar 合成序列 $NSAR 处（-32>>3 / >>1 / >>31 / >>0 等）"
+if [ "${NLBU:-0}" -lt 1 ] || [ "${NLB:-0}" -lt 2 ] || [ "${NLHU:-0}" -lt 2 ] \
+   || [ "${NLH:-0}" -lt 3 ] || [ "${NSH:-0}" -lt 3 ]; then
+    echo "  !! 新 load/store 指令数量不足：lbu=$NLBU lb=$NLB lhu=$NLHU lh=$NLH sh=$NSH"
+    echo "C_OPS RESULT: FAIL (new load/store not exercised)"; exit 1
+fi
+echo "  新指令：srai $NSRAI、lbu $NLBU、lb $NLB、lhu $NLHU、lh $NLH、sh $NSH"
 
 # loadsh / extsh 至少各出现一次，否则说明测试被折叠、测不到新实现。
 NLSH=$(grep -cE '^[[:space:]]*%.*=[[:space:]]*[wl][[:space:]]+loadsh' "$BUILD/c_ops.ssa" || true)

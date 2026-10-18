@@ -153,8 +153,12 @@ rol  a0, a0, t0         ; a0 = rotl(a0, t0[4:0])
 |--------|------|------|------|
 | `lw`   | `lw rd, imm16(rs1)` | rd = mem[rs1 + sext(imm16)] | I-type |
 | `sw`   | `sw rs2, imm16(rs1)` | mem[rs1 + sext(imm16)] = rs2 | SW-type |
-| `lb`   | `lb rd, imm16(rs1)` | 同 `lw`，按字节 | I-type |
+| `lbu`  | `lbu rd, imm16(rs1)` | 读字节，零扩展（0x00..0xFF） | I-type |
+| `lb`   | `lb rd, imm16(rs1)` | 读字节，符号扩展（0x80..0xFF → 0xFFFFFFxx） | I-type |
+| `lhu`  | `lhu rd, imm16(rs1)` | 读半字，零扩展（0x0000..0xFFFF） | I-type |
+| `lh`   | `lh rd, imm16(rs1)` | 读半字，符号扩展（0x8000..0xFFFF → 0xFFFFxxxx） | I-type |
 | `sb`   | `sb rs2, imm16(rs1)` | 同 `sw`，按字节 | SW-type |
+| `sh`   | `sh rs2, imm16(rs1)` | 同 `sw`，按半字 | SW-type |
 
 偏移量写成 `imm(基址)`（RISC-V 风格）；也接受旧的 3 操作数写法
 `lw rd, rs1, imm16` / `sw rs1, rs2, imm16`（**注意旧写法里 `sw` 是基址在前**，
@@ -165,6 +169,10 @@ rol  a0, a0, t0         ; a0 = rotl(a0, t0[4:0])
 lw a0, 0x1000(zero)     ; a0 = mem[0x1000]
 sw a0, 0(sp)            ; mem[sp + 0] = a0
 sw t0, -4(sp)           ; mem[sp - 4] = t0（栈操作）
+lbu a1, 0(a0)           ; a1 = 零扩展字节（unsigned char）
+lb  a1, 0(a0)           ; a1 = 符号扩展字节（signed char）
+lh  a1, 0(a0)           ; a1 = 符号扩展半字（short）
+sh  a1, 0(a0)           ; mem[a0] = a1 的低 16 位
 ```
 
 ### 控制流指令

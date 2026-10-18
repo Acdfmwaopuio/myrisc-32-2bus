@@ -457,7 +457,7 @@ req_valid=1, req_we=1, addr, wdata, byte_en=4'hF
   → 等 req_ready 回到 1
 ```
 
-注意 CPU 读回数据时在 `cpu_2bus_ver.v` 里按 `req_byte_en` 做了字节通道屏蔽（`req_rdata[15:8] = req_byte_en[1] ? ... : 0`）。**DM 读子字时必须自己做同样的屏蔽**，否则 `lb` 语义会不对。
+注意 CPU 读回数据时在 `cpu_2bus_ver.v` 里按 `req_byte_en` 做了字节通道屏蔽（`req_rdata[15:8] = req_byte_en[1] ? ... : 0`）。**DM 读子字时必须自己做同样的屏蔽**，否则 `lbu`/`lb` 的语义会不对。
 
 ### 3.3 微码 RAM 可写
 

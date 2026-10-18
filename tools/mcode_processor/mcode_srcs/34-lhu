@@ -1,0 +1,9 @@
+//lhu rd rs1 sximm16-to-32 —— 无符号半字读
+//等内存就绪
+mctl_nrst & `mc_wait_req_ready`
+//生成偏移地址到data_temp[0]
+mctl_nrst & `calc_data_offset_rs2`
+//读取两个字节到data_temp[1]（byte_en=0b0011，高 16 位被总线屏蔽为 0）
+mctl_nrst & `alu_op_nop` & `abus_sel_dtmp0` & `bbus_sel_req_rdata` & `mem_load` & req_valid & `mc_wait_req_done` & `req_byen_word` & dtmp_we
+//写寄存器堆（已经是零扩展）
+`abus_sel_dtmp1` & `alu_op_nop` & rf_we

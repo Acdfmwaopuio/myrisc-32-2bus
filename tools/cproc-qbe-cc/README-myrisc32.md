@@ -142,39 +142,39 @@ case Oextuw:
   `rtype(r) == RTmp && r.val < Tmp0`，只认**物理寄存器**；isel 阶段操作数还是
   临时（`Tmp*`），用 `isreg` 会永远为假、这条削减**静默失效**。
 
-### 6. 16 位读写、16→32 符号扩展和算术右移
-（`loaduh` / `loadsh` / `storeh` / `extsh` / `sar`）
+### 6. 16 位读写 / 符号扩展 / 算术右移（2026-10 起有硬件指令）
 
-ISA 只有 `lw/lb/sw/sb` 和**逻辑**右移，所以 QBE 里这些操作后端原来直接
-`die`。2026-10 评估 uC/OS-II/III 时补上，全部用现有指令**合成**，不动 RTL：
+2026-10 之前 ISA 只有 `lw/lbu/sw/sb` 和逻辑右移，所以 QBE 的 `loaduh` /
+`loadsh` / `storeh` / `extsh` / `sar` 全靠软件合成。**现在这些都有硬件指令了**：
 
-| QBE 操作 | 合成方式 | 坑 |
+| ISA 指令 | 语义 |
+|---|---|
+| `lbu rd, rs1, imm16` | 字节零扩展（原 `lb`，编码不变，只改名） |
+| `lb  rd, rs1, imm16` | 字节符号扩展（ALU `OP_SEXT8`） |
+| `lhu rd, rs1, imm16` | 半字零扩展 |
+| `lh  rd, rs1, imm16` | 半字符号扩展（ALU `OP_SEXT16`） |
+| `sh  rs1, rs2, imm16` | 半字写（低 16 位） |
+| `srai rd, rs1, imm16` | 算术右移（ALU `OP_SRA`，量取低 5 位） |
+
+后端现在这样映射 QBE 操作：
+
+| QBE 操作 | 生成 | 说明 |
 |---|---|---|
-| `loaduh` | 两条 `lb` + `shli/shri` 归一化 + `shli/or` 拼高字节 | 每个字节都 `<<24 >>24` 洗一遍，**不依赖 `lb` 是符号还是零扩展**（两种硬件语义下结果都对） |
-| `loadsh` | 同 `loaduh`，再 16→32 符号扩展：`shri 15` / `sub r0` / `shli 16` / `or` | 有符号 `short` 读；`0x8000` 必须变 `0xFFFF8000` |
-| `storeh` | 两条 `sb` + `shri 8` 取高字节 | 地址有寄存器/栈槽/全局三种形式；**全局形式**不能就地 `shri data, data, 8`（`data` 在 store 后可能还有使用者），要先压栈、用它自己的寄存器当基址、最后恢复 |
-| `extsh` | `shli 16` + 符号位 / `sub r0` / `shli 16` / `or` | 原来写成 `shli 16 + shri 16` 是**零扩展**，`extsh(0x8000)` 会错成 `0x00008000` |
-| `loadsb` | `lb` + 8→32 符号扩展 | **ISA 的 `lb` 是零扩展**（`doc/abi.md`），signed char 必须由后端补符号位 |
-| `extsb` | 符号位 / `sub r0` / `shli 8` / `or` | 原来合成的是 `and 0xFF`（零扩展），`0x80..0xFF` 全错 |
-| `sar`（常数） | `shri` + `shri 31` / `sub r0` / `shli (32-n)` / `or` | **先取符号再右移**：`to` 可能和 `src` 同一个寄存器，先移会丢符号 |
-| `jnz` 常数条件 | 按常数值直接选分支目标 | 原来 `assert(isreg(...))` 在 `jnz 0` 上会挂 |
-| `jnz` 条件在栈槽 | `lw gp, s0, off` 中转一次 | 同上 |
+| `loadub` / `loadsb` | `lbu` / `lb` | 一条指令；`char` 在 cproc 里无符号走 lbu |
+| `loaduh` / `loadsh` | `lhu` / `lh` | 一条指令，不再用两条 `lb` 拼 |
+| `storeh` | `sh` | 一条指令；三种地址形式（寄存器/栈槽/全局）都直接发 |
+| `sar`（常数） | `srai` | 一条指令；变量移位量仍 `die`（要 R 型 `sra`，opcode 另议） |
+| `extsb` / `extsh` | 软件合成 | **没有独立的 sext 指令**（符号扩展只做在 load 里）；这两条仍用 `shli + 符号位 / sub r0 / or` 合成 |
+| `jnz` 常数条件 / 栈槽条件 | 直接选分支 / `lw gp, s0, off` | 历史修复，保持不变 |
 
-`gp` 在这里当暂存用（它在 `RGLOB` 里，寄存器分配器永远不会分配），
-所以不会和活值打架。**`sar` 目前只支持常数移位量**（uC/OS-II/III 里
-`>>3`、`>>8` 都是常数；变量移位量要另写，先算 `32-n` 再用寄存器移位）。
+`gp` 仍是 RGLOB 里的 scratch（`extsb/extsh` 的合成、`Oreqz/Oextub` 等会用到）。
+语义由 `test-instr/autotest/run_c_ops.sh` 跑整机仿真核对（24 项），
+覆盖 `lb/lbu/lh/lhu/sh/srai` 的边界、三种地址形式、`extsb/extsh` 边界，
+以及"`storeh` 之后 data 寄存器仍被使用"。
 
-语义由 `test-instr/autotest/run_c_ops.sh` 跑整机仿真核对（24 项）——
-16 位读写/符号扩展都是"能编过但可能算错"，只测编译是不够的。用例覆盖
-`loadsh` 的三种地址形式（全局/栈槽/寄存器）、`storeh` 负数、`extsh` 边界
-`0x8000`、`signed char` 的 `loadsb`/`extsb`（含 `-1`/`-128`/指针读）、
-plain `char` 的零扩展、以及"`storeh` 之后 data 寄存器仍被使用"
-（防止合成就地改坏它）。
-
-> 注意：ISA 的 `lb` 是**零扩展**（`0x00..0xFF`），`doc/abi.md` 以前写成
-> "sign_ext" 是错的（已改）。所以 `signed char` 的符号扩展必须由后端在
-> `loadsb` / `extsb` 里显式合成；plain `char` 在 cproc 里是无符号的，
-> 走 `loadub` / `extub`（`lb` + 零扩展），不需要额外处理。
+> 历史：2026-10 之前的 ISA 只有一条 `lb` 且实际是零扩展（`doc/abi.md`
+> 写成 sign_ext 是错的）。2026-10 修订：原 `lb` 改名为 `lbu`（编码不变），
+> 新 `lb` 才是符号扩展，两者语义彻底分开。
 
 ### 7. 临时寄存器一律用 `gp`，不能用可分配的 `t0`
 

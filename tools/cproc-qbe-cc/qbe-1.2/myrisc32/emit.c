@@ -252,8 +252,9 @@ fixmem(Ref *pr, Fn *fn, FILE *f)
 
 /*
  * 8→32 / 16→32 符号扩展（in place，rt 可以等于源寄存器）。
- * ISA 只有逻辑右移，所以用"取符号位 → sub 0 得到全 0/全 1 → 左移 → or"合成。
- * （ISA 的 lb 是**零扩展**读，见 doc/abi.md；有符号 char 的扩展只能在这里补。）
+ * QBE 的 extsb/extsh 是"对已有寄存器值做符号扩展"，新 ISA 里只有
+ * lb/lh 加载时自带扩展、没有独立的 sext 指令，所以这里仍用
+ * "取符号位 → sub 0 得到全 0/全 1 → 左移 → or" 合成。
  */
 static void
 emit_sext8(char *rt, FILE *f)
@@ -275,86 +276,6 @@ emit_sext16(char *rt, FILE *f)
 	fprintf(f, "\tshli gp, gp, 16\n");
 	fprintf(f, "\tshri %s, %s, 16\n", rt, rt);
 	fprintf(f, "\tor %s, %s, gp\n", rt, rt);
-}
-
-/*
- * 单字节读的公共合成（loadsb / loadub 共用）—— ISA 有 lb，但它是**零扩展**，
- * 所以 loadsb 要自己补 8→32 符号扩展。
- */
-static void
-emit_load8(Ref addr, int to, Fn *fn, FILE *f, int sign)
-{
-	char *rt = rname[to];
-
-	if (rtype(addr) == RTmp) {
-		assert(isreg(addr));
-		fprintf(f, "\tlb %s, %s, 0\n", rt, rname[addr.val]);
-	} else if (rtype(addr) == RSlot) {
-		int64_t off = slot(addr, fn);
-		fprintf(f, "\tlb %s, s0, %"PRId64 "\n", rt, off);
-	} else {
-		Con *pc = &fn->con[addr.val];
-		if (pc->type != CAddr)
-			die("invalid load8 address");
-		loadaddr(pc, "gp", f);
-		fprintf(f, "\tlb %s, gp, 0\n", rt);
-	}
-
-	if (sign)
-		emit_sext8(rt, f);
-}
-
-/*
- * 16 位读的公共合成（loaduh / loadsh 共用）—— ISA 没有 lh，用两条 lb：
- *
- *   lb   gp, base, off+1     高字节（先读高字节：若 to == base，第二条 lb
- *   lb   to, base, off       低字节   才覆盖基址，基址只在这条里"读后写"）
- *   to = (to << 24) >> 24    两个字节都归一到 8 位（不依赖 lb 是符号扩展
- *   gp = (gp << 24) >> 24    还是零扩展 —— 两种硬件语义下结果都一样）
- *   gp = gp << 8
- *   to = to | gp
- *
- * sign=1（loadsh）再做一次 16→32 符号扩展：
- *   gp = to >> 15            取 bit15 当符号
- *   gp = -gp                 0 或 0xFFFFFFFF
- *   gp = gp << 16            0 或 0xFFFF0000
- *   to = to | gp
- *
- * gp 是 RGLOB 里的 scratch，寄存器分配器永远不会分配它。
- */
-static void
-emit_load16(Ref addr, int to, Fn *fn, FILE *f, int sign)
-{
-	char *rt = rname[to];
-
-	if (rtype(addr) == RTmp) {
-		assert(isreg(addr));
-		/* 先高后低：to 可能与 addr 是同一个寄存器 */
-		fprintf(f, "\tlb gp, %s, 1\n", rname[addr.val]);
-		fprintf(f, "\tlb %s, %s, 0\n", rt, rname[addr.val]);
-	} else if (rtype(addr) == RSlot) {
-		int64_t off = slot(addr, fn);
-		fprintf(f, "\tlb gp, s0, %"PRId64 "\n", off + 1);
-		fprintf(f, "\tlb %s, s0, %"PRId64 "\n", rt, off);
-	} else {
-		Con *pc = &fn->con[addr.val];
-		if (pc->type != CAddr)
-			die("invalid load16 address");
-		/* 具名全局：地址先载进 gp；to 是临时寄存器，不会与 gp 相同 */
-		loadaddr(pc, "gp", f);
-		fprintf(f, "\tlb %s, gp, 0\n", rt);
-		fprintf(f, "\tlb gp, gp, 1\n");
-	}
-
-	fprintf(f, "\tshli %s, %s, 24\n", rt, rt);
-	fprintf(f, "\tshri %s, %s, 24\n", rt, rt);
-	fprintf(f, "\tshli gp, gp, 24\n");
-	fprintf(f, "\tshri gp, gp, 24\n");
-	fprintf(f, "\tshli gp, gp, 8\n");
-	fprintf(f, "\tor %s, %s, gp\n", rt, rt);
-
-	if (sign)
-		emit_sext16(rt, f);
 }
 
 static void
@@ -447,17 +368,9 @@ emitins(Ins *i, Fn *fn, FILE *f)
 				rname[i->arg[0].val]);
 			return;
 		}
-		/* 算术右移（sar）—— ISA 只有逻辑右移（shri / shr），
-		 * 所以常数移位量下用"逻辑右移 + 符号填充"合成：
-		 *   to = src >> n            (逻辑)
-		 *   gp = src >> 31           (0/1)
-		 *   gp = 0 - gp              (0 / 0xFFFFFFFF)
-		 *   gp = gp << (32-n)
-		 *   to = to | gp
-		 * gp 在 RGLOB 里，寄存器分配器永远不会分配它（同上面两条路径）。
-		 *
-		 * 限制：**只支持常数移位量**。uC/OS-II 里全部是常数（>>8、>>3）。
-		 * 变量移位量要另加代码（先算 32-n，再用 shl/shr 的寄存器形式）。 */
+		/* 算术右移（sar，常数移位量）：ISA 现在有 srai 指令
+		 * （ALU 的 OP_SRA，移位量取低 5 位），直接发一条即可。
+		 * 变量移位量仍不支持 —— 需要 R 型 sra 指令（opcode 另议）。 */
 		if (i->op == Osar) {
 			Ref src = i->arg[0];
 			Con *c;
@@ -470,20 +383,8 @@ emitins(Ins *i, Fn *fn, FILE *f)
 			if (s < 0 || s > 31)
 				die("myrisc32: bad sar amount %"PRId64, s);
 			assert(isreg(src));
-			if (s == 0) {
-				fprintf(f, "\tmv %s, %s\n",
-					rname[i->to.val], rname[src.val]);
-				return;
-			}
-			/* 顺序：先算符号位（用原始 src），再做逻辑右移 ——
-			 * to 可能和 src 是同一个寄存器，先移会丢掉符号。 */
-			fprintf(f, "\tshri gp, %s, 31\n", rname[src.val]);
-			fprintf(f, "\tsub gp, r0, gp\n");
-			fprintf(f, "\tshli gp, gp, %"PRId64 "\n", 32 - s);
-			fprintf(f, "\tshri %s, %s, %"PRId64 "\n",
+			fprintf(f, "\tsrai %s, %s, %"PRId64 "\n",
 				rname[i->to.val], rname[src.val], s);
-			fprintf(f, "\tor %s, %s, gp\n",
-				rname[i->to.val], rname[i->to.val]);
 			return;
 		}
 	Table:
@@ -499,81 +400,27 @@ emitins(Ins *i, Fn *fn, FILE *f)
 		}
 		emitf(omap[o].asm, i, fn, f);
 		break;
-	case Ostoreh:
-	{
-		/* 16 位存（storeh）—— ISA 没有 sh，拆成两条 sb。
-		 *   sb base, data, off      （低字节）
-		 *   shri gp, data, 8        （gp 当暂存，RGLOB 不会被分配）
-		 *   sb base, gp, off+1      （高字节）
-		 */
-		Ref data = i->arg[0];
-		Ref addr = i->arg[1];
-		int con;
-
-		con = (rtype(data) == RCon);
-		if (con) {
-			loadcon(&fn->con[data.val], GP, i->cls, f);
-			data = TMP(GP);
-		}
-		assert(isreg(data));
-		if (rtype(addr) == RTmp) {
-			assert(isreg(addr));
-			fprintf(f, "\tsb %s, %s, 0\n",
-				rname[addr.val], rname[data.val]);
-			fprintf(f, "\tshri gp, %s, 8\n", rname[data.val]);
-			fprintf(f, "\tsb %s, gp, 1\n", rname[addr.val]);
-		} else if (rtype(addr) == RSlot) {
-			int64_t off = slot(addr, fn);
-			fprintf(f, "\tsb s0, %s, %"PRId64 "\n",
-				rname[data.val], off);
-			fprintf(f, "\tshri gp, %s, 8\n", rname[data.val]);
-			fprintf(f, "\tsb s0, gp, %"PRId64 "\n", off + 1);
-		} else {
-			Con *pc = &fn->con[addr.val];
-			if (pc->type != CAddr)
-				die("invalid storeh address");
-			if (con)
-				die("storeh: const value to global not supported");
-			/* 全局地址：要同时拿住"基址"和"高字节"，而 scratch 只有 gp。
-			 * 不能 `shri data, data, 8` —— data 在 store 之后可能还有
-			 * 别的使用者（QBE 的 SSA 值允许多次使用）。所以先把 data
-			 * 压到栈上，用它自己的寄存器当基址，最后再恢复 data。
-			 * （全局 16 位变量不常见，多几条指令无所谓；RTmp/RSlot
-			 *   两种常见形式仍然只用 gp，见上面两条分支。） */
-			loadaddr(pc, "gp", f);
-			fprintf(f, "\tsb gp, %s, 0\n", rname[data.val]);
-			fprintf(f, "\taddi sp, sp, -8\n");
-			fprintf(f, "\tsw sp, %s, 0\n", rname[data.val]);
-			loadaddr(pc, rname[data.val], f);
-			fprintf(f, "\tlw gp, sp, 0\n");
-			fprintf(f, "\tshri gp, gp, 8\n");
-			fprintf(f, "\tsb %s, gp, 1\n", rname[data.val]);
-			fprintf(f, "\tlw %s, sp, 0\n", rname[data.val]);
-			fprintf(f, "\taddi sp, sp, 8\n");
-		}
-		break;
-	}
 	case Ostoreb:
+	case Ostoreh:
 	case Ostorew:
 	case Ostorel:
 	{
-		/* Store: sb/sw rs1(base), rs2(data), imm16 */
+		/* Store: sb/sh/sw rs1(base), rs2(data), imm16 */
 		Ref data = i->arg[0];
 		Ref addr = i->arg[1];
+		const char *st = i->op == Ostoreb ? "sb" :
+		                 i->op == Ostoreh ? "sh" : "sw";
 		assert(isreg(data));
 		if (rtype(addr) == RTmp) {
 			assert(isreg(addr));
 			fprintf(f, "\t%s %s, %s, 0\n",
-				i->op == Ostoreb ? "sb" : "sw",
-				rname[addr.val],
-				rname[data.val]);
+				st, rname[addr.val], rname[data.val]);
 		} else if (rtype(addr) == RSlot) {
 			/* Direct store to stack slot (no double indirection).
 			 * 槽位是相对**帧顶 s0** 的（见序言里 s0 的说明），不能用 sp。 */
 			int off = slot(addr, fn);
 			fprintf(f, "\t%s s0, %s, %d\n",
-				i->op == Ostoreb ? "sb" : "sw",
-				rname[data.val], off);
+				st, rname[data.val], off);
 		} else {
 			Con *pc = &fn->con[addr.val];
 			if (pc->type == CAddr) {
@@ -585,58 +432,44 @@ emitins(Ins *i, Fn *fn, FILE *f)
 				 * gp 在 RGLOB 里，寄存器分配器永远不会分配它。 */
 				loadaddr(pc, "gp", f);
 				fprintf(f, "\t%s gp, %s, 0\n",
-					i->op == Ostoreb ? "sb" : "sw",
-					rname[data.val]);
+					st, rname[data.val]);
 			} else {
 				die("invalid store address");
 			}
 		}
 		break;
 	}
-	case Oloaduh:
-		/* 无符号 16 位读（loaduh）—— ISA 没有 lh，见 emit_load16() */
-		assert(isreg(i->to));
-		emit_load16(i->arg[0], i->to.val, fn, f, 0);
-		break;
-	case Oloadsh:
-		/* 有符号 16 位读（loadsh）—— 同样两条 lb + 16→32 符号扩展 */
-		assert(isreg(i->to));
-		emit_load16(i->arg[0], i->to.val, fn, f, 1);
-		break;
 	case Oloadsb:
-		/* 有符号 char 读：lb 是零扩展，必须再补 8→32 符号扩展 */
-		assert(isreg(i->to));
-		emit_load8(i->arg[0], i->to.val, fn, f, 1);
-		break;
 	case Oloadub:
-		/* 无符号 char 读：lb 本身就是零扩展 */
-		assert(isreg(i->to));
-		emit_load8(i->arg[0], i->to.val, fn, f, 0);
-		break;
+	case Oloadsh:
+	case Oloaduh:
 	case Oloadsw:
 	case Oloaduw:
 	case Oload:
 	{
-		/* Load: lb/lw rd(dest), rs1(base), imm16 */
+		/* Load: lbu/lb/lhu/lh/lw rd(dest), rs1(base), imm16 */
 		Ref addr = i->arg[0];
+		const char *ld = i->op == Oloadsb ? "lb"  :
+		                 i->op == Oloadub ? "lbu" :
+		                 i->op == Oloadsh ? "lh"  :
+		                 i->op == Oloaduh ? "lhu" : "lw";
 		assert(isreg(i->to));
 		if (rtype(addr) == RTmp) {
 			assert(isreg(addr));
-			fprintf(f, "\tlw %s, %s, 0\n",
-				rname[i->to.val],
-				rname[addr.val]);
+			fprintf(f, "\t%s %s, %s, 0\n",
+				ld, rname[i->to.val], rname[addr.val]);
 		} else if (rtype(addr) == RSlot) {
 			/* 同上：槽位相对帧顶 s0。 */
 			int off = slot(addr, fn);
-			fprintf(f, "\tlw %s, s0, %d\n",
-				rname[i->to.val], off);
+			fprintf(f, "\t%s %s, s0, %d\n",
+				ld, rname[i->to.val], off);
 		} else {
 			Con *pc = &fn->con[addr.val];
 			if (pc->type == CAddr) {
 				/* 同 Ostore：具名全局的直接读，先把地址载进 gp。 */
 				loadaddr(pc, "gp", f);
-				fprintf(f, "\tlw %s, gp, 0\n",
-					rname[i->to.val]);
+				fprintf(f, "\t%s %s, gp, 0\n",
+					ld, rname[i->to.val]);
 			} else {
 				die("invalid load address");
 			}

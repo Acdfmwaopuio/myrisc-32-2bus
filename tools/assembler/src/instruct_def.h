@@ -96,11 +96,20 @@ typedef enum {
     OPCODE_BGE  = 0x25,
     OPCODE_BLE  = 0x26,
     
+    // 加载家族（2026-10）：0x32 原来是零扩展的 lb，改名为 lbu（语义/编码
+    // 不变，旧二进制兼容）；新的 lb 是有符号字节读，另占 0x33。
     OPCODE_LW   = 0x31,
-    OPCODE_LB   = 0x32,
+    OPCODE_LBU  = 0x32,		// 字节零扩展（原 lb）
+    OPCODE_LB   = 0x33,		// 字节符号扩展（新）
+    OPCODE_LHU  = 0x34,		// 半字零扩展
+    OPCODE_LH   = 0x35,		// 半字符号扩展
     
     OPCODE_SW   = 0x41,
     OPCODE_SB   = 0x42,
+    OPCODE_SH   = 0x43,		// 半字写（低 16 位）
+
+    // 算术右移立即数（QBE 的 sar 常数；ALU 的 OP_SRA）
+    OPCODE_SRAI = 0x19,
     
     OPCODE_IRET = 0x50,
     // 0x52-0x53: CSR 家族。CSR 号 = R[rs2] + sext12(offset)，见 INSN_SEM_CSRR。

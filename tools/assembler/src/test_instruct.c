@@ -49,7 +49,14 @@ TEST(test_opcode_enum) {
     ASSERT(OPCODE_JALR == 0x20, "JALR opcode");
     ASSERT(OPCODE_BEQ  == 0x21, "BEQ opcode");
     ASSERT(OPCODE_LW   == 0x31, "LW opcode");
+    ASSERT(OPCODE_LBU  == 0x32, "LBU opcode（原 lb，编码不变）");
+    ASSERT(OPCODE_LB   == 0x33, "LB opcode（新，有符号）");
+    ASSERT(OPCODE_LHU  == 0x34, "LHU opcode");
+    ASSERT(OPCODE_LH   == 0x35, "LH opcode");
     ASSERT(OPCODE_SW   == 0x41, "SW opcode");
+    ASSERT(OPCODE_SB   == 0x42, "SB opcode");
+    ASSERT(OPCODE_SH   == 0x43, "SH opcode");
+    ASSERT(OPCODE_SRAI == 0x19, "SRAI opcode");
 }
 
 TEST(test_semantics_enum) {
@@ -194,7 +201,8 @@ TEST(test_all_instructions) {
     for (int i = 0; i < 256; i++) {
         if (INSN_VALID(i)) count++;
     }
-    ASSERT(count == 39, "all 39 instructions registered (not 是伪指令，不算 opcode)");
+    // 2026-10 新增 lbu/lb/lhu/lh/sh/srai 后：39 + 5（lbu 是原 lb 改名，不增） = 44
+    ASSERT(count == 44, "all 44 instructions registered (not 是伪指令，不算 opcode)");
 }
 
 TEST(test_auipc) {

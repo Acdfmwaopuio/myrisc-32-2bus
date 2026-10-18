@@ -230,20 +230,20 @@ s0=r12, s1=r13, s2=r14, tp=r15
 
 ### 4.9 字节加载行为
 
-MyRISC-32 的 `lb` 是**零扩展**的（清高 24 位），不是 RV64 那种有符号扩展。有符号字节加载需要软件扩展：
+**2026-10 起有专门的符号加载指令**，不再需要在 ISEL/EMIT 里软件合成：
 
-```c
-// loadsb (有符号字节加载)：
-lb rd, rs1, 0             // rd = zero-extended
-// 软件符号扩展序列，或用 rol + shl/shr 传播符号位
-```
+| 指令 | 语义 |
+|---|---|
+| `lbu rd, rs1, imm16` | 字节零扩展（原 `lb`，编码不变，改名） |
+| `lb  rd, rs1, imm16` | 字节符号扩展（ALU `OP_SEXT8`） |
+| `lhu rd, rs1, imm16` | 半字零扩展 |
+| `lh  rd, rs1, imm16` | 半字符号扩展（ALU `OP_SEXT16`） |
+| `sh  rs1, rs2, imm16` | 半字写 |
+| `srai rd, rs1, imm16` | 算术右移（ALU `OP_SRA`） |
 
-QBE 的 `Oloadsb` 需要处理这个。或者可以绕过——`lb` + `Oextsb` 两步走，让 ISEL 分别处理。
-
-> **已实现**（2026-10）：`emit.c` 的 `emit_load8()` / `emit_sext8()`——
-> `loadsb` = `lb` + 8→32 符号扩展；`extsb` 也改成真正的符号扩展
-> （以前是 `and 0xFF` 零扩展）。plain `char` 在 cproc 里是无符号的，
-> 走 `loadub`/`extub`，保持零扩展。回归：`run_c_ops.sh`（24 项）。
+后端 `emit.c` 的 `Oloadsb/Oloadub/Oloadsh/Oloaduh/Ostoreh/Osar` 都直接发
+对应指令；只剩 `Oextsb/Oextsh`（对寄存器值做符号扩展，没有独立 sext 指令）
+仍用 `shli + 符号位 / sub r0 / or` 合成。回归：`run_c_ops.sh`（24 项）。
 
 ---
 

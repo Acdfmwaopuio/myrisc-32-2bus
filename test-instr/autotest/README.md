@@ -10,7 +10,7 @@
 ```bash
 bash test-instr/autotest/run.sh          # 19 条 I/R 回归
 bash test-instr/autotest/run_muldiv.sh   # 6 条乘除，单独跑
-bash test-instr/autotest/run_mem.sh      # lui / lw / lb / sw / sb，单独跑
+bash test-instr/autotest/run_mem.sh      # lui / lw / lbu / sw / sb，单独跑
 bash test-instr/autotest/run_jmp.sh      # jal / jalr，单独跑
 bash test-instr/autotest/run_br.sh       # 6 条条件分支 × 2 方向，单独跑
 bash test-instr/autotest/run_intr_cpu.sh # 中断（CPU 级：iret 返回地址等），单独跑
@@ -181,46 +181,35 @@ C 版实测 **19398 拍**（汇编版 12560 拍）—— 慢在运行时代码�
 
 #### 后端新增操作：16 位读写 / 符号扩展 / 算术右移（`run_c_ops.sh`）
 
-2026-10 评估 uC/OS-II/III 时发现：C 代码里一出现 `short` 或负数 `>>`
-常数，qbe 后端就会死在 `loaduh` / `loadsh` / `storeh` / `extsh` / `sar`
-上（ISA 只有 `lw/lb/sw/sb` 和**逻辑**右移）。补法是**用现有指令合成**，
-不动 RTL：
+2026-10 给 ISA 补了硬件加载指令（`lbu/lb/lhu/lh/sh`）+ `srai`，QBE 后端
+相应从"软件合成"改成"直接发指令"：
 
-| QBE 操作 | 合成方式 | 说明 |
+| QBE 操作 | 后端生成 | 说明 |
 |---|---|---|
-| `loaduh` | 两条 `lb` + `shli/shri` 归一化 + `shli/or` 拼高字节 | 每个字节 `<<24 >>24` 洗一遍，不依赖 `lb` 的符号/零扩展语义 |
-| `loadsh` | 同 `loaduh`，再 16→32 符号扩展 | `0x8000` 必须变 `0xFFFF8000`；三种地址形式都要覆盖 |
-| `storeh` | 两条 `sb` + `shri 8` 取高字节 | 全局形式要保护 `data` 寄存器（store 之后可能还有使用者） |
-| `extsh` | 符号位 / `sub r0` / `shli 16` / `or` | 原来写成 `shli+shri` 是零扩展，`extsh(0x8000)` 会错 |
-| `loadsb` | `lb` + 8→32 符号扩展 | ISA 的 `lb` 是**零扩展**（见 `doc/abi.md`），signed char 由后端补符号 |
-| `extsb` | 符号位 / `sub r0` / `shli 8` / `or` | 原来合成 `and 0xFF` 是零扩展，`0x80..0xFF` 全错 |
-| `sar`（常数） | `shri` + 符号位 `shri 31 / sub r0 / shli (32-n) / or` | 顺序必须是**先取符号再右移**：`to` 可能和 `src` 同一个寄存器 |
-| `jnz` 常数条件 | 按常数值直接选分支目标 | 原来 `assert(isreg(...))` 在 `jnz 0` 上会挂 |
-| `jnz` 条件在栈槽 | `lw gp, s0, off` 中转一次 | 同上 |
+| `loadub` / `loadsb` | `lbu` / `lb` | 字节零扩展 / 符号扩展 |
+| `loaduh` / `loadsh` | `lhu` / `lh` | 半字零扩展 / 符号扩展 |
+| `storeh` | `sh` | 半字写 |
+| `sar`（常数） | `srai` | 算术右移；变量移位量仍不支持 |
+| `extsb` / `extsh` | 软件合成 | 没有独立 sext 指令，只做在 load 里 |
 
-实现都在 `tools/cproc-qbe-cc/qbe-1.2/myrisc32/`（`emit.c` + `isel.c`）。
-这些都是**能编过但可能算错**的典型，所以 `run_c_ops.sh` 不是"编过就算"，
-而是跑整机仿真逐字核对（24 项）：
+`run_c_ops.sh` 不是"编过就算"，而是跑整机仿真逐字核对（24 项）：
 
 | 判据 | 期望 |
 |---|---|
-| `loaduh` 读 `0x1234` | `0x00001234`（高字节不能符号扩展） |
-| `storeh` 写 `0xABCD` 再读 | `0x0000ABCD` |
-| `-32 >> 3 / 1 / 31 / 0` | `FFFFFFFC / FFFFFFF0 / FFFFFFFF / FFFFFFE0` |
-| `100 >> 3` | `0x0000000C`（正数不能补 1） |
-| `(-32>>4)` 存进 16 位再读 | `0x0000FFFE` |
-| `loadsh`：`-2 / -32768 / 32767` | `FFFFFFFE / FFFF8000 / 00007FFF` |
-| `loadsh` 的栈槽 / 寄存器地址形式 | `FFFFFFFD` / `FFFFFFE0` |
-| `extsh(0x8000)` | `0xFFFF8000` |
-| `storeh` 全局后 data 仍被使用 | 返回值不能被合成破坏（`FFFFFFF9`） |
-| `loadsb`：`-1 / -128 / 指针读` | `FFFFFFFF / FFFFFF80 / FFFFFF80` |
-| `extsb(0x80)` | `0xFFFFFF80` |
-| plain `char 0xA5` | `0x000000A5`（零扩展，不能补 1） |
+| `lbu` 读 `0x1234` 的低字节 | `0x00000034`（高字节不能带进来） |
+| `lb` 读 `0x80 / 0xFF` | `0xFFFFFF80 / 0xFFFFFFFF` |
+| `lh` 读 `0x8000 / 0x7FFF` | `0xFFFF8000 / 0x00007FFF` |
+| `lhu` 读 `0xABCD` | `0x0000ABCD` |
+| `sh` 写 `0xABCD` 再 `lhu` 读 | `0x0000ABCD` |
+| `srai`：`-32 >> {0,1,3,31}` | `FFFFFFE0 / FFFFFFF0 / FFFFFFFC / FFFFFFFF` |
+| `100 >> 3` | `0x0000000C` |
+| `extsb(0x80)` / `extsh(0x8000)` | `0xFFFFFF80` / `0xFFFF8000` |
+| `loadsb/lh` 的三种地址形式 | 全局 / 栈槽 / 寄存器都要覆盖 |
+| `storeh` 全局后 data 仍被使用 | 返回值不能被合成破坏 |
 
-脚本还会静态检查 SSA 里**确实出现了** `loadsh` / `extsh` / `loadsb` / `extsb` / `sar` 的用法，
-以及汇编里的符号扩展序列（`sub gp, r0, gp`、`shri ..., 15`），防止 C 被
-常量折叠成空测试；`c_ops_probe.c` 里相关变量必须写成 `volatile`，
-否则编译期就折没了 —— 这是这类测试最容易踩的空跑陷阱。
+脚本还会静态检查 SSA 里确实出现 `loadsh/extsh/loadsb/extsb`、汇编里确实出现
+`lbu/lb/lhu/lh/sh/srai`（防止 C 被常量折叠成空跑）；`c_ops_probe.c` 里相关
+变量必须 `volatile`，否则编译期就折没了。
 
 `run_owner` 为什么必须绕开 CPU：所有权/违规的用例要精确指定"**同一拍**哪个主机
 访问哪个设备"，用 CPU 跑程序根本构造不出来。它覆盖 9 组用例：
@@ -440,15 +429,15 @@ bash test-instr/autotest/run_muldiv.sh
 bash test-instr/autotest/run_mem.sh
 ```
 
-- `mem.asm`：只用 `addi`/`nop` + 被测的 `lui lw lb sw sb`，不用分支/跳转。
-- `lui/lw/lb` 结果落寄存器；`sw/sb` 由 tb **直接读内存**验证，不经过 `lw`，
+- `mem.asm`：只用 `addi`/`nop` + 被测的 `lui lw lbu sw sb`，不用分支/跳转。
+- `lui/lw/lbu` 结果落寄存器；`sw/sb` 由 tb **直接读内存**验证，不经过 `lw`，
   避免互相掩盖；`lw/lb` 的输入用 `.org 0x200` 预置数据，不依赖 `sw`。
 
 | 指令 | 检查点 | 期望 |
 |------|--------|------|
 | lui  | r3 | `lui r3,0x000F` → 0x0000F000（imm<<12） |
 | lw   | r4 | 读预置字 0x11223344 |
-| lb   | r5 | 读预置字节 0x5A（零扩展） |
+| lbu  | r5 | 读预置字节 0x5A（零扩展） |
 | sw   | mem[0x300] | 0x00001234 |
 | sb   | mem[0x304] | 0x000000A5 |
 
@@ -720,7 +709,7 @@ GPIO 的 **IDR**（引脚真实电平、且已两级同步）而不是 ODR（那
 |------|------|
 | `run.sh`（19 条 I/R） | **19/19 PASS** |
 | `run_muldiv.sh`（6 条乘除） | **6/6 PASS** |
-| `run_mem.sh`（lui/lw/lb/sw/sb） | **5/5 PASS** |
+| `run_mem.sh`（lui/lw/lbu/sw/sb） | **5/5 PASS** |
 | `run_jmp.sh`（jal/jalr） | **9/9 PASS** |
 | `run_br.sh`（6 条条件分支 × 2 方向） | **12/12 PASS** |
 | `run_intr_cpu.sh`（中断进入 + iret 返回 + iret_addr 读写） | **9/9 PASS** |
@@ -761,12 +750,12 @@ mctl_nrst & `i_exec` & `alu_op_mulul` & `mc_wait_alu_done`;   # 等待字：nrst
 
 受影响的 6 个文件：`06-muliu` `07-diviu` `08-remiu` `1B-mulu` `1C-divu` `1D-remu`。
 
-> 提示：将来给 `lw`/`lb`/`sw`/`sb`/分支/jal 等（各自 `end_instruct` 收尾的指令）
+> 提示：将来给 `lw`/`lbu`/`sw`/`sb`/分支/jal 等（各自 `end_instruct` 收尾的指令）
 > 做同样的改造时，也要注意它们是否还有多拍等待、终止字是否会把 pc 多加一次。
 
 ### 访存指令的收尾（已修）
 
-`lw`/`lb` 的最后是「写寄存器」单拍动作，去掉 `mctl_nrst` 直接当终止字即可。
+`lw`/`lbu` 的最后是「写寄存器」单拍动作，去掉 `mctl_nrst` 直接当终止字即可。
 
 `sw`/`sb` 不同：store 字要等 `mc_wait_req_done`，必须**保留 `mctl_nrst`**，
 再补一个占位终止字：

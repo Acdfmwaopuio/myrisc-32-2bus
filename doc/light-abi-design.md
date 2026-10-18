@@ -441,7 +441,7 @@ restore_stub_w0:
 | `asl` / `lsr` | `shli acc, acc, 1` / `shri acc, acc, 1` | 避开真助记符 `shl` |
 | `mul $r` / `div $r` | `mulu acc, acc, $r` / `divu acc, acc, $r` | 累加器乘除 |
 | `jsr $l` / `rts` | `call $l` / `ret` | |
-| `movsb` | `lb acc, 0(x)`<br>`sb acc, 0(y)`<br>`addi x,x,1`<br>`addi y,y,1` | **零占位符**，串操作 |
+| `movsb` | `lbu acc, 0(x)`<br>`sb acc, 0(y)`<br>`addi x,x,1`<br>`addi y,y,1` | **零占位符**，串操作 |
 | `loop $l` | `addi sv, sv, -1`<br>`bneq sv, r0, @$l` | 计数器钉在 `sv` |
 
 ### 6.3 预处理器：反向引用（解锁读改写）

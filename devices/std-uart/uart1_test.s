@@ -114,7 +114,7 @@ main_loop:
         and  a0, a0, t0              // rx_req?
         beq  a0, zero, @main_loop
 
-        lb   a1, -0xC00(zero)        // 读一个字节（一次读=恰好弹出一个）
+        lbu   a1, -0xC00(zero)        // 读一个字节（一次读=恰好弹出一个）
 
         // ---- 收到 'L' / 'l' -> 跑一次环回自测（备选路径）----
         li   t3, 0x4C                // 'L'
@@ -168,7 +168,7 @@ drain:
         lw   a0, -0xBF8(zero)
         and  a0, a0, t0
         beq  a0, zero, @main_loop
-        lb   a0, -0xC00(zero)        // 丢掉
+        lbu   a0, -0xC00(zero)        // 丢掉
         jal  zero, zero, @drain
 
 //-----------------------------------------------------------------------------
@@ -178,7 +178,7 @@ drain:
 // prints：打印 a2 指向的 NUL 结尾字符串。调用方 `call`，返回 `ret`。破坏 a0/a1/a2。
 prints:
 print_loop:
-        lb   a1, 0(a2)
+        lbu   a1, 0(a2)
         beq  a1, zero, @print_done
 print_tx:
         lw   a0, -0xBF8(zero)
@@ -198,7 +198,7 @@ lb_one_drain:
         lw   a0, -0xBF8(zero)
         and  a0, a0, t0
         beq  a0, zero, @lb_one_tx
-        lb   a0, -0xC00(zero)
+        lbu   a0, -0xC00(zero)
         jal  zero, zero, @lb_one_drain
 lb_one_tx:
         lw   a0, -0xBF8(zero)
@@ -218,7 +218,7 @@ lb_one_wait:
         jalr zero, s2, 0
 
 lb_one_got:
-        lb   a0, -0xC00(zero)
+        lbu   a0, -0xC00(zero)
         bneq a0, a1, @lb_one_bad
         li   t3, 0
         jalr zero, s2, 0

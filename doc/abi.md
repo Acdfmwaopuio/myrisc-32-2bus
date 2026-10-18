@@ -20,10 +20,15 @@
 ## 指令格式
 
 ```
-lw rd, rs1, imm16    ; rd = MEM[rs1 + imm16]
-sw rs1, rs2, imm16   ; MEM[rs1 + imm16] = rs2
-lb rd, rs1, imm16    ; rd = zext(MEM[rs1 + imm16])   ; 0x00..0xFF（零扩展）
-sb rs1, rs2, imm16   ; MEM[rs1 + imm16] = rs2 (低 8 位)
+lw  rd, rs1, imm16   ; rd = MEM[rs1 + imm16]（32 位）
+lbu rd, rs1, imm16   ; rd = zext(MEM[...])，0x00..0xFF（零扩展字节）
+lb  rd, rs1, imm16   ; rd = sext(MEM[...])，0x80..0xFF 扩成 0xFFFFFFxx
+lhu rd, rs1, imm16   ; rd = zext(MEM[...])，0x0000..0xFFFF（零扩展半字）
+lh  rd, rs1, imm16   ; rd = sext(MEM[...])，0x8000..0xFFFF 扩成 0xFFFFxxxx
+sw  rs1, rs2, imm16  ; MEM[rs1 + imm16] = rs2（32 位）
+sb  rs1, rs2, imm16  ; MEM[rs1 + imm16] = rs2 的低 8 位
+sh  rs1, rs2, imm16  ; MEM[rs1 + imm16] = rs2 的低 16 位
+srai rd, rs1, imm16  ; rd = $signed(rs1) >>> (imm16 & 31)（算术右移）
 li rd, imm           ; rd = sign_ext(imm16) (汇编器伪指令)
 mv rd, rs            ; rd = rs
 addi rd, rs, imm12   ; rd = rs + imm12
@@ -266,7 +271,7 @@ print:                 ; void print(char *str)
 _L1:
     mv   a1, a0        ; a1 = p = str
     addi a0, a0, 1     ; str++
-    lb   a1, a1, 0     ; a1 = *p
+    lbu  a1, a1, 0     ; a1 = *p（char 是 unsigned，用 lbu 零扩展）
     beq  a1, zero, @_L3
     addi a2, zero, -0x0C00 ; uart_dev DATA（0xFFFF_F400，从 r0 负偏移）
     sb   a2, a1, 0         ; *uart1_data = a1
@@ -359,8 +364,13 @@ main:
 ```
 lw   rd, rs1, imm16     ; load word
 sw   rs1, rs2, imm16    ; store word
-lb   rd, rs1, imm16     ; load byte
+lbu  rd, rs1, imm16     ; load byte（零扩展）
+lb   rd, rs1, imm16     ; load byte（符号扩展）
+lhu  rd, rs1, imm16     ; load half（零扩展）
+lh   rd, rs1, imm16     ; load half（符号扩展）
 sb   rs1, rs2, imm16    ; store byte
+sh   rs1, rs2, imm16    ; store half
+srai rd, rs1, imm16     ; arithmetic shift right
 addi rd, rs1, imm12     ; add immediate
 subi rd, rs1, imm12     ; sub immediate
 jalr rd, rs1, imm12     ; jump-and-link register

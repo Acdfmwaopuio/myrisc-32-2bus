@@ -1,5 +1,5 @@
 //=============================================================================
-// c_ops_tb.v -- 编译器后端新增操作（loaduh / loadsh / storeh / extsh / sar）的整机语义测试
+// c_ops_tb.v -- 编译器后端/新 ISA 指令（lbu/lb/lhu/lh/sh/srai + extsb/extsh）的整机语义测试
 //
 //   bash test-instr/autotest/run_c_ops.sh
 //

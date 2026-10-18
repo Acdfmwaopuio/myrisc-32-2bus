@@ -90,13 +90,21 @@ const InsnRecord g_insn_records[256] = {
     [OPCODE_BGE]  = { "bge",  INSN_SEM_BRANCH },
     [OPCODE_BLE]  = { "ble",  INSN_SEM_BRANCH },
     
-    // 0x31-0x32: 加载指令（复用 I-type 格式）
+    // 0x31-0x35: 加载指令（复用 I-type 格式）
+    //   0x32 原语义就是零扩展，改名 lbu 以免和新的有符号 lb 混淆。
     [OPCODE_LW]   = { "lw",   INSN_SEM_LOAD },
+    [OPCODE_LBU]  = { "lbu",  INSN_SEM_LOAD },
     [OPCODE_LB]   = { "lb",   INSN_SEM_LOAD },
+    [OPCODE_LHU]  = { "lhu",  INSN_SEM_LOAD },
+    [OPCODE_LH]   = { "lh",   INSN_SEM_LOAD },
     
-    // 0x41-0x42: 存储指令（复用 SW-type 格式）
+    // 0x41-0x43: 存储指令（复用 SW-type 格式）
     [OPCODE_SW]   = { "sw",   INSN_SEM_STORE },
     [OPCODE_SB]   = { "sb",   INSN_SEM_STORE },
+    [OPCODE_SH]   = { "sh",   INSN_SEM_STORE },
+
+    // 0x19: 算术右移立即数（I-type；移位量取低 5 位）
+    [OPCODE_SRAI] = { "srai", INSN_SEM_ALU_I },
     
     // 0x50: 特殊指令
     [OPCODE_IRET] = { "iret", INSN_SEM_ZERO },

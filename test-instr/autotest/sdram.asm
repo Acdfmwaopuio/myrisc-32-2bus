@@ -4,7 +4,7 @@
 // 为什么要这条：设备本身已在 devices/sdram/ 里单独测过（正例 + 6 负例），
 //   但"接进 SoC"要验的是**另外三件事**：
 //     1) 北桥译码：0x0080_0000 必须落到设备 11（8 处拼接里漏一处就会错位）
-//     2) 窗口语义端到端：CPU 的非对齐 lw/sw/lb/sb 由设备侧保证（cpu_2bus_ver.v
+//     2) 窗口语义端到端：CPU 的非对齐 lw/sw/lbu/sb 由设备侧保证（cpu_2bus_ver.v
 //        只按 req_byte_en 掩码、不做移位，移位必须在设备里做）
 //     3) 配置口（设备 12，0xFFFF_E800）能读，且 RAM/MMIO 没被踩
 //
@@ -12,14 +12,14 @@
 //   期望值由 sdram_tb.v 从**颗粒模型内部阵列**（独立裁判）算出来比对。
 //   自己算期望值等于拿被测对象当裁判（device 那套测试里踩过这个坑）。
 //
-// 只用 addi/lw/lb/sw/sb/lui/nop（不碰分支/jal，与其它 autotest 一致）。
+// 只用 addi/lw/lbu/sw/sb/lui/nop（不碰分支/jal，与其它 autotest 一致）。
 // 结束标志：r15 = 0xAA（marker），tb 见到再采样。
 //
 // 结果存放（tb 按这张表读 RAM）：
 //   0x100..0x10C  对齐读回的 4 个字
 //   0x110/0x114   非对齐 lw（off=1 / off=2）读回的原值
-//   0x118         非对齐 lb（off=1）读回的原值
-//   0x11C         非对齐 sb 后 lb 读回的原值
+//   0x118         非对齐 lbu（off=1）读回的原值
+//   0x11C         非对齐 sb 后 lbu 读回的原值
 //   0x120         非对齐 sb 所在那个字的整字读回
 //   0x124         SDRAM 配置口 +0x00 = REF_PERIOD
 //   0x128         SDRAM 配置口 +0x08 = STATUS
@@ -70,19 +70,19 @@ start:
     addi  r2, r0, 0x0E3F
     sw    r2, 0x01B(r10)          // off=3：覆盖 0x1B..0x1E
 
-    // ---- [4] 非对齐读：lw（off=1 / off=2）与 lb（off=1）----
+    // ---- [4] 非对齐读：lw（off=1 / off=2）与 lbu（off=1）----
     //     期望值由 tb 用"颗粒阵列里 A/B 两个字按窗口定义拼"算出来
     lw    r3, 0x011(r10)
     sw    r3, 0x110(r0)
     lw    r3, 0x016(r10)
     sw    r3, 0x114(r0)
-    lb    r3, 0x011(r10)          // byte_en=0x1（微码常量）+ 地址带 off
+    lbu    r3, 0x011(r10)          // byte_en=0x1（微码常量）+ 地址带 off
     sw    r3, 0x118(r0)
 
     // ---- [5] 非对齐单字节写（sb at off=1）+ 读回 ----
     addi  r4, r0, 0x0005
     sb    r4, 0x009(r10)          // 只写字节 0x09（= 字 0x08 的第 1 字节）
-    lb    r4, 0x009(r10)
+    lbu    r4, 0x009(r10)
     sw    r4, 0x11C(r0)
     lw    r4, 0x008(r10)          // 整字读回：只有那一个字节该变
     sw    r4, 0x120(r0)

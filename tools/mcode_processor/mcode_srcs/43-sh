@@ -1,0 +1,8 @@
+//sh rs1 rs2 sximm16 —— 半字写（低 16 位）
+//等内存就绪
+mctl_nrst & `mc_wait_req_ready`
+//生成偏移地址到data_temp[0]
+mctl_nrst & `calc_data_offset_rdr`
+//写数据rd2到mem[rd1+offset]（byte_en=0b0011）
+mctl_nrst & `alu_op_nop` & `abus_sel_dtmp0` & `bbus_sel_rd2` & `mem_store` & req_valid & `mc_wait_req_done` & `req_byen_word`
+`do_nothing`  // 占位终止字：等完这拍让 mpc 回 IF

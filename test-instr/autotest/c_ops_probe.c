@@ -1,14 +1,14 @@
 /*=============================================================================
  * c_ops_probe.c -- 后端新增操作的**语义自检**（不是"能编过"就算）
  *
- * 被测的五样东西（都是 2026-10 为跑 uC/OS-II/III 补的）：
- *   1. `unsigned short` 读：QBE 的 loaduh（ISA 没有 lh，后端用两条 lb 拼）
- *   2. `short` 读（有符号）：QBE 的 loadsh（同上 + 16→32 符号扩展）
- *   3. 16 位写：QBE 的 storeh（ISA 没有 sh，后端用两条 sb 拆）
- *   4. `signed char` 读 / 8→32 扩展：loadsb / extsb
- *      （ISA 的 lb 是**零扩展**，signed char 必须由后端补符号位）
- *   5. 16→32 符号扩展：QBE 的 extsh（ISA 只有逻辑右移，后端补符号位）
- *   6. 有符号整数 `>>` 常数：QBE 的 sar（ISA 只有逻辑右移，后端补符号位）
+ * 被测的东西（2026-10：ISA 补了 lbu/lb/lhu/lh/sh/srai 硬件指令）：
+ *   1. `unsigned short` 读：QBE 的 loaduh -> `lhu`
+ *   2. `short` 读（有符号）：QBE 的 loadsh -> `lh`
+ *   3. 16 位写：QBE 的 storeh -> `sh`
+ *   4. `signed char` 读 / 8→32 扩展：loadsb -> `lb`；extsb 仍软件合成
+ *   5. 16→32 符号扩展：QBE 的 extsh（没有独立 sext 指令，仍软件合成）
+ *   6. 有符号整数 `>>` 常数：QBE 的 sar -> `srai`
+ *   7. plain char 零扩展：loadub -> `lbu`
  *
  * 为什么必须有这个测试
  * --------------------

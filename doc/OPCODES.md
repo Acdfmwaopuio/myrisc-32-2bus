@@ -44,10 +44,15 @@
 | 0x25 | bge | BRANCH | SW-type | 3 | |
 | 0x26 | ble | BRANCH | SW-type | 3 | |
 | 0x2F | jal | JUMP | I-type | 3 | |
+| 0x19 | srai | ALU_I | I-type | 3 | 算术右移，移位量取低 5 位（ALU `OP_SRA`） |
 | 0x31 | lw | LOAD | I-type | 3 | |
-| 0x32 | lb | LOAD | I-type | 3 | |
+| 0x32 | lbu | LOAD | I-type | 3 | **原 `lb` 改名，语义/编码不变**：字节零扩展 |
+| 0x33 | lb | LOAD | I-type | 3 | 字节符号扩展（ALU `OP_SEXT8`） |
+| 0x34 | lhu | LOAD | I-type | 3 | 半字零扩展 |
+| 0x35 | lh | LOAD | I-type | 3 | 半字符号扩展（ALU `OP_SEXT16`） |
 | 0x41 | sw | STORE | SW-type | 3 | |
 | 0x42 | sb | STORE | SW-type | 3 | |
+| 0x43 | sh | STORE | SW-type | 3 | 半字写（低 16 位） |
 | 0x50 | iret | ZERO | — | 0 | |
 | 0x52 | csrr | CSRR | CSR | 3 | 读 CSR：`rd = csr[R[rs2] + sext12(offset)]` |
 | 0x53 | csrrw | CSRRW | CSR | 4 | 读写 CSR：`rd = csr[a]`，`csr[a] = R[rs1]`（`a = R[rs2] + sext12(offset)`）|
@@ -56,7 +61,7 @@
 ## 说明
 
 - `nor` 占用 `0x1F`（原 `not` 的槽位），微码见
-  `tools/mcode_processor/mcode_srcs/1F-nor`；`0x19` 现在已空闲。
+  `tools/mcode_processor/mcode_srcs/1F-nor`；`0x19` 现在是 `srai`。
 - `auipc`（`0x09`，2026-10-06 加）**和 `lui` 编码逐位同形**
   （`opcode[7:0] | rd[11:8] | uimm20[31:12]`），区别只在语义：`lui` 是
   `rd = imm20<<12`，`auipc` 是 `rd = CUR_PC + (imm20<<12)`。
