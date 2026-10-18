@@ -329,6 +329,30 @@ test_error_handling() {
     expect_fail "操作数不足报错" "错误" -i ${asm_test_prefix}/_err_ops.asm -o /dev/null -f hex
     echo '.org notanumber' > ${asm_test_prefix}/_err_org.asm
     expect_fail ".org 无效参数" "错误" -i ${asm_test_prefix}/_err_org.asm -o /dev/null -f hex
+
+    # ---- 16 位立即数越界必须报错（2026-10-18 起）----
+    # 以前是 (int16_t) 强转：li 65535 -> addi -1（掩码失效）、li 70000 -> 4464，
+    # 汇编成功但运行结果不对。这里把三条典型路径都钉住。
+    echo 'li r7, 65535' > ${asm_test_prefix}/_err_imm_li.asm
+    expect_fail "li 65535 越界报错" "超出 16 位有符号范围" \
+        -i ${asm_test_prefix}/_err_imm_li.asm -o /dev/null -f hex
+    echo 'li r9, 70000' > ${asm_test_prefix}/_err_imm_li2.asm
+    expect_fail "li 70000 越界报错" "超出 16 位有符号范围" \
+        -i ${asm_test_prefix}/_err_imm_li2.asm -o /dev/null -f hex
+    echo 'addi r1, r0, 0x8000' > ${asm_test_prefix}/_err_imm_addi.asm
+    expect_fail "addi 0x8000 越界报错" "超出 16 位有符号范围" \
+        -i ${asm_test_prefix}/_err_imm_addi.asm -o /dev/null -f hex
+    echo 'lw r1, r2, 70000' > ${asm_test_prefix}/_err_imm_lw.asm
+    expect_fail "lw 偏移 70000 越界报错" "超出 16 位有符号范围" \
+        -i ${asm_test_prefix}/_err_imm_lw.asm -o /dev/null -f hex
+
+    # 边界值必须仍然合法：-32768 / 32767 / 负的十六进制
+    echo 'li r1, -32768
+    li r2, 32767
+    li r3, -0x1000
+    andi r4, r3, 0xFF' > ${asm_test_prefix}/_ok_imm_edge.asm
+    expect_ok "16 位立即数边界值合法" \
+        -i ${asm_test_prefix}/_ok_imm_edge.asm -o /dev/null -f hex
 }
 
 # `label + N` —— 重定位带 addend。

@@ -366,6 +366,28 @@ static bool handle_sem_alu_r(Parser *p, uint8_t opcode, uint32_t *instr, size_t 
     return true;
 }
 
+// 16 位立即数范围校验（有符号）。
+//
+// 历史：这几个入口以前都是 `(int16_t)tok->value.imm_val` 直接强转，
+// 越界值会被**静默截断**，而且截断后还按 16 位符号扩展：
+//     li  r7, 65535   -> addi r7, r0, -1      （0xFFFF -> -1，掩码失效）
+//     li  r9, 70000   -> addi r9, r0, 4464    （只留低 16 位）
+//     lw  r1, r2, 65536 -> 偏移变成 0
+// 汇编"成功"、运行结果不对，且不会有任何提示 —— 这类 bug 最难查。
+// 现在直接报错；合法写法是 -32768..32767（想表达 0x8000..0xFFFF 的位模式
+// 请写负数：本机 ISA 的立即数是符号扩展的，写 -1 而不是 0xFFFF）。
+static bool check_imm16(int64_t v, size_t line) {
+    if (v < -32768 || v > 32767) {
+        fprintf(stderr,
+                "错误：立即数 %lld 超出 16 位有符号范围 [-32768, 32767] (行 %zu)\n"
+                "      提示：0x8000..0xFFFF 这类位模式请写成负数（如 -1 而不是 0xFFFF）；\n"
+                "            更大的常量请用 lui + addi（或 li 的调用方自行拆）\n",
+                (long long)v, line);
+        return false;
+    }
+    return true;
+}
+
 // I-type ALU 指令：addi, shli, srai, subi (及 jalr/load)
 static bool handle_sem_alu_i(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
     uint8_t rd, rs1;
@@ -435,6 +457,7 @@ static bool handle_sem_alu_i(Parser *p, uint8_t opcode, uint32_t *instr, size_t 
             break;
         }
         case TOK_IMM: {
+            if (!check_imm16(tok->value.imm_val, line)) return false;
             imm = (int16_t)tok->value.imm_val;
             advance(p);
             break;
@@ -495,6 +518,7 @@ static bool parse_offset(Parser *p, int16_t *imm, bool lo12_labels, size_t line)
             return true;
         }
         case TOK_IMM:
+            if (!check_imm16(tok->value.imm_val, line)) return false;
             *imm = (int16_t)tok->value.imm_val;
             advance(p);
             return true;
@@ -644,6 +668,7 @@ static bool handle_sem_branch(Parser *p, uint8_t opcode, uint32_t *instr, size_t
             imm = 0;
             break;
         case OP_IMM:
+            if (!check_imm16(operand.imm_val, line)) return false;
             imm = (int16_t)operand.imm_val;
             break;
     }
