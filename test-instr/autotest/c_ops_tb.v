@@ -1,16 +1,16 @@
 //=============================================================================
-// c_ops_tb.v -- 编译器后端新增操作（loaduh / storeh / sar）的整机语义测试
+// c_ops_tb.v -- 编译器后端新增操作（loaduh / loadsh / storeh / extsh / sar）的整机语义测试
 //
 //   bash test-instr/autotest/run_c_ops.sh
 //
 // 它验的是"**算得对**"，不是"编得过"：
-//   程序（c_ops_probe.c，经 cproc → qbe → 汇编器）把 8 个结果字写在 block0
+//   程序（c_ops_probe.c，经 cproc → qbe → 汇编器）把 17 个结果字写在 block0
 //   的 0x1000，末尾往 0x0FFC 写 0xC0DE；本 tb 等 done magic，然后逐字核对。
 //
 //   判据表与 c_ops_probe.c 头部一一对应。
 //
 // 为什么要跑整个 SoC 而不是只看汇编：
-//   16 位读写/算术右移的错法都是"静默算错"（符号扩展、符号位填充），
+//   16 位读写/符号扩展/算术右移的错法都是"静默算错"（符号扩展、符号位填充），
 //   汇编看起来完全正常。只有真跑一遍才能抓住。
 //
 // 完成标志：C 设不了 r15，所以用 0x0FFC 的 done magic（沿用 dma_e2e 的约定）。
@@ -37,14 +37,23 @@ module c_ops_tb;
    localparam [31:0] DONE_MAGIC = 32'h0000_C0DE;
    localparam integer DONE_IDX  = (32'h0FFC >> 2);
 
-   localparam integer R_LOADUH   = 0,
-                      R_STOREH   = 1,
-                      R_SAR3     = 2,
-                      R_SAR1     = 3,
-                      R_SAR31    = 4,
-                      R_SAR0     = 5,
-                      R_POSSHIFT = 6,
-                      R_ROUND    = 7;
+   localparam integer R_LOADUH     = 0,
+                      R_STOREH     = 1,
+                      R_SAR3       = 2,
+                      R_SAR1       = 3,
+                      R_SAR31      = 4,
+                      R_SAR0       = 5,
+                      R_POSSHIFT   = 6,
+                      R_ROUND      = 7,
+                      R_LOADSH_NEG = 8,
+                      R_LOADSH_MIN = 9,
+                      R_LOADSH_MAX = 10,
+                      R_STOREH_NEG = 11,
+                      R_LOADSH_LOC = 12,
+                      R_LOADSH_PTR = 13,
+                      R_EXTSH      = 14,
+                      R_S16_SAR    = 15,
+                      R_STOREH_KEEP = 16;
 
    function [31:0] rword;
       input integer i;
@@ -83,7 +92,7 @@ module c_ops_tb;
 
    // ---- 主流程 ----
    initial begin
-      $display("=== c_ops: 后端新操作（loaduh / storeh / sar）语义测试 ===");
+      $display("=== c_ops: 后端新操作（loaduh / loadsh / storeh / extsh / sar）语义测试 ===");
 
       cyc = 0;
       while ((soc.mem.ram.mem[DONE_IDX] !== DONE_MAGIC) && (cyc < 200000)) begin
@@ -103,6 +112,10 @@ module c_ops_tb;
       $display("  结果字: %h %h %h %h %h %h %h %h",
                rword(0), rword(1), rword(2), rword(3),
                rword(4), rword(5), rword(6), rword(7));
+      $display("          %h %h %h %h %h %h %h %h",
+               rword(8), rword(9), rword(10), rword(11),
+               rword(12), rword(13), rword(14), rword(15));
+      $display("          %h", rword(16));
 
       //====================================================================
       $display("-- A. loaduh（无符号 16 位读）--");
@@ -130,6 +143,48 @@ module c_ops_tb;
       //====================================================================
       chk("D.round", rword(R_ROUND) === 32'h0000_FFFE,
           "(-32>>4) = 0xFFFFFFFE，截 16 位后读回 0x0000FFFE");
+
+      //====================================================================
+      $display("-- E. loadsh（有符号 16 位读，全局地址）--");
+      //====================================================================
+      chk("E.neg", rword(R_LOADSH_NEG) === 32'hFFFF_FFFE,
+          "short -2     -> 0xFFFFFFFE（bit15 要扩到高 16 位）");
+      chk("E.min", rword(R_LOADSH_MIN) === 32'hFFFF_8000,
+          "short -32768 -> 0xFFFF8000（0x8000 最容易错成 0x00008000）");
+      chk("E.max", rword(R_LOADSH_MAX) === 32'h0000_7FFF,
+          "short 32767  -> 0x00007FFF（正数不能补 1）");
+
+      //====================================================================
+      $display("-- F. storeh 负数 + loadsh（16 位往返）--");
+      //====================================================================
+      chk("F.neg", rword(R_STOREH_NEG) === 32'hFFFF_FFE0,
+          "写 -32 读回 0xFFFFFFE0");
+
+      //====================================================================
+      $display("-- G. loadsh 的另外两种地址形式 --");
+      //====================================================================
+      chk("G.slot", rword(R_LOADSH_LOC) === 32'hFFFF_FFFD,
+          "栈槽局部 short -3 -> 0xFFFFFFFD（RSlot 地址）");
+      chk("G.ptr",  rword(R_LOADSH_PTR) === 32'hFFFF_FFE0,
+          "通过指针读 short -32 -> 0xFFFFFFE0（RTmp 地址）");
+
+      //====================================================================
+      $display("-- H. extsh（int -> short -> int，符号扩展）--");
+      //====================================================================
+      chk("H.extsh", rword(R_EXTSH) === 32'hFFFF_8000,
+          "extsh(0x00008000) = 0xFFFF8000");
+
+      //====================================================================
+      $display("-- I. 负 short 参与算术 --");
+      //====================================================================
+      chk("I.sar", rword(R_S16_SAR) === 32'hFFFF_FFF0,
+          "-32 >> 1 = -16 = 0xFFFFFFF0（先 loadsh 再 sar）");
+
+      //====================================================================
+      $display("-- J. storeh 全局后 data 仍被使用 --");
+      //====================================================================
+      chk("J.keep", rword(R_STOREH_KEEP) === 32'hFFFF_FFF9,
+          "keep_s16(-7) 返回 -7（storeh 合成不能就地改掉 data）");
 
       //====================================================================
       if (nfail == 0)

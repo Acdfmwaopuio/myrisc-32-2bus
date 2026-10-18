@@ -248,6 +248,64 @@ fixmem(Ref *pr, Fn *fn, FILE *f)
 	}
 }
 
+
+/*
+ * 16 位读的公共合成（loaduh / loadsh 共用）—— ISA 没有 lh，用两条 lb：
+ *
+ *   lb   gp, base, off+1     高字节（先读高字节：若 to == base，第二条 lb
+ *   lb   to, base, off       低字节   才覆盖基址，基址只在这条里"读后写"）
+ *   to = (to << 24) >> 24    两个字节都归一到 8 位（不依赖 lb 是符号扩展
+ *   gp = (gp << 24) >> 24    还是零扩展 —— 两种硬件语义下结果都一样）
+ *   gp = gp << 8
+ *   to = to | gp
+ *
+ * sign=1（loadsh）再做一次 16→32 符号扩展：
+ *   gp = to >> 15            取 bit15 当符号
+ *   gp = -gp                 0 或 0xFFFFFFFF
+ *   gp = gp << 16            0 或 0xFFFF0000
+ *   to = to | gp
+ *
+ * gp 是 RGLOB 里的 scratch，寄存器分配器永远不会分配它。
+ */
+static void
+emit_load16(Ref addr, int to, Fn *fn, FILE *f, int sign)
+{
+	char *rt = rname[to];
+
+	if (rtype(addr) == RTmp) {
+		assert(isreg(addr));
+		/* 先高后低：to 可能与 addr 是同一个寄存器 */
+		fprintf(f, "\tlb gp, %s, 1\n", rname[addr.val]);
+		fprintf(f, "\tlb %s, %s, 0\n", rt, rname[addr.val]);
+	} else if (rtype(addr) == RSlot) {
+		int64_t off = slot(addr, fn);
+		fprintf(f, "\tlb gp, s0, %"PRId64 "\n", off + 1);
+		fprintf(f, "\tlb %s, s0, %"PRId64 "\n", rt, off);
+	} else {
+		Con *pc = &fn->con[addr.val];
+		if (pc->type != CAddr)
+			die("invalid load16 address");
+		/* 具名全局：地址先载进 gp；to 是临时寄存器，不会与 gp 相同 */
+		loadaddr(pc, "gp", f);
+		fprintf(f, "\tlb %s, gp, 0\n", rt);
+		fprintf(f, "\tlb gp, gp, 1\n");
+	}
+
+	fprintf(f, "\tshli %s, %s, 24\n", rt, rt);
+	fprintf(f, "\tshri %s, %s, 24\n", rt, rt);
+	fprintf(f, "\tshli gp, gp, 24\n");
+	fprintf(f, "\tshri gp, gp, 24\n");
+	fprintf(f, "\tshli gp, gp, 8\n");
+	fprintf(f, "\tor %s, %s, gp\n", rt, rt);
+
+	if (sign) {
+		fprintf(f, "\tshri gp, %s, 15\n", rt);
+		fprintf(f, "\tsub gp, r0, gp\n");
+		fprintf(f, "\tshli gp, gp, 16\n");
+		fprintf(f, "\tor %s, %s, gp\n", rt, rt);
+	}
+}
+
 static void
 emitins(Ins *i, Fn *fn, FILE *f)
 {
@@ -425,11 +483,22 @@ emitins(Ins *i, Fn *fn, FILE *f)
 				die("invalid storeh address");
 			if (con)
 				die("storeh: const value to global not supported");
+			/* 全局地址：要同时拿住"基址"和"高字节"，而 scratch 只有 gp。
+			 * 不能 `shri data, data, 8` —— data 在 store 之后可能还有
+			 * 别的使用者（QBE 的 SSA 值允许多次使用）。所以先把 data
+			 * 压到栈上，用它自己的寄存器当基址，最后再恢复 data。
+			 * （全局 16 位变量不常见，多几条指令无所谓；RTmp/RSlot
+			 *   两种常见形式仍然只用 gp，见上面两条分支。） */
 			loadaddr(pc, "gp", f);
 			fprintf(f, "\tsb gp, %s, 0\n", rname[data.val]);
-			fprintf(f, "\tshri gp, %s, 8\n", rname[data.val]);
-			loadaddr(pc, "gp", f);	/* 基址被 shri 用掉了，重算 */
-			fprintf(f, "\tsb gp, gp, 1\n");
+			fprintf(f, "\taddi sp, sp, -8\n");
+			fprintf(f, "\tsw sp, %s, 0\n", rname[data.val]);
+			loadaddr(pc, rname[data.val], f);
+			fprintf(f, "\tlw gp, sp, 0\n");
+			fprintf(f, "\tshri gp, gp, 8\n");
+			fprintf(f, "\tsb %s, gp, 1\n", rname[data.val]);
+			fprintf(f, "\tlw %s, sp, 0\n", rname[data.val]);
+			fprintf(f, "\taddi sp, sp, 8\n");
 		}
 		break;
 	}
@@ -474,48 +543,15 @@ emitins(Ins *i, Fn *fn, FILE *f)
 		break;
 	}
 	case Oloaduh:
-	{
-		/* 16 位无符号读（loaduh）—— ISA 没有 lh，拆成两条 lb +
-		 * 零扩展/拼接：
-		 *   lb  to, base, off        （低字节，符号扩展）
-		 *   lb  gp, base, off+1      （高字节，符号扩展）
-		 *   to = (to << 24) >> 24    （零扩展到 8 位）
-		 *   gp = (gp << 24) >> 24
-		 *   gp = gp << 8
-		 *   to = to | gp
-		 * gp 当暂存（RGLOB，分配器不会分配）。
-		 */
-		Ref addr = i->arg[0];
+		/* 无符号 16 位读（loaduh）—— ISA 没有 lh，见 emit_load16() */
 		assert(isreg(i->to));
-		if (rtype(addr) == RTmp) {
-			assert(isreg(addr));
-			fprintf(f, "\tlb %s, %s, 0\n",
-				rname[i->to.val], rname[addr.val]);
-			fprintf(f, "\tlb gp, %s, 1\n", rname[addr.val]);
-		} else if (rtype(addr) == RSlot) {
-			int64_t off = slot(addr, fn);
-			fprintf(f, "\tlb %s, s0, %"PRId64 "\n",
-				rname[i->to.val], off);
-			fprintf(f, "\tlb gp, s0, %"PRId64 "\n", off + 1);
-		} else {
-			Con *pc = &fn->con[addr.val];
-			if (pc->type != CAddr)
-				die("invalid loaduh address");
-			loadaddr(pc, "gp", f);
-			fprintf(f, "\tlb %s, gp, 0\n", rname[i->to.val]);
-			fprintf(f, "\tlb gp, gp, 1\n");
-		}
-		fprintf(f, "\tshli %s, %s, 24\n",
-			rname[i->to.val], rname[i->to.val]);
-		fprintf(f, "\tshri %s, %s, 24\n",
-			rname[i->to.val], rname[i->to.val]);
-		fprintf(f, "\tshli gp, gp, 24\n");
-		fprintf(f, "\tshri gp, gp, 24\n");
-		fprintf(f, "\tshli gp, gp, 8\n");
-		fprintf(f, "\tor %s, %s, gp\n",
-			rname[i->to.val], rname[i->to.val]);
+		emit_load16(i->arg[0], i->to.val, fn, f, 0);
 		break;
-	}
+	case Oloadsh:
+		/* 有符号 16 位读（loadsh）—— 同样两条 lb + 16→32 符号扩展 */
+		assert(isreg(i->to));
+		emit_load16(i->arg[0], i->to.val, fn, f, 1);
+		break;
 	case Oloadsw:
 	case Oloaduw:
 	case Oloadsb:
@@ -746,9 +782,20 @@ emitins(Ins *i, Fn *fn, FILE *f)
 		emitf("and %=, %0, gp", i, fn, f);
 		break;
 	case Oextsh:
-		/* shli rd, rs, 16 + shri rd, rd, 16 */
-		emitf("shli %=, %0, 16", i, fn, f);
-		emitf("shri %=, %=, 16", i, fn, f);
+		/* 16→32 符号扩展。原实现是 shli 16 + shri 16 = **零扩展**，
+		 * 对 0x8000..0xFFFF 是错的（extsh(0x8000) 应为 0xFFFF8000）。
+		 * 合成：rt = (rt << 16)；符号位 bit31 → gp = 0 或 -1；
+		 *       gp <<= 16；rt = (rt >> 16) | gp。 */
+		{
+			char *rt = rname[i->to.val];
+			assert(isreg(i->to));
+			fprintf(f, "\tshli %s, %s, 16\n", rt, rt);
+			fprintf(f, "\tshri gp, %s, 31\n", rt);
+			fprintf(f, "\tsub gp, r0, gp\n");
+			fprintf(f, "\tshli gp, gp, 16\n");
+			fprintf(f, "\tshri %s, %s, 16\n", rt, rt);
+			fprintf(f, "\tor %s, %s, gp\n", rt, rt);
+		}
 		break;
 	case Oextuh:
 		/* 同样没有 `andi ...,0xFFFF`。注意 `li t0, 0xFFFF` 会被 addi 按

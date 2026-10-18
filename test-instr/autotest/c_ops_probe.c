@@ -1,10 +1,12 @@
 /*=============================================================================
  * c_ops_probe.c -- 后端新增操作的**语义自检**（不是"能编过"就算）
  *
- * 被测的三样东西（都是 2026-10 为跑 uC/OS-II/III 补的）：
+ * 被测的五样东西（都是 2026-10 为跑 uC/OS-II/III 补的）：
  *   1. `unsigned short` 读：QBE 的 loaduh（ISA 没有 lh，后端用两条 lb 拼）
- *   2. `unsigned short` 写：QBE 的 storeh（ISA 没有 sh，后端用两条 sb 拆）
- *   3. 有符号整数 `>>` 常数：QBE 的 sar（ISA 只有逻辑右移，后端补符号位）
+ *   2. `short` 读（有符号）：QBE 的 loadsh（同上 + 16→32 符号扩展）
+ *   3. 16 位写：QBE 的 storeh（ISA 没有 sh，后端用两条 sb 拆）
+ *   4. 16→32 符号扩展：QBE 的 extsh（ISA 只有逻辑右移，后端补符号位）
+ *   5. 有符号整数 `>>` 常数：QBE 的 sar（ISA 只有逻辑右移，后端补符号位）
  *
  * 为什么必须有这个测试
  * --------------------
@@ -23,6 +25,15 @@
  *   +0x14  sar -32>>0   期望 0xFFFFFFE0（n=0 的边界）
  *   +0x18  100>>3       期望 0x0000000C
  *   +0x1C  (-32>>4) 存进 16 位再读回  期望 0x0000FFFE
+ *   +0x20  loadsh 全局 -2            期望 0xFFFFFFFE
+ *   +0x24  loadsh 全局 -32768        期望 0xFFFF8000（符号扩展边界）
+ *   +0x28  loadsh 全局  32767        期望 0x00007FFF（正数不能补 1）
+ *   +0x2C  storeh 负数后 loadsh      期望 0xFFFFFFE0
+ *   +0x30  loadsh 栈槽局部 -3        期望 0xFFFFFFFD
+ *   +0x34  loadsh 寄存器地址（指针）  期望 0xFFFFFFE0
+ *   +0x38  extsh：int 0x8000 -> short -> int  期望 0xFFFF8000
+ *   +0x3C  负 short 参与算术（>>1）   期望 0xFFFFFFF0
+ *   +0x40  storeh 全局后 data 仍被使用 期望 0xFFFFFFF9（-7）
  *
  * 注意
  * ----
@@ -36,7 +47,21 @@
 #define RES(i)   (*(volatile unsigned int *)(0x1000u + 4u * (i)))
 #define DONE     (*(volatile unsigned int *)0x0FFCu)
 
-static unsigned short g_u16 = 0x1234u;
+/* 全部 volatile：避免 QBE 把"写进去再读回来"优化成直接转发常量，
+ * 那样 storeh/loadsh 的合成序列根本没被执行。 */
+static volatile unsigned short g_u16     = 0x1234u;
+static volatile short          g_s16     = -2;
+static volatile short          g_s16_min = (short)-32768;	/* 0x8000 */
+static volatile short          g_s16_max = (short)32767;	/* 0x7FFF */
+
+/* 指针参数：保证 loadsh/storeh 的地址走 **RTmp（寄存器）** 形式，
+ * 而不是被 cproc 折成一个 @g_s16 全局地址常量。 */
+static int  read_s16 (volatile short *p)        { return (int)(*p); }
+static void write_s16(volatile short *p, short v) { *p = v; }
+
+/* v 在 storeh 之后仍被使用：后端合成全局 storeh 时不能把 data 寄存器
+ * 就地右移掉（会破坏返回值）。 */
+static short keep_s16(short v) { g_s16 = v; return v; }
 
 void main(void)
 {
@@ -66,6 +91,37 @@ void main(void)
 	/* 5. 组合：算术右移的结果再经 16 位存储往返 */
 	g_u16 = (unsigned short)(neg >> 4);	/* 0xFFFFFFFE 截成 0xFFFE */
 	RES(7) = g_u16;
+
+	/* 6. loadsh：有符号 16 位读（全局地址） */
+	RES(8)  = (unsigned int)g_s16;		/* -2    -> 0xFFFFFFFE */
+	RES(9)  = (unsigned int)g_s16_min;	/* -32768-> 0xFFFF8000 */
+	RES(10) = (unsigned int)g_s16_max;	/* 32767 -> 0x00007FFF */
+
+	/* 7. storeh 负数（全局地址）+ loadsh（寄存器地址） */
+	g_s16 = (short)neg;			/* storeh：CAddr 形式 */
+	RES(11) = (unsigned int)read_s16(&g_s16);	/* loadsh：RTmp 形式 */
+
+	/* 8. loadsh 的栈槽地址形式（局部 short） */
+	{
+		volatile short loc = -3;
+		RES(12) = (unsigned int)loc;	/* -3    -> 0xFFFFFFFD */
+	}
+
+	/* 9. storeh + loadsh 的寄存器地址形式（通过指针参数） */
+	write_s16(&g_s16, (short)neg);		/* storeh：RTmp 形式 */
+	RES(13) = (unsigned int)read_s16(&g_s16);	/* loadsh：RTmp 形式 */
+
+	/* 10. extsh：int 0x8000 -> short -> int（QBE 的 extsh，不是 loadsh） */
+	{
+		volatile int xv = 0x00008000;
+		RES(14) = (unsigned int)(int)(short)xv;	/* 0xFFFF8000 */
+	}
+
+	/* 11. 负 short 参与算术：符号必须保留 */
+	RES(15) = (unsigned int)(g_s16 >> 1);	/* -16 -> 0xFFFFFFF0 */
+
+	/* 12. storeh 全局之后 data 寄存器仍被使用（检查合成不破坏它） */
+	RES(16) = (unsigned int)keep_s16((short)-7);	/* -7 -> 0xFFFFFFF9 */
 
 	*((volatile unsigned int *)0x0FFC) = 0xC0DEu;
 

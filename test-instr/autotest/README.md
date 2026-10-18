@@ -179,23 +179,26 @@ C 版实测 **19398 拍**（汇编版 12560 拍）—— 慢在运行时代码�
 > 上面这些修复与坑的来龙去脉，以及"改源码必须重编 qbe"这类注意事项，见
 > `tools/cproc-qbe-cc/README-myrisc32.md`。
 
-#### 后端新增操作：16 位读写 / 算术右移（`run_c_ops.sh`）
+#### 后端新增操作：16 位读写 / 符号扩展 / 算术右移（`run_c_ops.sh`）
 
-2026-10 评估 uC/OS-II/III 时发现：C 代码里一出现 `unsigned short` 或负数
-`>>` 常数，qbe 后端就会死在 `loaduh` / `storeh` / `sar` 上（ISA 只有
-`lw/lb/sw/sb` 和**逻辑**右移）。补法是**用现有指令合成**，不动 RTL：
+2026-10 评估 uC/OS-II/III 时发现：C 代码里一出现 `short` 或负数 `>>`
+常数，qbe 后端就会死在 `loaduh` / `loadsh` / `storeh` / `extsh` / `sar`
+上（ISA 只有 `lw/lb/sw/sb` 和**逻辑**右移）。补法是**用现有指令合成**，
+不动 RTL：
 
 | QBE 操作 | 合成方式 | 说明 |
 |---|---|---|
-| `loaduh` | 两条 `lb` + `shli/shri` 零扩展 + `shli/or` 拼高字节 | `lb` 是符号扩展，所以每个字节都要 `<<24 >>24` 洗一遍 |
-| `storeh` | 两条 `sb` + `shri 8` 取高字节 | 地址形式（寄存器 / 栈槽 / 全局）三种都要处理 |
+| `loaduh` | 两条 `lb` + `shli/shri` 归一化 + `shli/or` 拼高字节 | 每个字节 `<<24 >>24` 洗一遍，不依赖 `lb` 的符号/零扩展语义 |
+| `loadsh` | 同 `loaduh`，再 16→32 符号扩展 | `0x8000` 必须变 `0xFFFF8000`；三种地址形式都要覆盖 |
+| `storeh` | 两条 `sb` + `shri 8` 取高字节 | 全局形式要保护 `data` 寄存器（store 之后可能还有使用者） |
+| `extsh` | 符号位 / `sub r0` / `shli 16` / `or` | 原来写成 `shli+shri` 是零扩展，`extsh(0x8000)` 会错 |
 | `sar`（常数） | `shri` + 符号位 `shri 31 / sub r0 / shli (32-n) / or` | 顺序必须是**先取符号再右移**：`to` 可能和 `src` 同一个寄存器 |
 | `jnz` 常数条件 | 按常数值直接选分支目标 | 原来 `assert(isreg(...))` 在 `jnz 0` 上会挂 |
 | `jnz` 条件在栈槽 | `lw gp, s0, off` 中转一次 | 同上 |
 
-实现都在 `tools/cproc-qbe-cc/qbe-1.2/myrisc32/`（`emit.c` + `isel.c`，约 160 行）。
-这三处都是**能编过但可能算错**的典型，所以 `run_c_ops.sh` 不是"编过就算"，
-而是跑整机仿真逐字核对：
+实现都在 `tools/cproc-qbe-cc/qbe-1.2/myrisc32/`（`emit.c` + `isel.c`）。
+这些都是**能编过但可能算错**的典型，所以 `run_c_ops.sh` 不是"编过就算"，
+而是跑整机仿真逐字核对（18 项）：
 
 | 判据 | 期望 |
 |---|---|
@@ -204,9 +207,14 @@ C 版实测 **19398 拍**（汇编版 12560 拍）—— 慢在运行时代码�
 | `-32 >> 3 / 1 / 31 / 0` | `FFFFFFFC / FFFFFFF0 / FFFFFFFF / FFFFFFE0` |
 | `100 >> 3` | `0x0000000C`（正数不能补 1） |
 | `(-32>>4)` 存进 16 位再读 | `0x0000FFFE` |
+| `loadsh`：`-2 / -32768 / 32767` | `FFFFFFFE / FFFF8000 / 00007FFF` |
+| `loadsh` 的栈槽 / 寄存器地址形式 | `FFFFFFFD` / `FFFFFFE0` |
+| `extsh(0x8000)` | `0xFFFF8000` |
+| `storeh` 全局后 data 仍被使用 | 返回值不能被合成破坏（`FFFFFFF9`） |
 
-脚本还会静态检查汇编里**确实出现了** sar 的合成序列（`sub gp, r0, gp`），
-防止 C 被常量折叠成空测试；`c_ops_probe.c` 里的 `neg` 必须写成 `volatile`，
+脚本还会静态检查 SSA 里**确实出现了** `loadsh` / `extsh` / `sar` 的用法，
+以及汇编里的符号扩展序列（`sub gp, r0, gp`、`shri ..., 15`），防止 C 被
+常量折叠成空测试；`c_ops_probe.c` 里相关变量必须写成 `volatile`，
 否则编译期就折没了 —— 这是这类测试最容易踩的空跑陷阱。
 
 `run_owner` 为什么必须绕开 CPU：所有权/违规的用例要精确指定"**同一拍**哪个主机
