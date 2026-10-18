@@ -92,6 +92,11 @@
   **符号与 addend 完全一致**。任何一条不满足都直接报错而不是静默算错。
   语法细则见 `doc/assembly_syntax.md` 的「操作数格式」§3；回归见
   `test-instr/autotest/run_auipc.sh` 的 check4/check5。
+
+  > 日常写汇编/看后端输出时不会直接看到这两行：汇编器有伪指令
+  > `la rd, sym`（= 这一对，**PC 相对/PIC**），qbe 的 C 后端取符号地址
+  > 就发 `la`。绝对地址用 `lla rd, sym`（= `lui`+`addi` 那对，**位置相关**，
+  > 只用于写死的绝对地址）。见 `preprocessor.c` 的 `pseudo_table`。
 - `not` 是**伪指令**，不占 opcode：预处理器把它展开为 `nor rd, rs1, r0`，
   见 `tools/assembler/src/preprocessor.c` 的 `pseudo_table`。
 - `shri` / `shr` 分别是 `shli` / `shl` 的别名，见 `tools/assembler/src/lexer.c` 的

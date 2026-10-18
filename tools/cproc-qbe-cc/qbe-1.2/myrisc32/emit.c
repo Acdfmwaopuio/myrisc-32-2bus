@@ -72,20 +72,8 @@ emitaddr(Con *c, FILE *f)
 		fprintf(f, "+%"PRIi64, c->bits.i);
 }
 
-/* 和 emitaddr 一样，只是前面多一个 `@` —— 那是本仓库汇编器里"PC 相对"的
- * 记号（分支、jal 都用它）。只有配 auipc 的那一对才用它。
- *
- * ⚠ 两行（auipc 与 addi）**必须用完全相同的符号和 addend**：高 20 位与
- *   低 12 位要从同一个 (sym+N) 算出来。不一致时拼出来是错地址，而且
- *   "汇编能过、链接也不报错"——所以汇编器/链接器专门校验这一条
- *   （见 tools/assembler/src/ldcore.c 的 REL_PCREL_LO12）。 */
-static void
-emitaddr_pcrel(Con *c, FILE *f)
-{
-	assert(c->sym.type == SGlo);
-	fputc('@', f);
-	emitaddr(c, f);
-}
+/* 取符号地址统一由 loadaddr 发 `la` 伪指令（汇编器负责展开成 PC 相对的一对，
+ * 见 tools/assembler/src/preprocessor.c）。这里不再需要自己拼 `@sym`。 */
 
 static void
 emitf(char *s, Ins *i, Fn *fn, FILE *f)
@@ -166,18 +154,23 @@ static void
 loadaddr(Con *c, char *rn, FILE *f)
 {
 	assert(c->sym.type == SGlo);
-	/* `auipc rn, @sym` + `addi rn, rn, @sym` 是汇编器认的"PC 相对取符号地址"
-	 * 一对（见 doc/assembly_syntax.md 的「操作数格式」§3）：
+	/* 取符号地址统一发汇编器的 `la` 伪指令：
+	 *     la rn, sym
+	 * 它展开成 **PC 相对**的 auipc + addi 一对（位置无关，细节见
+	 * tools/assembler/src/preprocessor.c 的 la 条目）：
 	 *     h = (D + 0x800) >> 12          D = (sym + N) - 本条 auipc 的地址
 	 *     l = D - (h << 12)
-	 * 两条合起来 rn == &sym，而且**与加载地址无关**。
+	 * 两条合起来 rn == &sym，而且**与加载地址无关**（代码本身是 PIC）。
 	 *
-	 * ⚠ 这里原来是 `lui rn, sym` + `addi rn, rn, sym` —— 那是**绝对**地址，
-	 *   链接期就被 --text-base 焊死了。同一个镜像换个加载地址，取到的还是
+	 * ⚠ 这里**不能**用 lla（`lui` + `addi`，绝对地址）：那是位置相关的，
+	 *   链接期就被焊死在链接基址上。同一个镜像换个加载地址，取到的还是
 	 *   老地方；而北桥对未译码地址是"静默成功"（done=ready=1），所以症状
-	 *   不是崩，是数据悄悄不对。改成这一对之后**代码本身是 PIC 的**。
+	 *   不是崩，是数据悄悄不对。**lui+addi 只用于写死的绝对地址**：
+	 *   loadcon 的 CBits 常量、crt0 的栈顶 `lui sp, 0x4`、手写汇编的 lla。
 	 *
-	 * ⚠ 偏移（`sym+N`）两行都要带，且必须一致 —— 见 emitaddr_pcrel 的说明。
+	 * ⚠ 偏移（`sym+N`）只写一次：`la rn, sym+N` 展开时两行都会带上同一个
+	 *   `sym+N`，配对一致性由伪指令保证（手写那两行时由链接器硬校验，
+	 *   见 tools/assembler/src/ldcore.c 的 REL_PCREL_LO12）。
 	 *
 	 * ⚠ **数据段里的符号引用不在这里**：`char *tbl[] = {..}` 那种由 qbe
 	 *   核心的 emitdat() 发成 `.quad sym`，那是绝对地址（"代码 PIC、数据
@@ -186,13 +179,11 @@ loadaddr(Con *c, char *rn, FILE *f)
 	 *
 	 * 历史：更早这里在 c->bits.i != 0 时只发 `lui rn, <bits>`，**把符号整个
 	 *   丢掉**：`&sec[13]` 被编成 `&13`，读回来是随机内存。修在汇编器里加
-	 *   `label + N` 之后才敢真的发偏移 —— PC 相对这一版沿用同一个偏移路径。 */
+	 *   `label + N` 之后才敢真的发偏移 —— 这一版沿用同一个偏移路径。 */
 	if (c->bits.i < -2147483647LL - 1 || c->bits.i > 2147483647LL)
 		die("global offset out of range");
-	fprintf(f, "\tauipc %s, ", rn);
-	emitaddr_pcrel(c, f);
-	fprintf(f, "\n\taddi %s, %s, ", rn, rn);
-	emitaddr_pcrel(c, f);
+	fprintf(f, "\tla %s, ", rn);
+	emitaddr(c, f);
 	fputc('\n', f);
 }
 
@@ -211,6 +202,13 @@ loadcon(Con *c, int r, int k, FILE *f)
 	case CBits:
 		n = c->bits.i;
 		n = (int32_t)n;
+		/* CBits 是**写死的常量**（包括 MMIO 的绝对地址），不是符号地址。
+		 * 这里发的 li / lui+addi 都是**绝对**语义 —— 这就是"lui+addi 只
+		 * 用于写死的绝对地址"的落点；符号地址走上面的 CAddr -> loadaddr
+		 * -> la（PC 相对、PIC），两边不要混。
+		 * 顺带：MMIO 在 0xFFFFF000 一带，`*(volatile unsigned *)0xFFFFF400`
+		 * 这类地址按 int32 符号扩展后是 -0xC00，落在 sximm16 里，所以
+		 * 大多数 MMIO 访问实际走的是 `li`，连 lui+addi 都用不上。 */
 		if (n >= -32768 && n <= 32767) {
 			fprintf(f, "\tli %s, %"PRIi64"\n", rn, n);
 		} else {

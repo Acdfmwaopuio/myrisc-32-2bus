@@ -144,12 +144,46 @@ static void cond_pop(PpContext *ctx) {
 
 typedef struct {
     const char *name;
-    const char *tmpl;   // 模板: $r=寄存器(查ABI), $l=标签(原样), $i=立即数(原样), \n=换行
+    // 模板: $r=寄存器(查ABI), $l=标签(原样), $i=立即数(原样), \n=换行。
+    // 占位符默认**按出现顺序**取操作数；同一个操作数要在一个模板里用两次时，
+    // 可以在字母后写序号：$r0=第 0 个操作数，$l1=第 1 个操作数（见 la）。
+    const char *tmpl;
 } PseudoEntry;
 
 static const PseudoEntry pseudo_table[] = {
     {"mv",    "addi $r, $r, 0"},
     {"li",    "addi $r, r0, $i"},
+    // la rd, label —— 把 label 的地址装进 rd，**PC 相对（PIC）**。
+    //
+    // 展开成 auipc + addi 一对（与手写完全一致）：
+    //     auipc rd, @label      # REL_PCREL_HI20：高 20 位（相对本条指令）
+    //     addi  rd, rd, @label  # REL_PCREL_LO12：低 12 位（相对上一条 auipc）
+    //     rd = label（任意地址，且代码本身位置无关）
+    //
+    // ⚠ 这是**位置无关**的取址方式，符号地址（全局量、函数指针）走这条；
+    //   `@label` 在本汇编器里就是"PC 相对"的记号。两条必须相邻 —— 模板保证
+    //   了这一点（手写这对时链接器会硬校验，见 ldcore.c 的 REL_PCREL_LO12）。
+    //
+    // ⚠ 要**绝对地址**（位置相关，只该用在写死的绝对地址上，比如必须固定
+    //   在某个物理地址的东西）用 lla，不要用 la。
+    //
+    // 模板里 rd/label 各用两次，所以用带序号的 $r0 / $l1。
+    {"la",    "auipc $r0, @$l1\naddi $r0, $r0, @$l1"},
+    // lla rd, label —— 把 label 的**32 位绝对地址**装进 rd（位置相关）。
+    //
+    // 展开成 lui + addi 一对：
+    //     lui  rd, label        # REL_HI20：高 20 位，链接期补 +0x800 后 >>12
+    //     addi rd, rd, label    # REL_LO12：低 12 位，有符号
+    //     rd = label（链接期焊死在链接基址上）
+    //
+    // ⚠ 只该用在"本来就是固定绝对地址"的场合（例如必须按物理地址访问的
+    //   东西、或刻意把地址钉死在链接基址）。镜像换个加载地址后，这里的
+    //   地址不会跟着变 —— 本项目的北桥对未译码地址"静默成功"，症状是数据
+    //   悄悄不对而不是崩，所以符号地址请用 la（PIC）。
+    //
+    // ⚠ 标签**不写 @**：@ 是 PC 相对记号，lla 要的是绝对地址。写
+    //   `lla rd, @sym` 会被展开成 `lui rd, @sym`，由 lui 的解析直接报错。
+    {"lla",   "lui $r0, $l1\naddi $r0, $r0, $l1"},
     {"ret",   "jalr r0, r1, 0"},
     {"jr",    "jalr r0, $r, 0"},
     // ⚠ `call` 必须展开成 **PC 相对** 的 `jal`，不能是 `jalr ra, r0, @target`。
@@ -197,16 +231,31 @@ static const PseudoEntry pseudo_table[] = {
     {"rdctx",  "csrr $r, r0, 0"},        // rX ← ctx
 };
 
-// 模板要几个操作数 = 里面 $r/$i/$l 的个数。
+// 模板要几个操作数 = 模板里用到的**最大操作数序号 + 1**。
 //   用来在展开**之前**挡住"多给了操作数"：模板引擎是"每遇到一个占位符就取
 //   下一个操作数"，多出来的**默默丢掉** —— 于是 `mv r1, r2, r3` 会变成
 //   `addi r1, r2, 0`、`swctx r1, 5` 会变成"切到 R[1]"并丢掉 5。
 //   这类"少干了一件事却看不出来"的错最难查，所以在这里硬报。
+//
+// 占位符两种写法：
+//   $r/$i/$l        -> 按出现顺序取：第 1 个占位符取第 0 个操作数，依此类推
+//   $r0/$l1/...     -> 显式取第 N 个操作数（同一个操作数可以重复用）
+// 两种可以混用；显式序号的占位符**不**推进顺序计数器。
 static int pseudo_tmpl_ops(const char *tmpl) {
-    int n = 0;
+    int seq = 0, max_idx = -1;
     for (const char *p = tmpl; *p; p++)
-        if (*p == '$' && (p[1] == 'r' || p[1] == 'i' || p[1] == 'l')) { n++; p++; }
-    return n;
+        if (*p == '$' && (p[1] == 'r' || p[1] == 'i' || p[1] == 'l')) {
+            int idx;
+            if (p[2] >= '0' && p[2] <= '9') {
+                idx = p[2] - '0';
+                p += 2;
+            } else {
+                idx = seq++;
+                p += 1;
+            }
+            if (idx > max_idx) max_idx = idx;
+        }
+    return max_idx + 1;
 }
 
 #define PSEUDO_COUNT (sizeof(pseudo_table) / sizeof(pseudo_table[0]))
@@ -286,11 +335,21 @@ static bool pseudo_expand(PpContext *ctx, const char *line) {
         while (*tmpl && ri < sizeof(result) - 1) {
             if (*tmpl == '$') {
                 tmpl++;
+                char kind = *tmpl;
+                if (!kind) break;            // 行尾孤立的 '$'：忽略
+                int fixed = -1;              // -1 = 按出现顺序取
+                if ((kind == 'r' || kind == 'i' || kind == 'l') &&
+                    tmpl[1] >= '0' && tmpl[1] <= '9') {
+                    fixed = tmpl[1] - '0';   // $r0 / $l1：显式操作数序号
+                    tmpl += 2;
+                } else {
+                    tmpl += 1;
+                }
+                int aidx = (fixed >= 0) ? fixed : op_idx++;
                 char op[PP_MAX_NAME];
-                switch (*tmpl) {
+                switch (kind) {
                     case 'r': { // 寄存器 → 查 ABI 表，输出 rN
-                        tmpl++;
-                        if (!operand_at(args, op_idx++, op, sizeof(op))) {
+                        if (!operand_at(args, aidx, op, sizeof(op))) {
                             snprintf(ctx->error_msg, sizeof(ctx->error_msg),
                                      "伪指令 '%s' 缺少操作数", pname);
                             ctx->has_error = true;
@@ -318,8 +377,7 @@ static bool pseudo_expand(PpContext *ctx, const char *line) {
                     }
                     case 'l': // 标签 → 原样输出
                     case 'i': // 立即数 → 原样输出
-                        tmpl++;
-                        if (!operand_at(args, op_idx++, op, sizeof(op))) {
+                        if (!operand_at(args, aidx, op, sizeof(op))) {
                             snprintf(ctx->error_msg, sizeof(ctx->error_msg),
                                      "伪指令 '%s' 缺少操作数", pname);
                             ctx->has_error = true;
@@ -332,8 +390,8 @@ static bool pseudo_expand(PpContext *ctx, const char *line) {
                         }
                         break;
                     default:
-                        if (ri < sizeof(result) - 1) result[ri++] = *tmpl;
-                        tmpl++;
+                        // 不是已知占位符：把 '$' 后面的字符原样输出（保持旧行为）
+                        if (ri < sizeof(result) - 1) result[ri++] = kind;
                         break;
                 }
             } else if (*tmpl == '\\' && *(tmpl + 1) == 'n') {

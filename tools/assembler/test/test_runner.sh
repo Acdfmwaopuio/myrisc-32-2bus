@@ -560,6 +560,87 @@ test_auipc() {
         -o /dev/null -f hex
 }
 
+# la / lla —— 汇编器伪指令，把"取符号地址"的两种语义分开：
+#   la  rd, label -> auipc + addi（**PC 相对 / PIC**，C 后端用这个）
+#   lla rd, label -> lui  + addi（**绝对地址 / 位置相关**，只给写死的绝对地址用）
+#
+# 这组测试盯三件事：
+#   ① la 展开后与手写 auipc+addi 逐字节相同（qbe 以前自己拼那两行）；
+#   ② lla 展开后与手写 lui+addi 逐字节相同；
+#   ③ 两者都**不允许**把 @ 写进标签（@ 是 PC 相对记号，写错会变成别的意思，
+#      这里靠下一层 lui/auipc 的解析硬报错，不静默放过）。
+test_la() {
+    bold "=== la / lla 伪指令（PIC vs 绝对地址）==="
+
+    # target @ 0x800，本条指令 @ 0：
+    #   la : D = 0x800-0 = 0x800；hi = (D+0x800)>>12 = 1；lo = -0x800
+    #        -> 09 15 00 00  auipc r5, 1
+    #           01 55 00 f8  addi  r5, r5, -0x800
+    #   lla: hi = (0x800+0x800)>>12 = 1；lo = -0x800
+    #        -> 05 16 00 00  lui   r6, 1
+    #           01 66 00 f8  addi  r6, r6, -0x800
+    printf '\t.text\n\t.globl _start\n_start:\n\tla  r5, target\n\tlla r6, target\n.org 0x800\ntarget:\n\tnop\n' \
+        > ${asm_test_prefix}/_la.asm
+    local labin="${asm_test_prefix}/_la.bin"
+    if expect_ok "la/lla 汇编" -i ${asm_test_prefix}/_la.asm -o "$labin"; then
+        local lgot
+        lgot=$(od -An -tx1 -N16 "$labin" 2>/dev/null | tr -s ' \n' ' ' | sed -e 's/^ //' -e 's/ $//')
+        if [ "$lgot" = "09 15 00 00 01 55 00 f8 05 16 00 00 01 66 00 f8" ]; then
+            ok "la=auipc+addi（PC 相对），lla=lui+addi（绝对）"
+        else
+            fail "la/lla 展开 (期望 '09 15 00 00 01 55 00 f8 05 16 00 00 01 66 00 f8'，实际 '$lgot')"
+        fi
+    fi
+
+    # la 必须与"手写 auipc+addi 一对"逐字节相同 —— 保证替换 qbe 后端时
+    # 机器码不变（这是本次改动的关键判据：体积/指令序列不该有任何变化）。
+    printf '\t.text\n\t.globl _start\n_start:\n\tauipc r5, @target\n\taddi r5, r5, @target\n.org 0x800\ntarget:\n\tnop\n' \
+        > ${asm_test_prefix}/_la_manual.asm
+    local mbin="${asm_test_prefix}/_la_manual.bin"
+    if expect_ok "手写 auipc+addi 对照" -i ${asm_test_prefix}/_la_manual.asm -o "$mbin"; then
+        # 只比前 8 字节（la 那两条）；两边文件尾部内容不同（一个有 lla/nop 填充）
+        head -c 8 "$labin"  > ${asm_test_prefix}/_la_a8
+        head -c 8 "$mbin"   > ${asm_test_prefix}/_la_b8 2>/dev/null
+        if cmp -s ${asm_test_prefix}/_la_a8 ${asm_test_prefix}/_la_b8; then
+            ok "la 与手写 auipc+addi 逐字节相同"
+        else
+            fail "la 与手写 auipc+addi 不同（la 侧='$(od -An -tx1 -N8 "$labin")'，手写='$(od -An -tx1 -N8 "$mbin")'）"
+        fi
+    fi
+
+    # addend（标签 + N）两行都要带同一个偏移：la r5, target+4 -> lo 变成 -0x7FC
+    printf '\t.text\n\t.globl _start\n_start:\n\tla r5, target+4\n.org 0x800\ntarget:\n\tnop\n' \
+        > ${asm_test_prefix}/_la_addend.asm
+    local abin="${asm_test_prefix}/_la_addend.bin"
+    if expect_ok "la 带 +4 偏移" -i ${asm_test_prefix}/_la_addend.asm -o "$abin"; then
+        local agot
+        agot=$(od -An -tx1 -N8 "$abin" 2>/dev/null | tr -s ' \n' ' ' | sed -e 's/^ //' -e 's/ $//')
+        if [ "$agot" = "09 15 00 00 01 55 04 f8" ]; then
+            ok "la 的偏移两行一致（hi=1, lo=-0x7FC）"
+        else
+            fail "la 偏移 (期望 '09 15 00 00 01 55 04 f8'，实际 '$agot')"
+        fi
+    fi
+
+    # 负例：la/lla 的标签**不带 @**。写 @ 时必须报错，不能静默变成别的语义。
+    printf '    la r5, @target\n.org 0x800\ntarget:\n    nop\n' > ${asm_test_prefix}/_la_at.asm
+    expect_fail "la 标签带 @ 必须报错" "错误" \
+        -i ${asm_test_prefix}/_la_at.asm -o /dev/null -f hex
+
+    printf '    lla r5, @target\n.org 0x800\ntarget:\n    nop\n' > ${asm_test_prefix}/_lla_at.asm
+    expect_fail "lla 标签带 @ 必须报错" "错误" \
+        -i ${asm_test_prefix}/_lla_at.asm -o /dev/null -f hex
+
+    # 操作数个数：少了要报"缺少操作数"，多了要报"只接受 2 个"。
+    printf '    la r5\n' > ${asm_test_prefix}/_la_few.asm
+    expect_fail "la 缺操作数必须报错" "缺少操作数" \
+        -i ${asm_test_prefix}/_la_few.asm -o /dev/null -f hex
+
+    printf '    la r5, t, r6\nt:\n    nop\n' > ${asm_test_prefix}/_la_many.asm
+    expect_fail "la 多给操作数必须报错" "只接受 2 个操作数" \
+        -i ${asm_test_prefix}/_la_many.asm -o /dev/null -f hex
+}
+
 # 数据伪指令：.byte/.short/.word/.quad 的宽度、.balign 的对齐，
 # 以及"不认识的伪指令"和"数据段的符号操作数"必须**硬报错**。
 #
@@ -691,6 +772,7 @@ test_error_handling
 test_hooks
 test_reloc_addend
 test_auipc
+test_la
 test_data_directives
 
 test_abi_pseudo() {
