@@ -1,18 +1,18 @@
 /*=============================================================================
  * c_ops_probe.c -- 后端新增操作的**语义自检**（不是"能编过"就算）
  *
- * 被测的东西（2026-10：ISA 补了 lbu/lb/lhu/lh/sh/srai 硬件指令）：
+ * 被测的东西（2026-10：ISA 补齐了硬件加载/符号扩展/算术右移）：
  *   1. `unsigned short` 读：QBE 的 loaduh -> `lhu`
  *   2. `short` 读（有符号）：QBE 的 loadsh -> `lh`
  *   3. 16 位写：QBE 的 storeh -> `sh`
- *   4. `signed char` 读 / 8→32 扩展：loadsb -> `lb`；extsb 仍软件合成
- *   5. 16→32 符号扩展：QBE 的 extsh（没有独立 sext 指令，仍软件合成）
- *   6. 有符号整数 `>>` 常数：QBE 的 sar -> `srai`
+ *   4. `signed char` 读 / 8→32 扩展：loadsb -> `lb`；extsb -> `sextb`
+ *   5. 16→32 符号扩展：extsh -> `sexth`
+ *   6. 有符号整数 `>>`：常数 -> `srai`，变量移位量 -> `sra`
  *   7. plain char 零扩展：loadub -> `lbu`
  *
  * 为什么必须有这个测试
  * --------------------
- *   这三处都是"**能编过**但**可能算错**"的典型：16 位访问如果符号扩展没处理
+ *   这些地方都是"**能编过**但**可能算错**"的典型：16 位访问如果符号扩展没处理
  *   对，0x80xx 会变成 0xFFFF80xx；算术右移如果忘了填符号位，-32>>3 会得到
  *   0x1FFFFFFC。编译通过、汇编通过、链接通过，只有跑起来才看得出来。
  *
@@ -42,6 +42,7 @@
  *   +0x50  storeb 负数后 loadsb      期望 0xFFFFFFFE（-2）
  *   +0x54  extsb(0x80)               期望 0xFFFFFF80
  *   +0x58  plain char 0xA5（无符号） 期望 0x000000A5
+ *   +0x5C  变量移位量 sar（-32 >> sh，sh=3） 期望 0xFFFFFFFC（R 型 sra）
  *
  * 注意
  * ----
@@ -155,6 +156,12 @@ void main(void)
 
 	/* 16. plain char 在 cproc 里是无符号：必须零扩展 */
 	RES(22) = (unsigned int)g_c8;			/* 0xA5 -> 0x000000A5 */
+
+	/* 17. 变量移位量：QBE 的 sar 用寄存器做移位量 -> R 型 sra */
+	{
+		volatile int sh = 3;
+		RES(23) = (unsigned int)(neg >> sh);	/* -32 >> 3 = -4 */
+	}
 
 	*((volatile unsigned int *)0x0FFC) = 0xC0DEu;
 

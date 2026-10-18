@@ -57,6 +57,9 @@ TEST(test_opcode_enum) {
     ASSERT(OPCODE_SB   == 0x42, "SB opcode");
     ASSERT(OPCODE_SH   == 0x43, "SH opcode");
     ASSERT(OPCODE_SRAI == 0x19, "SRAI opcode");
+    ASSERT(OPCODE_SRA  == 0x1E, "SRA opcode");
+    ASSERT(OPCODE_SEXTB == 0x36, "SEXTB opcode");
+    ASSERT(OPCODE_SEXTH == 0x37, "SEXTH opcode");
 }
 
 TEST(test_semantics_enum) {
@@ -201,8 +204,8 @@ TEST(test_all_instructions) {
     for (int i = 0; i < 256; i++) {
         if (INSN_VALID(i)) count++;
     }
-    // 2026-10 新增 lbu/lb/lhu/lh/sh/srai 后：39 + 5（lbu 是原 lb 改名，不增） = 44
-    ASSERT(count == 44, "all 44 instructions registered (not 是伪指令，不算 opcode)");
+    // 2026-10：原 39 + lb/lhu/lh/sh/srai/sra/sextb/sexth（lbu 是改名，不增） = 47
+    ASSERT(count == 47, "all 47 instructions registered (not 是伪指令，不算 opcode)");
 }
 
 TEST(test_auipc) {

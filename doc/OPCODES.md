@@ -44,7 +44,8 @@
 | 0x25 | bge | BRANCH | SW-type | 3 | |
 | 0x26 | ble | BRANCH | SW-type | 3 | |
 | 0x2F | jal | JUMP | I-type | 3 | |
-| 0x19 | srai | ALU_I | I-type | 3 | 算术右移，移位量取低 5 位（ALU `OP_SRA`） |
+| 0x19 | srai | ALU_I | I-type | 3 | 算术右移，立即数移位量取低 5 位（ALU `OP_SRA`） |
+| 0x1E | sra | ALU_R | R-type | 3 | 算术右移，寄存器移位量（ALU `OP_SRA`） |
 | 0x31 | lw | LOAD | I-type | 3 | |
 | 0x32 | lbu | LOAD | I-type | 3 | **原 `lb` 改名，语义/编码不变**：字节零扩展 |
 | 0x33 | lb | LOAD | I-type | 3 | 字节符号扩展（ALU `OP_SEXT8`） |
@@ -53,6 +54,8 @@
 | 0x41 | sw | STORE | SW-type | 3 | |
 | 0x42 | sb | STORE | SW-type | 3 | |
 | 0x43 | sh | STORE | SW-type | 3 | 半字写（低 16 位） |
+| 0x36 | sextb | SPECIAL | R-type | 2 | 8→32 符号扩展（ALU `OP_SEXT8`），rs2 固定 0 |
+| 0x37 | sexth | SPECIAL | R-type | 2 | 16→32 符号扩展（ALU `OP_SEXT16`），rs2 固定 0 |
 | 0x50 | iret | ZERO | — | 0 | |
 | 0x52 | csrr | CSRR | CSR | 3 | 读 CSR：`rd = csr[R[rs2] + sext12(offset)]` |
 | 0x53 | csrrw | CSRRW | CSR | 4 | 读写 CSR：`rd = csr[a]`，`csr[a] = R[rs1]`（`a = R[rs2] + sext12(offset)`）|

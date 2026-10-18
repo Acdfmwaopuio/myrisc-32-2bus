@@ -1,10 +1,10 @@
 //=============================================================================
-// c_ops_tb.v -- 编译器后端/新 ISA 指令（lbu/lb/lhu/lh/sh/srai + extsb/extsh）的整机语义测试
+// c_ops_tb.v -- 新 ISA 指令（lbu/lb/lhu/lh/sh/srai/sra/sextb/sexth）的整机语义测试
 //
 //   bash test-instr/autotest/run_c_ops.sh
 //
 // 它验的是"**算得对**"，不是"编得过"：
-//   程序（c_ops_probe.c，经 cproc → qbe → 汇编器）把 23 个结果字写在 block0
+//   程序（c_ops_probe.c，经 cproc → qbe → 汇编器）把 24 个结果字写在 block0
 //   的 0x1000，末尾往 0x0FFC 写 0xC0DE；本 tb 等 done magic，然后逐字核对。
 //
 //   判据表与 c_ops_probe.c 头部一一对应。
@@ -59,7 +59,8 @@ module c_ops_tb;
                       R_LOADS_BPTR = 19,
                       R_STOREB_NEG = 20,
                       R_EXTSB      = 21,
-                      R_CHAR_U     = 22;
+                      R_CHAR_U     = 22,
+                      R_VAR_SAR    = 23;
 
    function [31:0] rword;
       input integer i;
@@ -122,9 +123,9 @@ module c_ops_tb;
                rword(8), rword(9), rword(10), rword(11),
                rword(12), rword(13), rword(14), rword(15));
       $display("          %h", rword(16));
-      $display("          %h %h %h %h %h %h",
+      $display("          %h %h %h %h %h %h %h",
                rword(17), rword(18), rword(19),
-               rword(20), rword(21), rword(22));
+               rword(20), rword(21), rword(22), rword(23));
 
       //====================================================================
       $display("-- A. loaduh（无符号 16 位读）--");
@@ -218,6 +219,12 @@ module c_ops_tb;
       //====================================================================
       chk("M.char", rword(R_CHAR_U) === 32'h0000_00A5,
           "char 0xA5 -> 0x000000A5（不能补成 0xFFFFFFA5）");
+
+      //====================================================================
+      $display("-- N. 变量移位量的 sar（R 型 sra）--");
+      //====================================================================
+      chk("N.sra", rword(R_VAR_SAR) === 32'hFFFF_FFFC,
+          "-32 >> 变量 3 = -4（sra rd, rs1, rs2）");
 
       //====================================================================
       if (nfail == 0)

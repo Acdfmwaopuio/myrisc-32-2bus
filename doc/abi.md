@@ -28,7 +28,10 @@ lh  rd, rs1, imm16   ; rd = sext(MEM[...])，0x8000..0xFFFF 扩成 0xFFFFxxxx
 sw  rs1, rs2, imm16  ; MEM[rs1 + imm16] = rs2（32 位）
 sb  rs1, rs2, imm16  ; MEM[rs1 + imm16] = rs2 的低 8 位
 sh  rs1, rs2, imm16  ; MEM[rs1 + imm16] = rs2 的低 16 位
-srai rd, rs1, imm16  ; rd = $signed(rs1) >>> (imm16 & 31)（算术右移）
+srai rd, rs1, imm16  ; rd = $signed(rs1) >>> (imm16 & 31)（算术右移，立即数）
+sra  rd, rs1, rs2    ; rd = $signed(rs1) >>> (rs2 & 31)（算术右移，寄存器）
+sextb rd, rs1        ; rd = sext8(rs1)
+sexth rd, rs1        ; rd = sext16(rs1)
 li rd, imm           ; rd = sign_ext(imm16) (汇编器伪指令)
 mv rd, rs            ; rd = rs
 addi rd, rs, imm12   ; rd = rs + imm12
@@ -370,7 +373,10 @@ lhu  rd, rs1, imm16     ; load half（零扩展）
 lh   rd, rs1, imm16     ; load half（符号扩展）
 sb   rs1, rs2, imm16    ; store byte
 sh   rs1, rs2, imm16    ; store half
-srai rd, rs1, imm16     ; arithmetic shift right
+srai rd, rs1, imm16     ; arithmetic shift right（立即数）
+sra  rd, rs1, rs2       ; arithmetic shift right（寄存器）
+sextb rd, rs1           ; sign extend 8→32
+sexth rd, rs1           ; sign extend 16→32
 addi rd, rs1, imm12     ; add immediate
 subi rd, rs1, imm12     ; sub immediate
 jalr rd, rs1, imm12     ; jump-and-link register

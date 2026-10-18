@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #=============================================================================
-# run_c_ops.sh -- 编译器后端新增操作（loaduh / loadsh / storeh / extsh / sar）的一键回归
+# run_c_ops.sh -- 新 ISA 指令（lbu/lb/lhu/lh/sh/srai/sra/sextb/sexth）的一键回归
 #
 #   bash test-instr/autotest/run_c_ops.sh
 #
@@ -10,9 +10,8 @@
 #     * lbu / lb ：字节零扩展 / 符号扩展（原 lb 改名 lbu，编码不变）
 #     * lhu / lh ：半字零扩展 / 符号扩展
 #     * sh       ：半字写
-#     * srai     ：算术右移（移位量取低 5 位）
-#   extsb/extsh（对寄存器值符号扩展）没有独立 sext 指令，仍由后端软件合成。
-#   再加上两处 jnz 的边界（常数条件 / 条件在栈槽里）。
+#     * srai/sra ：算术右移（立即数 / 寄存器移位量）
+#     * sextb/sexth：独立 8/16→32 符号扩展
 #
 #   这些都是"**能编过但可能算错**"的地方，所以本测试是**跑仿真核对数值**，
 #   不是只看编译是否成功。
@@ -52,7 +51,7 @@ if ! "$CPROC" -emit-qbe "$DIR/c_ops_probe.c" -o "$BUILD/c_ops.ssa"; then
     echo "C_OPS RESULT: FAIL (cproc error)"; exit 1
 fi
 
-echo "== [2/4] qbe : .ssa -> .asm（应出现 lbu/lb/lhu/lh/sh/srai 新指令）=="
+echo "== [2/4] qbe : .ssa -> .asm（应出现 lbu/lb/lhu/lh/sh/srai/sra/sextb/sexth）=="
 if ! "$QBE" -o "$BUILD/c_ops.asm" "$BUILD/c_ops.ssa"; then
     echo "C_OPS RESULT: FAIL (qbe error)"; exit 1
 fi
@@ -71,7 +70,13 @@ if [ "${NLBU:-0}" -lt 1 ] || [ "${NLB:-0}" -lt 2 ] || [ "${NLHU:-0}" -lt 2 ] \
     echo "  !! 新 load/store 指令数量不足：lbu=$NLBU lb=$NLB lhu=$NLHU lh=$NLH sh=$NSH"
     echo "C_OPS RESULT: FAIL (new load/store not exercised)"; exit 1
 fi
-echo "  新指令：srai $NSRAI、lbu $NLBU、lb $NLB、lhu $NLHU、lh $NLH、sh $NSH"
+# 变量移位（R 型 sra）和独立符号扩展（sextb/sexth）也要真的出现
+NSRA=$(CNT sra); NSXTB=$(CNT sextb); NSXTH=$(CNT sexth)
+if [ "${NSRA:-0}" -lt 1 ] || [ "${NSXTB:-0}" -lt 1 ] || [ "${NSXTH:-0}" -lt 1 ]; then
+    echo "  !! sra=$NSRA sextb=$NSXTB sexth=$NSXTH（期望各 >=1）"
+    echo "C_OPS RESULT: FAIL (sra/sext not exercised)"; exit 1
+fi
+echo "  新指令：srai $NSRAI、sra $NSRA、lbu $NLBU、lb $NLB、lhu $NLHU、lh $NLH、sh $NSH、sextb $NSXTB、sexth $NSXTH"
 
 # loadsh / extsh 至少各出现一次，否则说明测试被折叠、测不到新实现。
 NLSH=$(grep -cE '^[[:space:]]*%.*=[[:space:]]*[wl][[:space:]]+loadsh' "$BUILD/c_ops.ssa" || true)

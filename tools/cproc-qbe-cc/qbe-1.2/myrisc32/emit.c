@@ -250,34 +250,6 @@ fixmem(Ref *pr, Fn *fn, FILE *f)
 
 
 
-/*
- * 8→32 / 16→32 符号扩展（in place，rt 可以等于源寄存器）。
- * QBE 的 extsb/extsh 是"对已有寄存器值做符号扩展"，新 ISA 里只有
- * lb/lh 加载时自带扩展、没有独立的 sext 指令，所以这里仍用
- * "取符号位 → sub 0 得到全 0/全 1 → 左移 → or" 合成。
- */
-static void
-emit_sext8(char *rt, FILE *f)
-{
-	fprintf(f, "\tshli %s, %s, 24\n", rt, rt);
-	fprintf(f, "\tshri gp, %s, 31\n", rt);
-	fprintf(f, "\tsub gp, r0, gp\n");
-	fprintf(f, "\tshli gp, gp, 8\n");	/* 符号填满 bit31..8 */
-	fprintf(f, "\tshri %s, %s, 24\n", rt, rt);
-	fprintf(f, "\tor %s, %s, gp\n", rt, rt);
-}
-
-static void
-emit_sext16(char *rt, FILE *f)
-{
-	fprintf(f, "\tshli %s, %s, 16\n", rt, rt);
-	fprintf(f, "\tshri gp, %s, 31\n", rt);
-	fprintf(f, "\tsub gp, r0, gp\n");
-	fprintf(f, "\tshli gp, gp, 16\n");
-	fprintf(f, "\tshri %s, %s, 16\n", rt, rt);
-	fprintf(f, "\tor %s, %s, gp\n", rt, rt);
-}
-
 static void
 emitins(Ins *i, Fn *fn, FILE *f)
 {
@@ -368,21 +340,26 @@ emitins(Ins *i, Fn *fn, FILE *f)
 				rname[i->arg[0].val]);
 			return;
 		}
-		/* 算术右移（sar，常数移位量）：ISA 现在有 srai 指令
-		 * （ALU 的 OP_SRA，移位量取低 5 位），直接发一条即可。
-		 * 变量移位量仍不支持 —— 需要 R 型 sra 指令（opcode 另议）。 */
+		/* 算术右移（sar）：ISA 有两条指令
+		 *   srai rd, rs1, imm   —— 常数移位量（0x19，I 型）
+		 *   sra  rd, rs1, rs2   —— 寄存器移位量（0x1E，R 型）
+		 * 移位量都只取低 5 位（ALU OP_SRA）。 */
 		if (i->op == Osar) {
 			Ref src = i->arg[0];
 			Con *c;
 
+			assert(isreg(src));
+			if (rtype(i->arg[1]) == RTmp) {
+				emitf("sra %=, %0, %1", i, fn, f);
+				return;
+			}
 			if (rtype(i->arg[1]) != RCon)
-				die("myrisc32: sar with register shift amount");
+				die("myrisc32: invalid sar shift amount");
 			c = &fn->con[i->arg[1].val];
 			assert(c->type == CBits);
 			s = c->bits.i;
 			if (s < 0 || s > 31)
 				die("myrisc32: bad sar amount %"PRId64, s);
-			assert(isreg(src));
 			fprintf(f, "\tsrai %s, %s, %"PRId64 "\n",
 				rname[i->to.val], rname[src.val], s);
 			return;
@@ -654,20 +631,16 @@ emitins(Ins *i, Fn *fn, FILE *f)
 		emitf("mv %=, %0", i, fn, f);
 		break;
 	case Oextsb:
-		/* 8→32 符号扩展。以前合成的是 `and 0xFF`（零扩展），对
-		 * 0x80..0xFF 是错的；而且 RTL 的 lb 也是零扩展，signed char
-		 * 必须在这里补符号位。 */
-		assert(isreg(i->to));
-		emit_sext8(rname[i->to.val], f);
+		/* 8→32 符号扩展：ISA 有 sextb（2 操作数，rd, rs1） */
+		emitf("sextb %=, %0", i, fn, f);
 		break;
 	case Oextub:
 		emitf("li gp, 0xFF", i, fn, f);
 		emitf("and %=, %0, gp", i, fn, f);
 		break;
 	case Oextsh:
-		/* 16→32 符号扩展（原实现 shli+shri 是零扩展，已修） */
-		assert(isreg(i->to));
-		emit_sext16(rname[i->to.val], f);
+		/* 16→32 符号扩展：ISA 有 sexth（2 操作数，rd, rs1） */
+		emitf("sexth %=, %0", i, fn, f);
 		break;
 	case Oextuh:
 		/* 同样没有 `andi ...,0xFFFF`。注意 `li t0, 0xFFFF` 会被 addi 按

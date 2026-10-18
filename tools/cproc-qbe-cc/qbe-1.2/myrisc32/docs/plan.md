@@ -239,11 +239,12 @@ s0=r12, s1=r13, s2=r14, tp=r15
 | `lhu rd, rs1, imm16` | 半字零扩展 |
 | `lh  rd, rs1, imm16` | 半字符号扩展（ALU `OP_SEXT16`） |
 | `sh  rs1, rs2, imm16` | 半字写 |
-| `srai rd, rs1, imm16` | 算术右移（ALU `OP_SRA`） |
+| `srai rd, rs1, imm16` | 算术右移（立即数，ALU `OP_SRA`） |
+| `sra  rd, rs1, rs2` | 算术右移（寄存器移位量） |
+| `sextb rd, rs1` / `sexth rd, rs1` | 8/16→32 符号扩展 |
 
-后端 `emit.c` 的 `Oloadsb/Oloadub/Oloadsh/Oloaduh/Ostoreh/Osar` 都直接发
-对应指令；只剩 `Oextsb/Oextsh`（对寄存器值做符号扩展，没有独立 sext 指令）
-仍用 `shli + 符号位 / sub r0 / or` 合成。回归：`run_c_ops.sh`（24 项）。
+后端 `emit.c` 的 `Oloadsb/Oloadub/Oloadsh/Oloaduh/Ostoreh/Osar/Oextsb/Oextsh`
+都直接发对应指令。回归：`run_c_ops.sh`（25 项）。
 
 ---
 

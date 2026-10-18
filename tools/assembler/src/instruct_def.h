@@ -74,6 +74,7 @@ typedef enum {
     OPCODE_SUB  = 0x17,
     
     OPCODE_XOR  = 0x18,
+    OPCODE_SRA  = 0x1E,		// 算术右移（寄存器移位量，R-type）
     
     OPCODE_CMPU = 0x1A,
     
@@ -107,6 +108,10 @@ typedef enum {
     OPCODE_SW   = 0x41,
     OPCODE_SB   = 0x42,
     OPCODE_SH   = 0x43,		// 半字写（低 16 位）
+
+    // 独立符号扩展（2 操作数，rs2 固定 0；复用 INSN_SEM_SPECIAL 的 2-op 路径）
+    OPCODE_SEXTB = 0x36,
+    OPCODE_SEXTH = 0x37,
 
     // 算术右移立即数（QBE 的 sar 常数；ALU 的 OP_SRA）
     OPCODE_SRAI = 0x19,

@@ -69,6 +69,8 @@ const InsnRecord g_insn_records[256] = {
     [OPCODE_ROL]  = { "rol",  INSN_SEM_ALU_R },
     [OPCODE_SUB]  = { "sub",  INSN_SEM_ALU_R },
     [OPCODE_XOR]  = { "xor",  INSN_SEM_ALU_R },
+    // 0x1E: 算术右移（寄存器移位量；常数走 0x19 的 srai）
+    [OPCODE_SRA]  = { "sra",  INSN_SEM_ALU_R },
     [OPCODE_CMPU]= { "cmpu", INSN_SEM_ALU_R },
     [OPCODE_MULU]= { "mulu", INSN_SEM_ALU_R },
     [OPCODE_DIVU]= { "divu", INSN_SEM_ALU_R },
@@ -105,6 +107,10 @@ const InsnRecord g_insn_records[256] = {
 
     // 0x19: 算术右移立即数（I-type；移位量取低 5 位）
     [OPCODE_SRAI] = { "srai", INSN_SEM_ALU_I },
+
+    // 0x36/0x37: 独立符号扩展（2 操作数 rd, rs1；rs2 固定 0）
+    [OPCODE_SEXTB] = { "sextb", INSN_SEM_SPECIAL },
+    [OPCODE_SEXTH] = { "sexth", INSN_SEM_SPECIAL },
     
     // 0x50: 特殊指令
     [OPCODE_IRET] = { "iret", INSN_SEM_ZERO },

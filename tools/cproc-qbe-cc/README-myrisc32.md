@@ -154,7 +154,9 @@ case Oextuw:
 | `lhu rd, rs1, imm16` | 半字零扩展 |
 | `lh  rd, rs1, imm16` | 半字符号扩展（ALU `OP_SEXT16`） |
 | `sh  rs1, rs2, imm16` | 半字写（低 16 位） |
-| `srai rd, rs1, imm16` | 算术右移（ALU `OP_SRA`，量取低 5 位） |
+| `srai rd, rs1, imm16` | 算术右移（立即数，ALU `OP_SRA`，量取低 5 位） |
+| `sra  rd, rs1, rs2` | 算术右移（寄存器移位量） |
+| `sextb rd, rs1` / `sexth rd, rs1` | 独立 8/16→32 符号扩展（ALU `OP_SEXT8/16`） |
 
 后端现在这样映射 QBE 操作：
 
@@ -163,14 +165,14 @@ case Oextuw:
 | `loadub` / `loadsb` | `lbu` / `lb` | 一条指令；`char` 在 cproc 里无符号走 lbu |
 | `loaduh` / `loadsh` | `lhu` / `lh` | 一条指令，不再用两条 `lb` 拼 |
 | `storeh` | `sh` | 一条指令；三种地址形式（寄存器/栈槽/全局）都直接发 |
-| `sar`（常数） | `srai` | 一条指令；变量移位量仍 `die`（要 R 型 `sra`，opcode 另议） |
-| `extsb` / `extsh` | 软件合成 | **没有独立的 sext 指令**（符号扩展只做在 load 里）；这两条仍用 `shli + 符号位 / sub r0 / or` 合成 |
+| `sar`（常数 / 变量） | `srai` / `sra` | 各一条指令；寄存器移位量也支持了 |
+| `extsb` / `extsh` | `sextb` / `sexth` | 各一条指令（独立符号扩展） |
 | `jnz` 常数条件 / 栈槽条件 | 直接选分支 / `lw gp, s0, off` | 历史修复，保持不变 |
 
 `gp` 仍是 RGLOB 里的 scratch（`extsb/extsh` 的合成、`Oreqz/Oextub` 等会用到）。
-语义由 `test-instr/autotest/run_c_ops.sh` 跑整机仿真核对（24 项），
-覆盖 `lb/lbu/lh/lhu/sh/srai` 的边界、三种地址形式、`extsb/extsh` 边界，
-以及"`storeh` 之后 data 寄存器仍被使用"。
+语义由 `test-instr/autotest/run_c_ops.sh` 跑整机仿真核对（25 项），
+覆盖 `lb/lbu/lh/lhu/sh/srai/sra/sextb/sexth` 的边界、三种地址形式、
+`sextb/sexth` 边界，以及"`storeh` 之后 data 寄存器仍被使用"。
 
 > 历史：2026-10 之前的 ISA 只有一条 `lb` 且实际是零扩展（`doc/abi.md`
 > 写成 sign_ext 是错的）。2026-10 修订：原 `lb` 改名为 `lbu`（编码不变），
