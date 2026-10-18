@@ -96,7 +96,7 @@ module autotest_tb;
         KEY_NOP: ipc_name = "nop";
         8'h01:   ipc_name = "addi";
         8'h02:   ipc_name = "shli";
-        8'h03:   ipc_name = "roli";
+        // 0x03 原 roli（已删）；0x19/0x1E 是新增的 srai/sra
         8'h04:   ipc_name = "subi";
         8'h05:   ipc_name = "lui";
         8'h06:   ipc_name = "muliu";
@@ -107,13 +107,15 @@ module autotest_tb;
         8'h13:   ipc_name = "and";
         8'h14:   ipc_name = "or";
         8'h15:   ipc_name = "shl";
-        8'h16:   ipc_name = "rol";
+        // 0x16 原 rol（已删）
         8'h17:   ipc_name = "sub";
         8'h18:   ipc_name = "xor";
+        8'h19:   ipc_name = "srai";
         8'h1A:   ipc_name = "cmpu";
         8'h1B:   ipc_name = "mulu";
         8'h1C:   ipc_name = "divu";
         8'h1D:   ipc_name = "remu";
+        8'h1E:   ipc_name = "sra";
         8'h1F:   ipc_name = "nor";     // asm 里的 not 展开成这条
         8'h20:   ipc_name = "jalr";
         8'h21:   ipc_name = "beq";
@@ -169,14 +171,14 @@ module autotest_tb;
 
    // ---- 期望值（必须与 test_ir.asm 一致）----
    initial begin
-      names[0]="shli";  names[1]="roli";  names[2]="subi";  names[3]="muliu";
+      names[0]="shli";  names[1]="srai";  names[2]="subi";  names[3]="muliu";
       names[4]="diviu"; names[5]="remiu"; names[6]="add";   names[7]="cmp";
-      names[8]="and";   names[9]="or";    names[10]="shl";  names[11]="rol";
+      names[8]="and";   names[9]="or";    names[10]="shl";  names[11]="sra";
       names[12]="sub";  names[13]="xor";  names[14]="cmpu"; names[15]="mulu";
       names[16]="divu"; names[17]="remu"; names[18]="not";
 
       expected[0]  = 32'd40;          // shli  r1<<2
-      expected[1]  = 32'd40;          // roli  rotl(r1,2)
+      expected[1]  = 32'd2;           // srai  r1>>>2
       expected[2]  = 32'd6;           // subi  r1-4
       expected[3]  = 32'd30;          // muliu r1*3
       expected[4]  = 32'd3;           // diviu r1/3
@@ -186,7 +188,7 @@ module autotest_tb;
       expected[8]  = 32'd2;           // and   r1&r2
       expected[9]  = 32'd11;          // or    r1|r2
       expected[10] = 32'd80;          // shl   r1<<r2
-      expected[11] = 32'd80;          // rol   rotl(r1,r2)
+      expected[11] = 32'd1;           // sra   r1>>>r2
       expected[12] = 32'd7;           // sub   r1-r2
       expected[13] = 32'd9;           // xor   r1^r2
       expected[14] = 32'hFFFFFFFF;    // cmpu  3 < 10 (unsigned)

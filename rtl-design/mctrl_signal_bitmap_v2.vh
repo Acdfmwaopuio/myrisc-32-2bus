@@ -4,13 +4,13 @@ wire [data_digits - 1:0] mctrl_signal    = mc_ctrl_signal;
 assign                   abus_sel        = mctrl_signal[3:0];
 assign                   bbus_sel        = mctrl_signal[7:4];
 
-// ALU 控制（2026-10：原来 4 bit，回收 bit12 扩成 5 bit → 32 个 ALU 码）
-assign                   alu_operate     = mctrl_signal[12:8];
+// ALU 控制（4 bit；2026-10 曾短暂扩成 5 bit，2026-10-18 又收回 4 bit）
+assign                   alu_operate     = mctrl_signal[11:8];
 
 // 分支控制 
-//  bit 12 原来空着（旧 pc_fw_en，2026-10-11 删）；2026-10 回收成
-//  `alu_operate[4]`，ALU 操作码 4 bit → 5 bit（见 alu.v 的 OP_SRA/OP_SEXT*）。
-//  旧微码这一位恒 0，所以现有 0..15 的 ALU 码值不变。
+//  bit 12 现在**空着**。履历：旧 pc_fw_en（2026-10-11 删）→ 2026-10 回收成
+//  `alu_operate[4]`（为了 sext8/sext16 的 16/17 码）→ 2026-10-18 ALU 收回
+//  4 bit（腾码方式见 alu.v 头注释），bit12 重新空出，留给以后的功能。
 wire                     pc_branch_en    = mctrl_signal[13];
 wire [2:0]               pc_branch_type  = mctrl_signal[16:14];
 

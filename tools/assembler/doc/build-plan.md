@@ -36,7 +36,7 @@ src/
 
 - [x] 编译通过
 - [x] `as -i test.asm -o test.hex -f hex` 能跑
-- [x] shli/shl/roli/rol 编码正确
+- [x] shli/shl 编码正确（roli/rol 已于 2026-10-18 随 GROL 码删除）
 - [x] shri/shr 伪指令别名正确
 - [x] 所有测试汇编不报错
 - [x] `--pp` 透传源文件

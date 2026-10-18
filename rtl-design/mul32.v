@@ -82,8 +82,11 @@ module multiplier_32
    //       低 32 位  0 次错   -> 所以 mulu/muliu 一直是好的
    //       高 32 位 133 次错  -> 43%
    //   也就是说 **alu.v 的 OP_MULH 一直在算错值**，只是目前没有任何指令能
-   //   到达它（1B-mulu / 06-muliu 都只用 alu_op_mulul 取低 32 位），属于潜伏 bug：
-   //   哪天加 mulhu 做 64 位乘法/定点就会静默错 43%。
+   //   到达它（1B-mulu / 06-muliu 都只用 alu_op_mulul 取低 32 位），属于潜伏 bug。
+   //   **2026-10-18 处置**：ALU 收回 4-bit 操作码时，OP_MULH 的码位（13）
+   //   直接回收给 SEXT16 —— 这条路径从此不存在了，高半部分仍由本模块的
+   //   product[63:32] 提供、由 mul32_tb 单独测（端口保留，将来真加 mulhu
+   //   类指令时要用）。
    //
    //   修法：加法做成 33 位保住进位、add_result 加宽到 65 位 —— 下面那句
    //   `product = add_result >> 1`（product 是 64 位 reg，赋值时截断）正好把

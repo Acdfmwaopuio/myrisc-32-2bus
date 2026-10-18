@@ -52,7 +52,8 @@ typedef enum {
     OPCODE_UNKNOWN = 0xFE,  // 未知指令（用于 lexer 表示未找到）
     OPCODE_ADDI = 0x01,
     OPCODE_SHLI = 0x02,
-    OPCODE_ROLI = 0x03,
+    // 0x03 原来是 roli（rotate left immediate）。2026-10-18 ALU 收回 4-bit
+    // 操作码时删掉了 GROL 码，rol/roli 两条指令一并删除 —— 0x03 现在空着。
     OPCODE_SUBI = 0x04,
     OPCODE_LUI  = 0x05,
     
@@ -70,7 +71,8 @@ typedef enum {
     OPCODE_AND  = 0x13,
     OPCODE_OR   = 0x14,
     OPCODE_SHL  = 0x15,
-    OPCODE_ROL  = 0x16,
+    // 0x16 原来是 rol（rotate left register）。随 GROL 码一起删除（2026-10-18），
+    // 现在空着；C 后端从来不会生成 rotate。
     OPCODE_SUB  = 0x17,
     
     OPCODE_XOR  = 0x18,

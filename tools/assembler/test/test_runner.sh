@@ -141,7 +141,7 @@ test_alu() {
     add r4, r1, r2
     not r10, r9
     shl r8, r6, r7
-    roli r3, r2, 4
+    srai r3, r2, 4
 EOF
     local hex_file="${asm_test_prefix}/_alu_test.hex"
     if ! expect_ok "alu_compile" -i ${asm_test_prefix}/_alu_test.asm -o "$hex_file" -f hex; then

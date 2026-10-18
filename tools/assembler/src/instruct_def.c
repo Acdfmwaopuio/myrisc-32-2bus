@@ -8,8 +8,8 @@ const InsnSemInfo g_insn_sem[INSN_SEM_COUNT] = {
     [INSN_SEM_NONE]   = { "none",   FMT_NONE, 0 },  // 无效类型
     
     // ALU 指令
-    [INSN_SEM_ALU_R]  = { "alu_r",  FMT_R,    3 },  // R-type ALU: add, cmp, and, or, shl, rol
-    [INSN_SEM_ALU_I]  = { "alu_i",  FMT_I,    3 },  // I-type ALU: addi, shli, roli
+    [INSN_SEM_ALU_R]  = { "alu_r",  FMT_R,    3 },  // R-type ALU: add, cmp, and, or, shl
+    [INSN_SEM_ALU_I]  = { "alu_i",  FMT_I,    3 },  // I-type ALU: addi, shli, subi
     
     // 访存指令
     [INSN_SEM_LOAD]   = { "load",   FMT_I,    3 },  // 加载：lw (复用 I-type 格式)
@@ -48,10 +48,10 @@ const InsnRecord g_insn_records[256] = {
     
     // 0xFF: 保留
     
-    // 0x01-0x03: ALU I-type 立即数指令
+    // 0x01-0x02/0x04-0x08: ALU I-type 立即数指令
+    //   （0x03 原来是 roli，2026-10-18 随 GROL 码一起删除）
     [OPCODE_ADDI] = { "addi", INSN_SEM_ALU_I },
     [OPCODE_SHLI] = { "shli", INSN_SEM_ALU_I },
-    [OPCODE_ROLI] = { "roli", INSN_SEM_ALU_I },
     [OPCODE_SUBI]  = { "subi",  INSN_SEM_ALU_I },
     [OPCODE_MULIU] = { "muliu", INSN_SEM_ALU_I },
     [OPCODE_DIVIU] = { "diviu", INSN_SEM_ALU_I },
@@ -60,13 +60,13 @@ const InsnRecord g_insn_records[256] = {
     // 0x09: AUIPC — PC 相对取址（编码与 lui 同形：rd[11:8] | uimm20[31:12]）
     [OPCODE_AUIPC] = { "auipc", INSN_SEM_AUIPC },
     
-    // 0x11-0x16: ALU R-type 算术逻辑指令
+    // 0x11-0x15/0x17-0x18: ALU R-type 算术逻辑指令
+    //   （0x16 原来是 rol，2026-10-18 随 GROL 码一起删除）
     [OPCODE_ADD]  = { "add",  INSN_SEM_ALU_R },
     [OPCODE_CMP]  = { "cmp",  INSN_SEM_ALU_R },
     [OPCODE_AND]  = { "and",  INSN_SEM_ALU_R },
     [OPCODE_OR]   = { "or",   INSN_SEM_ALU_R },
     [OPCODE_SHL]  = { "shl",  INSN_SEM_ALU_R },
-    [OPCODE_ROL]  = { "rol",  INSN_SEM_ALU_R },
     [OPCODE_SUB]  = { "sub",  INSN_SEM_ALU_R },
     [OPCODE_XOR]  = { "xor",  INSN_SEM_ALU_R },
     // 0x1E: 算术右移（寄存器移位量；常数走 0x19 的 srai）

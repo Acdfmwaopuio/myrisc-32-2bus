@@ -66,7 +66,7 @@ FIELDS = [
     ("abus_sel",       "abus_sel",       "A 总线选择"),
     ("bbus_sel",       "bbus_sel",       "B 总线选择"),
     ("alu_operate",    "au.operate",     "ALU 操作码"),
-    # bit 12 现在是 au.operate[4]（原 pc_fw_en，2026-10 回收给 ALU 5-bit 操作码）
+    # bit 12 现在空着（2026-10 曾给 au.operate[4]，2026-10-18 ALU 收回 4 bit）
     ("pc_branch_en",   "pc_branch_en",   "分支使能"),
     ("pc_branch_type", "pc_branch_type", "分支类型"),
     ("req_valid",      "req_valid",      "总线请求有效"),
@@ -115,11 +115,12 @@ ALU_OP = {
     5:  ("xor",   "XOR p1 ^ p2"),
     6:  ("nor",   "NOR ~(p1|p2)"),
     7:  ("gshl",  "GSHL 统一移位(bit5 决定左右)"),
-    8:  ("grol",  "GROL 统一循环移位(bit5 决定方向)"),
+    8:  ("sext8", "SEXT8 8→32 符号扩展"),
     9:  ("cmp",   "CMP 有符号比较"),
     10: ("cmpu",  "CMPU 无符号比较"),
+    11: ("sra",   "SRA 算术右移"),
     12: ("mulul", "MULL 乘法低 32 位"),
-    13: ("muluh", "MULH 乘法高 32 位"),
+    13: ("sext16","SEXT16 16→32 符号扩展"),
     14: ("divu",  "DIVU 除法"),
     15: ("remu",  "REMU 取余"),
 }

@@ -32,15 +32,16 @@ localparam OP_ADD = 1;
 // ...
 ```
 
-`operate[4:0]` 信号由微码的 `au.operate[4:0]` 驱动（bit4 用控制字 bit12，
-2026-10 从空的 `pc_fw_en` 位回收），在 `case(operate)` 中实现运算逻辑：
+`operate[3:0]` 信号由微码的 `au.operate[3:0]` 驱动（控制字 bits 11:8），在
+`case(operate)` 中实现运算逻辑。2026-10 曾把控制字 bit12 回收成 `operate[4]`
+扩到 5 bit，但 ALU 结果选择器因此从 16:1 变 32:1、多一层 MUX2_LUT8 级联，
+放置器在 71% LUT4 下摆不下（2026-10-18 的 pnr ERROR），所以**又收回 4 bit**：
 
 ```verilog
 OP_GSHL = 7,  // 统一移位（rs2[5]控制方向）
-OP_GROL = 8,  // 统一循环移位
+OP_SEXT8= 8,  // 8→32 符号扩展（原 GROL 的码）
 OP_SRA  = 11, // 算术右移（p2[4:0] 是移位量）
-OP_SEXT8= 16, // 8→32 符号扩展
-OP_SEXT16=17, // 16→32 符号扩展
+OP_SEXT16=13, // 16→32 符号扩展（原 MULH 的码）
 ```
 
 **已经实现的 ALU 操作：**
@@ -55,16 +56,19 @@ OP_SEXT16=17, // 16→32 符号扩展
 | XOR | OP_XOR | 5 |
 | NOR | OP_NOR | 6 |
 | SHL(统一) | OP_GSHL | 7 |
-| ROL(统一) | OP_GROL | 8 |
+| SEXT8(符号扩展) | OP_SEXT8 | 8 |
 | CMP(有符号) | OP_CMP | 9 |
 | CMPU(无符号) | OP_CMPU | 10 |
 | SRA(算术右移) | OP_SRA | 11 |
-| SEXT8(符号扩展) | OP_SEXT8 | 16 |
-| SEXT16(符号扩展) | OP_SEXT16 | 17 |
+| MULL(乘法低 32 位) | OP_MULL | 12 |
+| SEXT16(符号扩展) | OP_SEXT16 | 13 |
+| DIVU(除法) | OP_DIVU | 14 |
+| REMU(取余) | OP_REMU | 15 |
 
-> 2026-10 硬件准备：`operate` 从 4 bit 扩到 5 bit（控制字 bit12 当 bit4），
-> 新增 SRA/SEXT8/SEXT16 三个码，**暂时还没有指令使用它们**（等 lb/lh/lbu/lhu
-> 的 opcode 分配定下来再接微码）。
+> 2026-10-18 收回 4 bit 的腾码方式：删 **GROL**（码 8，连带 `rol`/`roli`
+> 两条指令）和 **MULH**（码 13，从来没有指令用到它，死码）。空出的 8/13 给
+> SEXT8/SEXT16；11 原本就是空码，给 SRA。这样 16 个码全用满，结果选择器
+> 回到 16:1（LUT7 封顶，没有 LUT8 层）。
 
 ---
 
@@ -91,9 +95,11 @@ OP_SEXT16=17, // 16→32 符号扩展
 | `alu_op_xor` | `alu_op[2] & alu_op[0]` | XOR(5) |
 | `alu_op_nor` | `alu_op[2] & alu_op[1]` | NOR(6) |
 | `alu_op_gshl` | `alu_op[2] & alu_op[1] & alu_op[0]` | GSHL(7) |
-| `alu_op_grol` | `alu_op[3]` | GROL(8) |
+| `alu_op_sext8` | `alu_op[3]` | SEXT8(8) |
 | `alu_op_cmp` | `alu_op[3] & alu_op[0]` | CMP(9) |
 | `alu_op_cmpu` | `alu_op[3] & alu_op[1]` | CMPU(10) |
+| `alu_op_sra` | `alu_op[3] & alu_op[1] & alu_op[0]` | SRA(11) |
+| `alu_op_sext16` | `alu_op[3] & alu_op[2] & alu_op[0]` | SEXT16(13) |
 
 **非 ALU 控制信号宏：**
 

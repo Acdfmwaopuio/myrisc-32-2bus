@@ -146,3 +146,30 @@ OP_GSHL = 7,
 ✅ ⑥ alu.v                 已改 ✅
 □ ⑦ 测试文件              不需改（汇编器伪指令映射）
 ```
+
+## 本次(2026-10-18) ALU 收回 4-bit 操作码：删 GROL/MULH，SEXT8/SEXT16 落 8/13
+
+背景：2026-10 为塞 sext8/sext16 把控制字 bit12 回收成 `operate[4]`，ALU 结果
+选择器 16:1 → 32:1、多一层 `MUX2_LUT8` 级联，全功能配置（LUT4 71%、MUX2_LUT8
+208 个）在 nextpnr 放置阶段报 `Unable to find legal placement for ... MUX2_LUT7
+after 86638867 attempts`，fmax 估计也从 46.42MHz 掉到 34.44MHz。
+
+处置：收回 4 bit，腾码删掉两个操作（SRA 留在原先的空码 11 不动）：
+
+| 码 | 原 | 现 |
+|----|----|----|
+| 8  | `OP_GROL`（rol/roli 用） | `OP_SEXT8` |
+| 11 | （空码） | `OP_SRA`（保留） |
+| 13 | `OP_MULH`（无指令可达，死码） | `OP_SEXT16` |
+
+```
+✅ ① rtl-design/alu.v                  operate 回 4 bit；删 GROL/MULH 分支
+✅ ② mctrl_signal_bitmap_v2.vh         alu_operate = mctrl_signal[11:8]，bit12 空出
+✅ ③ cpu_2bus_ver.v                    alu_operate wire 收窄到 [3:0]
+✅ ④ mcode_processor/rules/            删 au.operate[4]/grol/muluh，sext8/16 改码 8/13
+✅ ⑤ mcode_srcs/                       删 03-roli、16-rol；其余 sext 微码不动
+✅ ⑥ data/mcode_init.hex / oem.hex     重新生成 — 80 字 / 44 条指令
+✅ ⑦ 汇编器                           删 OPCODE_ROLI(0x03)/OPCODE_ROL(0x16)，测试计数 47→45
+✅ ⑧ 测试                             test_ir 的 [1]/[11] 换成 srai/sra；test-comb 同步
+✅ ⑨ 文档                             OPCODES / assembly_syntax / workflow 同步
+```

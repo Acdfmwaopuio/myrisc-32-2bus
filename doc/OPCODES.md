@@ -16,7 +16,6 @@
 | 0x00 | nop | ZERO | — | 0 | 伪指令，实际编码为 `addi r0,r0,0`（0x00000001） |
 | 0x01 | addi | ALU_I | I-type | 3 | |
 | 0x02 | shli | ALU_I | I-type | 3 | 别名 `shri` |
-| 0x03 | roli | ALU_I | I-type | 3 | |
 | 0x04 | subi | ALU_I | I-type | 3 | |
 | 0x05 | lui | LUI | I-type | 2 | 唯一 2 操作数的 I-type |
 | 0x06 | muliu | ALU_I | I-type | 3 | |
@@ -28,7 +27,6 @@
 | 0x13 | and | ALU_R | R-type | 3 | |
 | 0x14 | or | ALU_R | R-type | 3 | |
 | 0x15 | shl | ALU_R | R-type | 3 | 别名 `shr` |
-| 0x16 | rol | ALU_R | R-type | 3 | |
 | 0x17 | sub | ALU_R | R-type | 3 | |
 | 0x18 | xor | ALU_R | R-type | 3 | |
 | 0x1A | cmpu | ALU_R | R-type | 3 | |
@@ -63,6 +61,10 @@
 
 ## 说明
 
+- **`0x03` / `0x16` 现在空着**：原来是 `roli` / `rol`（循环左移）。2026-10-18
+  ALU 操作码从 5 bit 收回 4 bit 时删掉了 `GROL` 码，这两条指令一并删除
+  （C 后端从不生成 rotate；测试里的用例已换成 `srai`/`sra`）。回收的码位给
+  `SEXT8`(8) / `SEXT16`(13)，见 `rtl-design/alu.v` 头注释。
 - `nor` 占用 `0x1F`（原 `not` 的槽位），微码见
   `tools/mcode_processor/mcode_srcs/1F-nor`；`0x19` 现在是 `srai`。
 - `auipc`（`0x09`，2026-10-06 加）**和 `lui` 编码逐位同形**

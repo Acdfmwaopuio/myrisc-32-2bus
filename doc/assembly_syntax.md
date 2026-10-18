@@ -123,13 +123,13 @@ addi ra, r2, -16
 | `addi` | `addi rd, rs1, imm16` | rd = rs1 + sext(imm16) | I-type |
 | `subi` | `subi rd, rs1, imm16` | rd = rs1 - sext(imm16) | I-type |
 | `shli` | `shli rd, rs1, imm16` | rd = rs1 << (imm16[4:0]) | I-type |
-| `roli` | `roli rd, rs1, imm16` | rd = rotl(rs1, imm16[4:0]) | I-type |
+| `srai` | `srai rd, rs1, imm16` | rd = rs1 >>> (imm16[4:0])（算术右移；0x03 原为 roli，已删） | I-type |
 | `lui`  | `lui rd, imm20` / `lui rd, label` | rd = imm20 << 12（绝对地址的高 20 位，配 `addi rd, rd, label`） | I-type |
 | `auipc`| `auipc rd, imm20` / `auipc rd, @label` | rd = **本条指令地址** + (imm20 << 12)；PC 相对取址（`@label` 形式要配一条 `addi`，见「操作数格式」§3） | I-type |
 | `add`  | `add rd, rs1, rs2` | rd = rs1 + rs2 | R-type |
 | `sub`  | `sub rd, rs1, rs2` | rd = rs1 - rs2 | R-type |
 | `shl`  | `shl rd, rs1, rs2` | rd = rs1 << rs2[4:0] (方向由 rs2[5] 决定) | R-type |
-| `rol`  | `rol rd, rs1, rs2` | rd = rotl(rs1, rs2[4:0]) | R-type |
+| `sra`  | `sra rd, rs1, rs2` | rd = rs1 >>> rs2[4:0]（算术右移；0x16 原为 rol，已删） | R-type |
 | `and`  | `and rd, rs1, rs2` | rd = rs1 & rs2 | R-type |
 | `or`   | `or rd, rs1, rs2` | rd = rs1 \| rs2 | R-type |
 | `nor`  | `nor rd, rs1, rs2` | rd = ~(rs1 \| rs2) | R-type |
@@ -144,7 +144,7 @@ addi a0, zero, 100      ; a0 = 0 + 100
 addi a1, zero, 0xFF     ; a1 = 255
 add  a0, a0, a1         ; a0 = a0 + a1
 shli a0, a0, 2          ; a0 <<= 2
-rol  a0, a0, t0         ; a0 = rotl(a0, t0[4:0])
+sra  a0, a0, t0         ; a0 >>>= t0[4:0]（算术右移）
 ```
 
 ### 符号扩展 / 算术右移
@@ -605,7 +605,7 @@ main:
 
 ### 指令编码格式
 
-#### R-type (add, sub, and, or, xor, cmp, ..., gshl, grol)
+#### R-type (add, sub, and, or, xor, cmp, ..., gshl, sra)
 ```
 31              20 15 11 7              0
 +------------------+--+--+---------------+
@@ -613,7 +613,7 @@ main:
 +------------------+--+--+---------------+
 ```
 
-#### I-type (addi, shli, roli, subi, lw, jalr)
+#### I-type (addi, shli, srai, subi, lw, jalr)
 ```
 31              20 15 11 7              0
 +------------------+--+--+---------------+
@@ -636,14 +636,12 @@ main:
 | `nop`  | 0x00         | 全零 |
 | `addi` | 0x01         | I-type |
 | `shli` | 0x02         | I-type |
-| `roli` | 0x03         | I-type |
 | `subi` | 0x04         | I-type |
 | `add`  | 0x11         | R-type |
 | `cmp`  | 0x12         | R-type |
 | `and`  | 0x13         | R-type |
 | `or`   | 0x14         | R-type |
 | `shl`  | 0x15         | R-type |
-| `rol`  | 0x16         | R-type |
 | `sub`  | 0x17         | R-type |
 | `xor`  | 0x18         | R-type |
 | `nor`  | 0x1F         | R-type |

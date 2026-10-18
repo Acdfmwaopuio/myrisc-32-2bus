@@ -383,7 +383,7 @@ bash test-instr/autotest/run_sdram_exec.sh
 | # | 指令 | 表达式 | 期望 |
 |---|------|--------|------|
 | 0 | shli  | 10 << 2 | 40 |
-| 1 | roli  | rotl(10,2) | 40 |
+| 1 | srai  | 10 >>> 2 (算术) | 2 |
 | 2 | subi  | 10 - 4 | 6 |
 | 3 | muliu | 10 * 3 | 30 |
 | 4 | diviu | 10 / 3 | 3 |
@@ -393,7 +393,7 @@ bash test-instr/autotest/run_sdram_exec.sh
 | 8 | and   | 10 & 3 | 2 |
 | 9 | or    | 10 \| 3 | 11 |
 | 10 | shl  | 10 << 3 | 80 |
-| 11 | rol  | rotl(10,3) | 80 |
+| 11 | sra  | 10 >>> 3 (算术) | 1 |
 | 12 | sub  | 10 - 3 | 7 |
 | 13 | xor  | 10 ^ 3 | 9 |
 | 14 | cmpu | 3 < 10 (无符号) | 0xFFFFFFFF |

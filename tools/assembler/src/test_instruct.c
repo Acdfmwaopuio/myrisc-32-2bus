@@ -205,7 +205,8 @@ TEST(test_all_instructions) {
         if (INSN_VALID(i)) count++;
     }
     // 2026-10：原 39 + lb/lhu/lh/sh/srai/sra/sextb/sexth（lbu 是改名，不增） = 47
-    ASSERT(count == 47, "all 47 instructions registered (not 是伪指令，不算 opcode)");
+    // 2026-10-18：删 roli/rol（GROL 码回收给 SEXT8/SEXT16） = 45
+    ASSERT(count == 45, "all 45 instructions registered (not 是伪指令，不算 opcode)");
 }
 
 TEST(test_auipc) {

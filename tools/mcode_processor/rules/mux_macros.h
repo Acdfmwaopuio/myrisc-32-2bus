@@ -42,10 +42,12 @@
 #define bbus_sel_csr       "bbus_sel[3] & bbus_sel[2] & bbus_sel[1]"
 #define bbus_sel_simm12    "bbus_sel[3] & bbus_sel[2] & bbus_sel[1] & bbus_sel[0]"
 #define bbus_sel_past_pc "bbus_sel[3] & bbus_sel[2] & bbus_sel[0]"
-// ALU 操作 (au.operate[4:0], bits 12:8)
-//   低 4 bit 是老编码；bit4 来自控制字 bit12（2026-10 回收的空位）。
-//   ⚠ alu_op_rol/ror/shl/shr 是**过期别名**（值分别等于 7/8/9/10，
-//     与 ALU 实际语义不符），不要在新微码里使用。
+// ALU 操作 (au.operate[3:0], bits 11:8)
+//   2026-10 曾扩成 5 bit（bit4 在控制字 bit12），2026-10-18 又收回 4 bit：
+//   腾码方式见 rtl-design/alu.v 头注释（删 GROL / MULH，空出的 8/13 给
+//   SEXT8/SEXT16；11 原本是空码给 SRA）。bit12 重新空出。
+//   ⚠ alu_op_rol/ror/shl/shr 过期别名已删除（旧值 7/8/9/10 与 ALU 语义不符，
+//     而且 rol/roli 指令已随 GROL 一起删除）。
 #define alu_op_nop   ""
 #define alu_op_add   "au.operate[0]"
 #define alu_op_sub   "au.operate[1]"
@@ -53,30 +55,24 @@
 #define alu_op_or    "au.operate[2]"
 #define alu_op_xor   "au.operate[2] & au.operate[0]"
 #define alu_op_nor   "au.operate[2] & au.operate[1]"
-#define alu_op_rol   "au.operate[2] & au.operate[1] & au.operate[0]"
-#define alu_op_ror   "au.operate[3]"
-#define alu_op_shl   "au.operate[3] & au.operate[0]"
-#define alu_op_shr   "au.operate[3] & au.operate[1]"
-#define alu_op_gshl  "au.operate[2] & au.operate[1] & au.operate[0]"   // 与旧版 rol 相同，占用
-#define alu_op_grol  "au.operate[3]"                                    // 与旧版 ror 相同，占用
+#define alu_op_gshl  "au.operate[2] & au.operate[1] & au.operate[0]"
 #define alu_op_cmp   "au.operate[3] & au.operate[0]"
 #define alu_op_cmpu  "au.operate[3] & au.operate[1]"
 #define alu_op_mulul "au.operate[3] & au.operate[2]"
-#define alu_op_muluh "au.operate[3] & au.operate[2] & au.operate[0]"
 #define alu_op_divu  "au.operate[3] & au.operate[2] & au.operate[1]"
 #define alu_op_remu  "au.operate[3] & au.operate[2] & au.operate[1] & au.operate[0]"
-// 2026-10 新增（需要 5 bit / 控制字 bit12；目前还没有指令用它们，
-// 等 lb/lh/lbu/lhu/srai 的指令定下来后再加到 mcode_srcs）
-#define alu_op_sra   "au.operate[3] & au.operate[1] & au.operate[0]"        // 11=01011
-#define alu_op_sext8 "au.operate[4]"                                        // 16=10000
-#define alu_op_sext16 "au.operate[4] & au.operate[0]"                       // 17=10001
+// 2026-10 新增（4-bit 码位：SRA=11、SEXT8=8、SEXT16=13）
+#define alu_op_sra   "au.operate[3] & au.operate[1] & au.operate[0]"        // 11=1011
+#define alu_op_sext8 "au.operate[3]"                                        //  8=1000（原 GROL 码）
+#define alu_op_sext16 "au.operate[3] & au.operate[2] & au.operate[0]"       // 13=1101（原 MULH 码）
 
 // 立即数使用位域 (imm_use_field, bit 24)
 #define imm_use_rs2 ""
 #define imm_use_rdr "imm_use_field"
 
 // pc_branch_en (bit 13)
-//  bit 12 现在给 au.operate[4]，见 rtl-design/mctrl_signal_bitmap_v2.vh。
+//  bit 12 现在空着（2026-10 曾给 au.operate[4]，2026-10-18 收回），
+//  见 rtl-design/mctrl_signal_bitmap_v2.vh。
 #define pc_branch_en "pc_branch_en"
 
 // pc_branch_type[2:0] (bits 16:14)

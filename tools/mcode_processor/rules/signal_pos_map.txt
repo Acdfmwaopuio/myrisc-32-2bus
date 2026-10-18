@@ -13,11 +13,9 @@
 "au.operate[2]" 10
 "au.operate[3]" 11
 
-// bit 12：ALU 操作码 bit4（2026-10 从空的 pc_fw_en 位回收，见
-// mctrl_signal_bitmap_v2.vh）。旧微码不含 au.operate[4]，生成时该位为 0。
+// bit 12 现在**空着**：2026-10 曾给 au.operate[4]（5-bit 操作码），
+// 2026-10-18 ALU 收回 4 bit 后重新空出（见 mctrl_signal_bitmap_v2.vh）。
 // 本文件只认带引号的行，不带引号的行会被解析器忽略。
-
-"au.operate[4]" 12
 
 "pc_branch_en" 13
 

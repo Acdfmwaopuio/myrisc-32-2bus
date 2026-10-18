@@ -1,3 +1,0 @@
-//roli rd rs1 sximm16-to-32
-//承接00-ifetch-b3
-`i_exec` & `alu_op_grol`

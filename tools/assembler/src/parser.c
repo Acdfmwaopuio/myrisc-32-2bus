@@ -339,7 +339,7 @@ static bool handle_sem_zero(Parser *p, uint8_t opcode, uint32_t *instr, size_t l
     return true;
 }
 
-// R-type ALU 指令：add, cmp, and, or, shl, rol, orr
+// R-type ALU 指令：add, cmp, and, or, shl, sra, orr
 static bool handle_sem_alu_r(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
     uint8_t rd, rs1, rs2;
     if (!parse_reg(p, &rd)) {
@@ -366,7 +366,7 @@ static bool handle_sem_alu_r(Parser *p, uint8_t opcode, uint32_t *instr, size_t 
     return true;
 }
 
-// I-type ALU 指令：addi, shli, roli, subi (及 jalr/load)
+// I-type ALU 指令：addi, shli, srai, subi (及 jalr/load)
 static bool handle_sem_alu_i(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
     uint8_t rd, rs1;
     int16_t imm;

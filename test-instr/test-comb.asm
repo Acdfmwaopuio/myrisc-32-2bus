@@ -27,11 +27,11 @@ start:
     not  r12, r1               // r12 = ~10 = 0xFFFFFFF5
 
     shl  r13, r1, r2           // r13 = 10 << (3 & 0x1F) = 80
-    rol  r14, r1, r2           // r14 = rotate_left(10, 3) = 80
+    sra  r14, r1, r2           // r14 = 10 >>> 3 = 1（算术右移）
 
     // ── I 型算术/移位 ──
     shli r15, r1, 0x0002       // r15 = 10 << 2 = 40
-    roli r13, r1, 0x0002       // r16 = rotate_left(10, 2)
+    srai r13, r1, 0x0002       // r13 = 10 >>> 2 = 2（算术右移；roli 已删除）
     subi r14, r1, 0x0005       // r17 = 10 - 5 = 5
 
     // ── 循环结束 ──

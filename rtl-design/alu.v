@@ -2,7 +2,7 @@ module alu
   (
    inout	 clk, rst,
    input	 ce,	     // 时钟使能（P3）：透给乘除法单元，本级没有状态
-   input [4:0]	 operate,    // 操作码（bit4 来自控制字 bit12）
+   input [3:0]	 operate,    // 操作码（4 bit；2026-10-18 从 5 bit 收回）
    input [31:0]	 param_in_1, // 第一个操作数
    input [31:0]	 param_in_2, // 第二个操作数
    output [31:0] result,     // 输出结果
@@ -15,9 +15,17 @@ module alu
 		 done //for div/mul/rem operate	  
    );   
    
-   // 操作码定义
-   //   低 4 bit 是历史编码（0..15），bit4 由控制字 bit12 扩展出来（2026-10）。
-   //   11 之前是空码，现在给 SRA；16/17 用了 bit4，给符号扩展。
+   // 操作码定义（4 bit，16 个码全用满）
+   //   2026-10 曾把控制字 bit12 回收成 operate[4]、扩到 32 个码来实现
+   //   SEXT8/SEXT16；结果 ALU 结果选择器从 16:1 变 32:1，多出一层
+   //   MUX2_LUT8 级联，放置器在 71% LUT4 下摆不下（2026-10-18 的 pnr ERROR）。
+   //   所以 2026-10-18 又收回 4 bit：腾码的方式是把两个"没人用/极少用"的
+   //   操作去掉 ——
+   //     · GROL（统一循环移位，码 8）：rol/roli 两条指令一并删除
+   //       （C 后端从不生成 rotate；只有手写测试 asm 用过）
+   //     · MULH（乘法高 32 位，码 13）：**从来没有指令用到它**（死码），
+   //       而且它的高半部分在 2026-10-05 前是错的（见 mul32.v 的注释）
+   //   空出来的 8/13 正好给 SEXT8/SEXT16；11 原本就是空码，给 SRA。
    localparam	      
 		      OP_NOP  = 0,
 		      OP_ADD  = 1,  // 加法: param_in_1 + param_in_2
@@ -28,21 +36,15 @@ module alu
 		      OP_NOR  = 6,  // 或非: ~(param_in_1 | param_in_2)
 		      //统一左移：根据移动量的符号位(第5位)决定左右移，为1右移
 		      OP_GSHL = 7,
-		      //统一循环左移：根据移动量的符号位(第5位)决定循环左右移，为1循环右移
-		      OP_GROL = 8,		      
+		      OP_SEXT8 = 8,  // 8→32 符号扩展（原 GROL 的码）
 		      OP_CMP  = 9,  // 有符号比较： param_in_1 与 param_in_2：
 		      //大于 ：result=1 小于:result=-1(0xffff) 等于:result=0
 		      OP_CMPU = 10, // 无符号比较
+		      OP_SRA   = 11, // 算术右移（原空码）
 		      OP_MULL = 12,
-		      OP_MULH = 13,
+		      OP_SEXT16= 13, // 16→32 符号扩展（原 MULH 的码）
 		      OP_DIVU = 14,
-		      OP_REMU = 15,	//位提取
-		      // ---- 2026-10 新增：符号扩展 / 算术右移 ----
-		      //   SRA：p1 是数据，p2[4:0] 是移位量；p2[5]/p2[6] 忽略。
-		      //   SEXT：只用 p1 的低 8/16 位，p2 不参与。
-		      OP_SRA   = 11,	// 5'b01011（原空码）
-		      OP_SEXT8 = 16,	// 5'b10000
-		      OP_SEXT16= 17;	// 5'b10001
+		      OP_REMU = 15;	//位提取
       
    wire [31:0]	      p1 = param_in_1,
 		      p2 = param_in_2; 
@@ -66,7 +68,7 @@ module alu
    wire	LQUF  = LTUF || PQF;
 
    wire sel_du = operate == OP_DIVU || operate == OP_REMU;
-   wire sel_mu = operate == OP_MULL || operate == OP_MULH ;
+   wire sel_mu = operate == OP_MULL;   // MULH 已删除（码 13 给 SEXT16）
 
 `ifdef USE_MULDIV
    //(默认)不定义 USE_MULDIV 时整个乘除法被裁掉，需要时加 -D USE_MULDIV 打开
@@ -123,10 +125,6 @@ module alu
 	//统一左移
 	OP_GSHL: get_result = shift_sign ? p1 >> shift_bits :
 			      p1 << shift_bits;
-	//统一循环左移
-	OP_GROL: get_result = shift_sign ?
-			      (p1 >> shift_bits) | (p1 << (32 - shift_bits)) :
-			      (p1 << shift_bits) | (p1 >> (32 - shift_bits)) ;
 		
 	// 算术右移：data = p1，移位量 = p2[4:0]（与 GSHL 不同，不看 p2[5] 方向位）
 	OP_SRA:   get_result = $signed(p1) >>> p2[4:0];
@@ -143,9 +141,9 @@ module alu
 			     LTUF ? 32'hffff_ffff :
 			     0;
 
-	//乘法
+	//乘法（只取低 32 位；高 32 位原来给 MULH，2026-10-18 删除该码，
+	//mtpl_product_high 现在无人使用 —— 端口保留给 mul32 自己的单元测试）
 	OP_MULL: get_result = mtpl_product_low;
-	OP_MULH: get_result = mtpl_product_high;
 	
 	//除法
 	OP_DIVU: get_result = div_quotient;
