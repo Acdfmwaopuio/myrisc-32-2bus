@@ -58,12 +58,15 @@ echo "== 3/4 as -c : crt0 + .asm -> .mo =="
 # crt0（设栈顶 + 跳 main）是一份**普通汇编**，在这里当第一个输入汇编成目标文件。
 "$AS" -c -i "$CRT0" -o "$BUILD/_crt0.mo" >/dev/null
 "$AS" -c -i "$BUILD/_payload.asm" -o "$BUILD/_payload.mo" >/dev/null
+# 调试控制台（P3.5）：dbg_putc 的原语。放成独立 .o，谁 include
+#   devices/dbg-con/dbg_con.h 谁就用得上；不调用也只是多几十字节。
+"$AS" -c -i "$ROOT/devices/dbg-con/dbg_con.s" -o "$BUILD/_dbgcon.mo" >/dev/null
 
 echo "== 4/4 ld    : .mo -> $OUT（--text-base $LOAD_ADDR --payload）=="
 # ⚠ crt0 那个 .o 排第一：里面有 _start，而载荷的入口就在加载基址上。
 "$LD" -o "$OUT" -f bin -e _start \
       --text-base "$LOAD_ADDR" --payload \
-      "$BUILD/_crt0.mo" "$BUILD/_payload.mo"
+      "$BUILD/_crt0.mo" "$BUILD/_payload.mo" "$BUILD/_dbgcon.mo"
 
 SIZE=$(stat -c%s "$OUT")
 

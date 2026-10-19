@@ -296,6 +296,16 @@ dbg_hex ?= /tmp/dbg_program.hex
 $(dbg_hex): $(ROOT)/tops/blinky/gpio_blink.s $(assembler)
 	$(assembler) -i $(ROOT)/tops/blinky/gpio_blink.s -o $(dbg_hex) -f hex
 
+# 调试控制台（P3.5）的组件测试镜像：程序**在前**（复位向量在 0）、
+# dbg_con.s 的 dbg_putc 在**后**，两份一起链接 —— 这样仿真同时验 RTL 那条
+# CSR 15 通路和那 36 字节（9 条指令）的汇编原语。
+dbg_con_hex ?= /tmp/dbg_con_prog.hex
+
+$(dbg_con_hex): $(ROOT)/tops/dbg/prog/dbg_con_test.s \
+                $(ROOT)/devices/dbg-con/dbg_con.s $(assembler)
+	$(assembler) -i $(ROOT)/tops/dbg/prog/dbg_con_test.s \
+	             -i $(ROOT)/devices/dbg-con/dbg_con.s -o $(dbg_con_hex) -f hex
+
 # ---- 板级默认开关：总线寄存器片（-D BUS_PIPE）----
 # 与 `make -C tops/dbg full`（上板那条链）保持一致 —— **板级仿真要跑要上板的
 # 那个配置**，否则测的和烧的是两个东西。
@@ -307,7 +317,7 @@ bus_pipe_flag ?= -D BUS_PIPE
 
 # 路径全部用 $(ROOT)/... 拼：这样从仓库根和从 tops/dbg/ 里 make 都能跑。
 # vvp 必须 cd 到仓库根 —— mcode_ctrl_v2.v 用的是 ./data/*.hex 相对路径。
-dbg-sim: $(dbg_hex)
+dbg-sim: $(dbg_hex) $(dbg_con_hex)
 	iverilog -D DBG -D test -D sim $(bus_pipe_flag) ${EXTRA_DEFS:-} $(rtl_inc) -s dbg_tb \
 	  -o $(SIM_DIR)/dbg_tb.vvp $(srcs) $(dbg_srcs) $(ROOT)/tbs/dbg-tb.v
 	cd $(ROOT) && vvp $(SIM_DIR)/dbg_tb.vvp

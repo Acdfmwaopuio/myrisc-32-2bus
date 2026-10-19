@@ -70,6 +70,9 @@
     jump ADDR / j ADDR          改 PC（同时把微码时序复位回取指公操作）
     runto ADDR                  临时断点 + 跑（step over 用）
     wd [N]                      运行看门狗：N 个时钟拍后自动停（0 = 关）
+    con                         进入**调试控制台**模式：连续打印程序用 CSR 15
+                                打的字符（P3.5）。Ctrl-C 只退出本模式、不停目标；
+                                `c wait` 期间也会自动刷控制台
     x / ADDR [CNT]              同 `d m`（gdb 的习惯叫法）
 
 几条硬边界（协议决定的，改不了）
@@ -196,7 +199,7 @@ class OfflineDbg:
     ping = halt = resume = reset = lb = sb = burst_w = cmd = _offline
     id = stat = rreg = wreg = setpc = step = runto = abort = dmcfg = _offline
     bp_set = bp_clr = bp_ctl = bp_addr = burst_r = regdump = _offline
-    read_all_regs = read_frame = _offline
+    read_all_regs = read_frame = con_read = _offline
 
     def drain(self, t=0.05):
         pass
@@ -218,6 +221,7 @@ class Target:
         # 不是一个量级，所以默认要人点头，关掉得显式给 --no-mmio-confirm。
         self.mmio_confirm = mmio_confirm
         self.cache = {}          # addr -> byte，纯读缓存
+        self.con_dropped = 0     # 控制台累计丢弃计数（用来只在变化时提示一次）
         self.halted = None       # None=未知 / True / False
         self.auto_halted = False  # 本次停机是不是我们自动做的
         self._mmio_warned = False  # MMIO 副作用的提醒只打一次
@@ -271,6 +275,43 @@ class Target:
         旧值，等于没校验。整体清空足够便宜（就是个 dict.clear），而且语义最不容易错。
         """
         self.cache.clear()
+
+    # ------------------------------------------------- 调试控制台（P3.5）
+    def _emit_bytes(self, b):
+        """把控制台字节原样写到 stdout。
+
+        ⚠ 不按行解析、也不做 UTF-8 解码：程序可能打中文（UTF-8 多字节），
+          按字符解码会被每次取到的一个字节切断。原样透传最省心。
+        """
+        buf = getattr(sys.stdout, "buffer", None)
+        if buf is not None:
+            buf.write(b)
+            buf.flush()
+        else:
+            sys.stdout.write(b.decode("latin-1"))
+            sys.stdout.flush()
+
+    def pump_console(self, max_chars=64):
+        """把目标已经产生的控制台字符打出来，返回这次打印的字符数。
+
+        每读一个字符要一笔 0x04 CON（约 1.4ms + USB 往返），所以只在
+        `con` / `c wait` 的循环里调用 —— 它们本来就是"看着目标"的时机。
+        """
+        n = 0
+        while n < max_chars:
+            st, pend, ch, drop = self.d.con_read()
+            if st is None:
+                # 链路坏了一帧：控制台是"读清"的，**绝不重发**（见 Dbg.con_read），
+                # 丢了就丢了，下一个字符照常取。
+                return n
+            if drop != self.con_dropped:
+                self.con_dropped = drop
+                self.out("\n[控制台] 没人在看时丢了 %d 个字符" % drop)
+            if not pend:
+                return n
+            self._emit_bytes(bytes((ch,)))
+            n += 1
+        return n
 
     # ------------------------------------------------------------ 读写
     def read(self, addr, n, progress=True):
@@ -891,22 +932,50 @@ class Target:
         self.out("已中止运行")
 
     def _wait_stop(self):
-        """轮询 STAT 直到停机。STAT 不碰总线，所以跑着的时候也能问。"""
+        """轮询 STAT 直到停机；期间顺手把调试控制台（P3.5）的输出打出来。
+
+        打印期间目标是被"停等"拖慢的（没有 FIFO：每个字符等主机取走），
+        这是设计选择 —— 见 devices/dbg-con/dbg_con.h 与 doc §3.8。
+        """
+        last_stat = 0.0
         try:
             while True:
-                time.sleep(0.03)
+                if self.pump_console():
+                    continue        # 有输出就立刻接着取，不 sleep
+                time.sleep(0.01)
+                now = time.time()
+                if now - last_stat < 0.03:
+                    continue        # STAT 不用太勤：它只用来发现"停了"
+                last_stat = now
                 st, s, _ = self.d.stat()
                 if st != ST_OK or s is None:
                     continue
                 if s["halted"]:
                     self.halted = True
                     self.auto_halted = False
+                    self.pump_console()     # 停机瞬间可能还有最后几个字符
                     self._report_stop(s)
                     return
         except KeyboardInterrupt:
             self.d.abort()
             self.halted = True
             self.out("\n（Ctrl-C）已中止运行")
+
+    def cmd_con(self, args):
+        """进入控制台模式：连续打印目标的调试输出（程序用 CSR 15 打的字）。
+
+        Ctrl-C **只退出本模式，不停目标**（要停用 `abort`）。这是"看日志"的
+        模式；想边跑边看、并且等它停在断点上，用 `c wait`（那边也会刷控制台）。
+        """
+        self._no_args(args, "")
+        self.out("控制台模式：Ctrl-C 退出（目标继续跑；要停机用 `abort`）")
+        try:
+            while True:
+                if self.pump_console():
+                    continue
+                time.sleep(0.01)
+        except KeyboardInterrupt:
+            self.out("\n（退出控制台模式；目标仍在跑）")
 
     def cmd_help(self, args):
         self._no_args(args, "")
@@ -952,6 +1021,7 @@ class Target:
             "jump": self.cmd_jump, "j": self.cmd_jump,
             "runto": self.cmd_runto,
             "abort": self.cmd_abort,
+            "con": self.cmd_con,
             "wd": self.cmd_wd,
             "x": self.cmd_dump,
 

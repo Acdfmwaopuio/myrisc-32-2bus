@@ -192,6 +192,13 @@ module myrisc32_soc#
    // DM ↔ CPU 的 CSR 侧带（地址 0x20-0x2F = CSR 0-15）
    wire        dbg_csr_re, dbg_csr_we;
    wire [31:0] dbg_csr_wd;
+   // 调试控制台（P3.5）：指令侧 CSR 写的侧带 + 一个 ready 位（CSR 15）。
+   //   con_ready 是 DM 的寄存器输出，CPU 只把它当 CSR 15 的读值；
+   //   csr_iwe/iidx/iwd 是 CPU 的输出，DM 只判「号 == 15 且写脉冲上升沿」。
+   wire        dbg_con_ready;
+   wire        dbg_csr_iwe;
+   wire [11:0] dbg_csr_iidx;
+   wire [7:0]  dbg_csr_iwd;
 
    dbg #(.RELOAD(dbg_reload)) dm(
 	     .clk(clk), .rst(rst),
@@ -217,7 +224,10 @@ module myrisc32_soc#
 	     .dbg_mcrst(dbg_mcrst),
 	     .dbg_rf_re(dbg_rf_re),
 	     // CSR 侧带：DM 直接读写 CSR（目前只有 CSR 0 = CTX）
-	     .dbg_csr_re(dbg_csr_re), .dbg_csr_we(dbg_csr_we), .dbg_csr_wd(dbg_csr_wd)
+	     .dbg_csr_re(dbg_csr_re), .dbg_csr_we(dbg_csr_we), .dbg_csr_wd(dbg_csr_wd),
+	     // 调试控制台：CPU 写 CSR 15 的侧带 → DM；DM 的 ready → CPU
+	     .con_ready(dbg_con_ready),
+	     .csr_iwe(dbg_csr_iwe), .csr_iidx(dbg_csr_iidx), .csr_iwd(dbg_csr_iwd)
 	     );
 `else
    // 不定义 DBG：调试模块整块裁掉，综合结果与加调试之前一致。
@@ -237,6 +247,14 @@ module myrisc32_soc#
    wire [31:0] dbg_rf_wd = 32'h0, dbg_pc_val = 32'h0;
    wire        dbg_csr_re = 1'b0, dbg_csr_we = 1'b0;
    wire [31:0] dbg_csr_wd = 32'h0;
+   // 控制台：con_ready 是 CPU 的**输入**，绑 1 安全（CSR 15 读回"可以写"，
+   //   写进去没有 DM 收，等于静默丢弃 —— 不会让程序卡在等待里）。
+   wire        dbg_con_ready = 1'b1;
+   // ⚠ 这三根也是 CPU 的**输出**，不能在这里给常量（同下面那组）。
+   //   没有 DBG 时它们悬空，综合会把整条链裁掉。
+   wire        dbg_csr_iwe;
+   wire [11:0] dbg_csr_iidx;
+   wire [7:0]  dbg_csr_iwd;
    // ⚠ 这三个是 CPU 的**输出**，不能在这里给常量 —— 那等于两个东西同时驱动
    //   同一根线（yosys 会直接报 "Cell port ... is driving constant bits"）。
    //   没有 DBG 时它们悬空，综合会把整条链裁掉。
@@ -399,6 +417,11 @@ module myrisc32_soc#
 	  .dbg_csr_re(dbg_csr_re),
 	  .dbg_csr_we(dbg_csr_we),
 	  .dbg_csr_wd(dbg_csr_wd),
+	  // 调试控制台（P3.5）：CSR 15 = 写一个字符 / 读 ready
+	  .dbg_con_ready(dbg_con_ready),
+	  .dbg_csr_iwe(dbg_csr_iwe),
+	  .dbg_csr_iidx(dbg_csr_iidx),
+	  .dbg_csr_iwd(dbg_csr_iwd),
 	  .dbg_mpc(dbg_mpc),
 	  .dbg_past_pc(dbg_past_pc)
 	  );

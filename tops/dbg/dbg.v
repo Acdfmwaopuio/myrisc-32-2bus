@@ -34,6 +34,7 @@
 //   0x01 ID        data = {caps[15:0], ver_major, ver_minor}
 //   0x02 STAT      data = 状态字（见 status_word）
 //   0x03 DMCFG     addr = 运行看门狗上限（0 = 关），data = 0
+//   0x04 CON       data = {丢弃计数[15:0], 7'h0, pending, 字符[7:0]}（见下）
 //   0x10 LB        data = {24'h0, mem[addr]}
 //   0x11 RREG      addr = 状态索引（见 doc §3.4），data = 该状态字
 //   0x20 SB        data = {24'h0, 写入的那个字节}
@@ -51,6 +52,23 @@
 //   0x51 BPCLR     data = slot
 //   0x52 BPCTL     addr = slot → 控制字
 //   0x53 BPADDR    addr = slot → 比较地址
+//
+//   调试控制台（P3.5，doc §3.8）—— 程序 -> 主机方向的字符输出
+//   ---------------------------------------------------------
+//   软件执行 `csrrw r0, rs, r0, 15` 把 R[rs] 的低 8 位写进 **CSR 15**；CPU 不为
+//   这个号做任何事，只是把指令侧 CSR 写的三根线（csr_we / csr_sel / csr_d）
+//   引到本模块，本模块判"号 == 15 且写脉冲的上升沿"就捞走这个字符。
+//   软件用 `csrr rd, r0, 15` 读 bit0 作为反压：1 = 上一个字符已被主机取走。
+//
+//   * **没有 FIFO**：只有一个字节的暂存 + 一个 pending 位。主机用 0x04 CON 把
+//     字符取走；取走前程序若不等 ready 再写，新字符会覆盖旧的并计入"丢弃计数"。
+//   * `con_ready` 的语义：**主机在看着的时候**（最近 ~150ms 内发过 CON）才等于
+//     `!pending`；没人看的时候恒 1 —— 这样上电自跑的程序不会被没人读的控制台
+//     拖慢（字符直接丢，计数）。软件侧再有一道有界等待兜底（见 dbg_con.s）。
+//   * CON 是**读清**（非幂等）的：响应回出去的同时 pending 被清。主机**不要重传**
+//     它 —— 丢一帧就丢一个字符，这对调试输出是可接受的（与其它命令的"整笔重发"
+//     规矩不同，见 dbg_host.py 的 con_read）。
+//   * CON 不碰总线，所以 CPU 跑着（哪怕正卡在 `dbg_putc` 里等 ready）也能答。
 //
 //   状态码：00 OK / 01 SUM_ERR / 02 BAD_OP / 03 TMO / 04 BAD_ADDR / 05 NOT_HALT
 //           06 OWN / 07 RDONLY / 08 RUN_TMO / 09 ABORT
@@ -133,7 +151,16 @@ module dbg
     //     ctx_r），所以停机期间写一个 CSR 只动那一个寄存器，mpc 一概不动。
     output wire        dbg_csr_re,
     output reg         dbg_csr_we,
-    output reg  [31:0] dbg_csr_wd
+    output reg  [31:0] dbg_csr_wd,
+
+    // ---- 调试控制台（P3.5）：CSR 15 的写侧带 + ready 位 ----
+    //   csr_iwe/iidx/iwd 是 CPU 指令侧 CSR 写的那三根线（csr_we/csr_sel/csr_d）。
+    //   号是不是 15 在这里判（不在 CPU 判 —— 免得"什么号算控制台"出现两份真相）。
+    //   con_ready 是给 CPU 读 CSR 15 用的：1 = 上一个字符已被主机取走。
+    input  wire        csr_iwe,
+    input  wire [11:0] csr_iidx,
+    input  wire [7:0]  csr_iwd,
+    output wire        con_ready
    );
 
    //========================================================================
@@ -161,6 +188,8 @@ module dbg
                     OP_BPCLR  = 8'h51,
                     OP_BPCTL  = 8'h52,
                     OP_BPADDR = 8'h53;
+   // 调试控制台（P3.5）：取走 pending 的那个字符（读清，非幂等）。
+   localparam [7:0] OP_CON    = 8'h04;
 
    localparam [7:0] ST_OK       = 8'h00,
                     ST_SUM_ERR  = 8'h01,
@@ -175,12 +204,12 @@ module dbg
                     ST_EVT      = 8'h80;   // 异步事件帧的 status
 
    localparam [31:0] PING_MAGIC = 32'h0011_4514;
-   // 能力位。⚠ **只报真的实现了的**：bit0-8 是 P3 落地的；bit9(RESET_ALL)、
-   //   bit10/11(微码写/微码断点，P4) 都没做，所以是 0。多报一位就会让
-   //   主机脚本以为能用、然后在别的地方以奇怪的方式失败。
-   localparam [15:0] CAPS       = 16'h01FF;
+   // 能力位：bit0-8 是 P3 落地的；bit12 是 P3.5 的调试控制台。
+   //   bit9(RESET_ALL)、bit10/11(微码写/微码断点，P4) 都没做，仍然是 0。
+   //   多报一位就会让主机脚本以为能用、然后在别的地方以奇怪的方式失败。
+   localparam [15:0] CAPS       = 16'h11FF;   // +bit12 = 调试控制台（P3.5）
    localparam [7:0]  VER_MAJOR  = 8'd0;
-   localparam [7:0]  VER_MINOR  = 8'd3;       // P3
+   localparam [7:0]  VER_MINOR  = 8'd4;       // P3.5：调试控制台（CSR 15）
 
    // 停机原因（status_word[15:8]）
    localparam [7:0] R_NONE      = 8'd0,
@@ -215,7 +244,8 @@ module dbg
       begin
          known_op = (op == OP_PING) || (op == OP_ID)   || (op == OP_STAT) ||
                     (op == OP_DMCFG)|| (op == OP_LB)   || (op == OP_RREG) ||
-                    (op == OP_SB)   || (op == OP_WREG) || (op == OP_HALT) ||
+                    (op == OP_CON)  || (op == OP_SB)   || (op == OP_WREG) ||
+                    (op == OP_HALT) ||
                     (op == OP_RESUME)|| (op == OP_RESET)|| (op == OP_SETPC) ||
                     (op == OP_STEP) || (op == OP_RUNTO)|| (op == OP_ABORT)|| (op == OP_BW) ||
                     (op == OP_BR)   || (op == OP_REGDMP)|| (op == OP_BPSET) ||
@@ -356,6 +386,42 @@ module dbg
    reg         bp_en   [0:3];
    reg         bp_temp [0:3];
    reg         wp_armed;       // watchpoint 一次性武装（命中后要等它不再匹配才重新武装）
+
+   //========================================================================
+   // 调试控制台（P3.5，doc §3.8）
+   //   一个字节的暂存 + pending 位，**没有 FIFO**。字符来源是 CPU 指令侧
+   //   CSR 写（号 == 15）；去向是 0x04 CON 命令的响应。
+   //
+   //   为什么需要 con_idle / con_ready：没有 FIFO 就一定得有一方等另一方。
+   //   这里让**软件**等：`csrr` 读 CSR 15 的 bit0，为 1 才 `csrrw` 写下一个字符。
+   //   但如果没人读（上电自跑、主机没 attach、或 attach 了但没在 `con` 里看），
+   //   让程序一直等就等于把目标挂死/拖慢。所以：
+   //     con_ready = !con_pend || !con_watching
+   //   `con_watching` = 最近 CON_IDLE_MAX 拍内收到过 0x04 CON（主机在看着）。
+   //   没人看时 ready 恒 1，字符直接丢（计数），程序全速跑。
+   //========================================================================
+   localparam [11:0] CON_CSR     = 12'h00F;   // 与 cpu_2bus_ver.v 的 CSR_CON 同号
+   // ~150ms @27MHz。主机轮询间隔是几 ms，远小于它；人离开终端后 ~150ms 自动放开。
+   localparam [21:0] CON_IDLE_MAX = 22'd4_000_000;
+
+   reg         con_pend;
+   reg  [7:0]  con_byte;
+   reg  [15:0] con_drop;       // 被覆盖/丢弃的字符数（饱和）
+   reg  [21:0] con_idle;       // 距离上一次 CON 的拍数（饱和）
+   reg         con_ready_r;    // 打一拍再给 CPU（避免把组合逻辑塞进 CSR 读通路）
+   reg         csr_iwe_r;      // csr_iwe 的上一拍：只认上升沿
+
+   wire        con_watching = (con_idle != CON_IDLE_MAX);
+   wire        con_push     = csr_iwe && (csr_iidx == CON_CSR) && !csr_iwe_r;
+
+   assign con_ready = con_ready_r;
+
+   always@(posedge clk)
+     if (rst) con_ready_r <= 1'b1;
+     else     con_ready_r <= !con_pend || !con_watching;
+
+   // ⚠ con_idle 的"加一"在主状态机那个 always 块里（和 OP_CON 的清零同一个块）——
+   //   两个 always 块驱动同一个 reg 是非法的。
 
    // 流式读的上下文
    reg  [7:0]  s_status;       // 尾部要回的状态
@@ -630,6 +696,11 @@ module dbg
         hit_addr    <= 32'h0;
         hit_data    <= 32'h0;
         wp_armed    <= 1'b1;
+        con_pend    <= 1'b0;
+        con_byte    <= 8'h0;
+        con_drop    <= 16'h0;
+        con_idle    <= CON_IDLE_MAX;
+        csr_iwe_r   <= 1'b0;
         s_status    <= ST_OK;
         s_sum       <= 8'h0;
         s_cur       <= 8'h0;
@@ -656,6 +727,9 @@ module dbg
         dbg_csr_we <= 1'b0;
         dbg_pc_we  <= 1'b0;
         dbg_mcrst  <= 1'b0;
+
+        // 控制台「主机在看着」的空闲计数（饱和）。收到 0x04 CON 时在下面清零。
+        if (con_idle != CON_IDLE_MAX) con_idle <= con_idle + 22'd1;
 
         //---------------- 帧组装 ----------------
         if (frame_rx_en && rx_valid) begin
@@ -836,6 +910,19 @@ module dbg
                   pst         <= P_TXL;
                end
 
+               OP_CON: begin
+                  // 调试控制台：把 pending 的那个字符取走（**读清**，非幂等）。
+                  //   data = {丢弃计数[15:0], 7'h0, pending, 字符[7:0]}
+                  //   同时清 con_idle：主机在看着（见文件头的控制台说明）。
+                  //   ⚠ 不碰总线，所以 CPU 跑着也能答 —— 这是它能给打印做反压的
+                  //     前提（程序正卡在 dbg_putc 的等待循环里也能被服务）。
+                  resp_status <= ST_OK;
+                  resp_data   <= {con_drop, 7'h0, con_pend, con_byte};
+                  con_pend    <= 1'b0;
+                  con_idle    <= 22'd0;
+                  pst         <= P_TXL;
+               end
+
                OP_DMCFG: begin
                   // addr = 运行看门狗上限（0 = 关）
                   rm_tmo_max  <= cmd_addr;
@@ -944,6 +1031,7 @@ module dbg
                   bp_hit_mask <= 4'h0;
                   rm_tmo      <= 32'h0;
                   rst_cnt     <= RST_CYCLES;
+                  con_pend    <= 1'b0;   // 复位后旧程序残留的字符已无意义
                   pst         <= P_RSTW;
                end
 
@@ -1411,6 +1499,22 @@ module dbg
 
           default: pst <= P_WAIT;
         endcase
+
+        //---------------- 调试控制台：捞字符（P3.5）----------------
+        //   放在 case **之后**：这样"同拍既被 CON 取走、又来了新字符"时，
+        //   新字符留下（非阻塞赋值后面那条赢）。否则会丢一个字符。
+        //
+        //   ⚠ 必须认**上升沿**：csr_we 是微码控制字的一拍。主机若恰好在这一拍
+        //     HALT，`ce` 冻住后 csr_we 保持高电平，恢复时那个微码字会被再执行
+        //     一次；不用边沿捕获就会把同一个字符发两遍（与 doc §7.4 的
+        //     "在途事务重放"是同一类问题）。
+        csr_iwe_r <= csr_iwe;
+        if (con_push) begin
+           if (con_pend && (con_drop != 16'hFFFF))
+             con_drop <= con_drop + 16'd1;
+           con_byte <= csr_iwd;
+           con_pend <= 1'b1;
+        end
      end
 
 endmodule

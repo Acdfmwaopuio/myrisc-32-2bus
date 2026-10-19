@@ -15,6 +15,9 @@
 //   I. RESUME 真的放开             计数恢复增长
 //   J. RESET 后 CPU 跑下载的程序    把 gpio_blink.s 前 4 条指令下载进去，
 //                                  RESET 之后 gpio 必须在若干拍内变 1
+//   V. 调试控制台（P3.5）          下载一支用 CSR 15 打字的程序，RESET 之后用
+//                                  0x04 CON 逐字符收回；并验"不守 ready 连写"
+//                                  时只留最后一个、丢弃计数 +2
 //
 // 关于 RAM 初值
 // -------------
@@ -233,14 +236,37 @@ module dbg_tb;
    // 主流程
    //--------------------------------------------------------------------------
    reg [7:0]  prog [0:63];
+   reg [7:0]  cprog [0:127];     // 调试控制台测试程序（P3.5，64 字节）
+   reg [7:0]  con_got [0:7];     // 从 0x04 CON 收到的字符
+   reg        con_pend, con_ok;  // 当前 CON 响应的 pending / 帧是否完好
+   reg [7:0]  con_ch;            // 当前 CON 响应里的字符
+   reg [15:0] con_drop;          // 当前 CON 响应里的丢弃计数
    reg [15:0] bsum;
    reg [31:0] e0;
    reg [7:0]  st, rb;
    reg [31:0] d, rw;
    reg        ok, ok2;
    reg [7:0]  rsum2;
-   integer    k, n, bi, nfail;
+   integer    k, n, bi, nfail, clen, nchar, ntry;
    reg [31:0] ref [0:15];
+
+   //--------------------------------------------------------------------------
+   // 调试控制台（P3.5）的一笔传输：请求 0x04 CON，响应
+   //   data = {丢弃计数[15:0], 7'h0, pending, 字符[7:0]}
+   //   ⚠ 它是**读清**的（非幂等）：pending=1 时这一次就把字符取走了。
+   //--------------------------------------------------------------------------
+   task con_read(output pend, output [7:0] ch, output [15:0] drop, output ok);
+      reg [7:0]  cst;
+      reg [31:0] cd;
+      begin
+         send_frame(8'h04, 32'h0, 32'h0, 1'b0);
+         recv_resp(cst, cd, ok);
+         if (cst !== ST_OK) ok = 1'b0;
+         pend = cd[8];
+         ch   = cd[7:0];
+         drop = cd[31:16];
+      end
+   endtask
 
    initial begin
       $display("=== dbg_tb: 硬件调试模块仿真自查 ===");
@@ -250,6 +276,17 @@ module dbg_tb;
          $display("FAIL: /tmp/dbg_program.hex 没加载成功（先跑汇编那一步，见文件头）");
          errors = errors + 1;
       end
+
+      // 控制台测试程序（程序 + dbg_con.s 链接产物）。长度 = 第一个 x 之前。
+      $readmemh("/tmp/dbg_con_prog.hex", cprog, 0, 127);
+      clen = 128;
+      for (k = 0; k < 128; k = k + 1)
+         if ((clen == 128) && (^cprog[k] === 1'bx)) clen = k;
+      if (clen == 0 || clen == 128) begin
+         $display("FAIL: /tmp/dbg_con_prog.hex 没加载成功（见 Makefile 的 dbg_con_hex 规则）");
+         errors = errors + 1;
+      end else
+         $display("  (控制台测试镜像 %0d 字节)", clen);
 
       // 复位期间把 RAM 清零：让"上电就有程序"这件事不存在（见文件头）
       #200;
@@ -399,7 +436,8 @@ module dbg_tb;
       //==========================================================================
 
       //---- M. ID / STAT ----------------------------------------------------------
-      cmd(8'h01, 32'h0, 32'h0, ST_OK, {16'h01FF, 8'h00, 8'h03}, 55);
+      // CAPS：bit0-8 = P3 的能力位，bit12 = P3.5 的调试控制台（CSR 15）。
+      cmd(8'h01, 32'h0, 32'h0, ST_OK, {16'h11FF, 8'h00, 8'h04}, 55);
 
       // 同步停机：跑到下一个 mpc==3（取指公操作最后一行）再停，于是停点是
       // **可复现**的指令边界。
@@ -584,6 +622,98 @@ module dbg_tb;
          errors = errors + 1;
       end else
          $display("ok  [102] P3 之后 RESET 仍能跑起来（约 %0d 拍内）", n*10);
+
+      //==========================================================================
+      // V. 调试控制台（P3.5）：CPU 写 CSR 15 -> DM 捞走 -> 0x04 CON 取回
+      //==========================================================================
+      // 流程：HALT（BURST_W 要求停机）-> 下载测试程序 -> 先发一条 CON 让 DM 知道
+      // "主机在看着"（否则没人轮询时 ready 恒 1、字符会被丢）-> RESET -> 逐字符取。
+      cmd(8'h30, 32'h0, 32'h0, ST_OK, 32'h0, 103);
+
+      bsum = 16'h0;
+      send_frame(8'h40, 32'h0, clen, 1'b0);
+      for (k = 0; k < clen; k = k + 1) begin
+         host_send(cprog[k]);
+         bsum = bsum + {8'h0, cprog[k]};
+      end
+      recv_resp(st, d, ok);
+      if (!ok || st !== ST_OK || d[31:16] !== clen || d[15:0] !== bsum) begin
+         $display("FAIL[103] 控制台测试程序下载失败 ok=%b st=%02x d=%08x", ok, st, d);
+         errors = errors + 1;
+      end else
+         $display("ok  [103] 控制台测试程序已下载（%0d 字节）", clen);
+
+      // 让 DM 进入"主机在看着"模式（con_watching 保持 CON_IDLE_MAX 拍，
+      // 仿真里远长于本段测试）。
+      con_read(con_pend, con_ch, con_drop, con_ok);
+      if (!con_ok || con_pend !== 1'b0) begin
+         $display("FAIL[103] RESET 之前 CON 就报 pending 了（pend=%b ok=%b）",
+                  con_pend, con_ok);
+         errors = errors + 1;
+      end
+
+      cmd(8'h32, 32'h0, 32'h0, ST_OK, 32'h0, 104);   // RESET：从 PC=0 跑它
+
+      // 收 "Hi\n" 三个字符。每笔 CON 之间程序有足够时间（它就在轮询 CSR 15）。
+      nchar = 0; ntry = 0;
+      while (nchar < 3 && ntry < 200) begin
+         con_read(con_pend, con_ch, con_drop, con_ok);
+         ntry = ntry + 1;
+         if (!con_ok) begin
+            $display("FAIL[105] 第 %0d 次 CON 响应帧坏了", ntry);
+            errors = errors + 1;
+            ntry = 1000;
+         end else if (con_drop !== 16'h0) begin
+            $display("FAIL[105] CON 报告丢了 %0d 个字符（主机在看着，不该丢）", con_drop);
+            errors = errors + 1;
+            ntry = 1000;
+         end else if (con_pend === 1'b1) begin
+            con_got[nchar] = con_ch;
+            nchar = nchar + 1;
+         end
+      end
+      if (nchar < 3) begin
+         $display("FAIL[105] 只收到 %0d 个字符（期望 Hi + 换行，共 3 个）", nchar);
+         errors = errors + 1;
+      end else if (con_got[0] !== 8'h48 || con_got[1] !== 8'h69 || con_got[2] !== 8'h0A) begin
+         $display("FAIL[105] 字符不对：%02x %02x %02x（期望 48 69 0a）",
+                  con_got[0], con_got[1], con_got[2]);
+         errors = errors + 1;
+      end else
+         $display("ok  [105] 调试控制台收到 Hi+换行三个字符（%0d 次 CON 轮询）", ntry);
+
+      // 程序接着**不等 ready** 连写了 'A' 'B' 'C'：只该留下最后一个 'C'，
+      // 前两个被覆盖、计入丢弃计数 2。这一条验"程序不守规矩"时 DM 不挂死、
+      // 也不会把字符堆起来（没有 FIFO）。
+      con_read(con_pend, con_ch, con_drop, con_ok);
+      if (!con_ok || con_pend !== 1'b1 || con_ch !== 8'h43 || con_drop !== 16'd2) begin
+         $display("FAIL[106] 覆盖/丢弃计数不对（pend=%b ch=%02x drop=%0d ok=%b，期望 1/43/2）",
+                  con_pend, con_ch, con_drop, con_ok);
+         errors = errors + 1;
+      end else
+         $display("ok  [106] 不守 ready 连写 abc：只留 'C'、丢弃计数=2");
+
+      // 取完之后不该再有 pending（防"重复上报 / 没清干净"），丢弃计数不该自己涨。
+      con_read(con_pend, con_ch, con_drop, con_ok);
+      if (!con_ok || con_pend !== 1'b0 || con_drop !== 16'd2) begin
+         $display("FAIL[107] 取完之后不干净（pend=%b drop=%0d ok=%b）",
+                  con_pend, con_drop, con_ok);
+         errors = errors + 1;
+      end else
+         $display("ok  [107] 取完之后 pending=0、丢弃计数保持 2");
+
+      // CSR 15 的读侧：位0 = ready。程序已经打完、pending=0 ⇒ 必须读回 1。
+      //   （0x2F 走调试侧 CSR 窗，不碰总线、跑着也能读。）
+      cmd(8'h11, 32'h0000_002F, 32'h0, ST_OK, 32'h0000_0001, 108);
+
+      // 程序停在死循环里，不会继续写：收尾时控制台必须还是空的。
+      con_read(con_pend, con_ch, con_drop, con_ok);
+      if (!con_ok || con_pend !== 1'b0 || con_drop !== 16'd2) begin
+         $display("FAIL[109] 收尾时控制台不干净（pend=%b drop=%0d ok=%b）",
+                  con_pend, con_drop, con_ok);
+         errors = errors + 1;
+      end else
+         $display("ok  [109] 收尾时控制台空、丢弃计数不再增长（=2）");
 
       //---- 汇总 ---------------------------------------------------------------------
       if (errors == 0) $display("=== PASS ===");

@@ -48,7 +48,10 @@ echo "== 2/3 qbe   : .ssa -> .asm =="
 echo "== 3/3 as    : crt0.s + .asm -> $OUT（栈顶=0x4000）=="
 # crt0（设栈顶 + 跳 main）是一份**普通汇编**，当第一个输入传进去。
 # ⚠ 排第一：复位向量硬连线到 0，段基址按命令行顺序分配。
-"$AS" -i "$CRT0" -i "$BUILD/_boot.asm" -o "$OUT" -f hex | tail -3
+# dbg_con.s 排最后：它只提供调试控制台（P3.5）的 dbg_putc；谁 include
+#   devices/dbg-con/dbg_con.h 谁就用得上，不调用也只是多几十字节。
+"$AS" -i "$CRT0" -i "$BUILD/_boot.asm" -i "$ROOT/devices/dbg-con/dbg_con.s" \
+      -o "$OUT" -f hex | tail -3
 
 # 大小：hex 是"一字节一行"，所以数一下纯字节行
 SIZE=$(grep -cE '^[0-9A-Fa-f]{2}$' "$OUT")

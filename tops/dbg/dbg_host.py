@@ -42,6 +42,9 @@
     0x32 RESET     CPU 复位并从 PC=0 重跑
     0x40 BURST_W   addr=基址、data=长度；随后 len 个字节流式写入
                    响应 data = {收到的字节数[15:0], 16 位累加和[15:0]}
+    0x04 CON       P3.5：取一个调试控制台字符（程序用 CSR 15 打的字）
+                   响应 data = {丢弃计数[15:0], 7'h0, pending, 字符[7:0]}
+                   ⚠ **读清**、非幂等：失败时不要整笔重发（见 Dbg.con_read）
 
     status: 00 OK / 01 SUM_ERR / 02 BAD_OP / 03 TMO / 04 BAD_ADDR / 05 NOT_HALT
             06 OWN（地址译码到了，但设备归 DMA 独占）
@@ -125,6 +128,8 @@ OP_BW     = 0x40
 OP_ID     = 0x01
 OP_STAT   = 0x02
 OP_DMCFG  = 0x03
+# P3.5 调试控制台：取走一个字符（**读清**，非幂等 —— 见 Dbg.con_read）
+OP_CON    = 0x04
 OP_RREG   = 0x11
 OP_WREG   = 0x21
 OP_SETPC  = 0x33
@@ -409,6 +414,24 @@ class Dbg:
             return r[0], int.from_bytes(r[1:5], "little")
         return None, None
 
+    def con_read(self):
+        """取一个调试控制台字符（0x04 CON）-> (status, pending, char, dropped)。
+
+        响应 data = {丢弃计数[15:0], 7'h0, pending, 字符[7:0]}。
+
+        ⚠ 这是协议里**唯一一条非幂等命令**（读清 / FIFO 出队那一类）：
+        pending=1 的那一次就把字符取走了。所以这里**不做整笔重传** ——
+        响应帧坏了只丢这一个字符，绝不重发（重发会把主机的状态机
+        和服务端搞成"读到的是下一个字符"那种错位）。
+        调试输出丢一个字符可以接受；这也正是它和别的命令"失败整笔重发"
+        规矩不同的原因（doc/debug-system-design.md §3.8）。
+        """
+        r = self._raw(frame(OP_CON, 0, 0), self.tmo_resp)
+        if not self._ok_resp(r):
+            return None, False, 0, 0
+        d = int.from_bytes(r[1:5], "little")
+        return r[0], bool((d >> 8) & 1), d & 0xFF, (d >> 16) & 0xFFFF
+
     def id(self):
         st, d, n = self.cmd(OP_ID)
         if d is None:
@@ -565,12 +588,19 @@ def image_bytes(mem, base=None, end=None):
 
 
 def assemble(as_src, out_hex):
-    """现场汇编一份 .s（与 Makefile 里 board_hex 那一步等价）"""
+    """现场汇编一份 .s（与 Makefile 里 board_hex 那一步等价）。
+
+    ⚠ 和 boot/mkboot.sh、boot/mkexe.sh 一样，把 `devices/dbg-con/dbg_con.s`
+      也**排在程序后面**链进来：这样用户 .s 里直接 `jal ra, r0, @dbg_putc`
+      就能用调试控制台（P3.5）。不调用它只是多 36 字节。
+      （排后面：复位向量硬连线到 0，入口必须是程序那一份。）
+    """
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     asm = os.path.join(root, "tools/assembler/bin/myrisc32-none-abi-as")
+    dbgcon = os.path.join(root, "devices/dbg-con/dbg_con.s")
     if not os.path.exists(asm):
         sys.exit("找不到汇编器 %s；程序必须能汇编才能下载" % asm)
-    r = subprocess.run([asm, "-i", as_src, "-o", out_hex, "-f", "hex"],
+    r = subprocess.run([asm, "-i", as_src, "-i", dbgcon, "-o", out_hex, "-f", "hex"],
                        capture_output=True, text=True)
     if r.returncode != 0:
         sys.exit("汇编失败：\n%s%s" % (r.stdout, r.stderr))
@@ -606,11 +636,15 @@ def compile_c(c_src, out_hex):
     ssa = out_hex + ".ssa"
     as1 = out_hex + ".asm"
 
+    # 第三个输入 dbg-con/dbg_con.s：C 程序 include 了 dbg_con.h 时 link 得到
+    # dbg_putc（与 boot/mkboot.sh、boot/mkexe.sh 同一顺序：crt0、程序、辅助库）。
+    dbgcon = os.path.join(root, "devices/dbg-con/dbg_con.s")
     for argv, what, e in (
             ([cc, "-emit-qbe", "-I", os.path.join(root, "stdlib"),
               c_src, "-o", ssa], "cproc", None),
             ([qbe, "-o", as1, ssa], "qbe", None),
-            ([asm, "-i", crt0, "-i", as1, "-o", out_hex, "-f", "hex"], "汇编器", None)):
+            ([asm, "-i", crt0, "-i", as1, "-i", dbgcon,
+              "-o", out_hex, "-f", "hex"], "汇编器", None)):
         r = subprocess.run(argv, capture_output=True, text=True, env=e)
         if r.returncode != 0:
             sys.exit("%s 失败（%s）：\n%s%s" % (what, " ".join(argv), r.stdout, r.stderr))

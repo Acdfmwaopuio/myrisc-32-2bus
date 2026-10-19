@@ -87,6 +87,24 @@ module cpu #
      input			    dbg_csr_re,
      input			    dbg_csr_we,
      input [data_digits - 1:0]	    dbg_csr_wd,
+
+     //-------------------------------------------------------------------------
+     // 调试控制台（P3.5，doc/debug-system-design.md §3.8）
+     //   软件用 `csrrw r0, rs, r0, 15` 往 CSR 15 写一个字符，DM 在旁边把它捞走、
+     //   经调试 UART 发给主机；`csrr rd, r0, 15` 读 bit0 =「可以再写一个」。
+     //   这里只做两件事：
+     //     * 把**指令侧**的 CSR 写（csr_we / csr_sel / csr_d）原样引出给 DM，
+     //       号是不是 15 由 DM 判 —— CPU 不新增任何关于"控制台"的知识；
+     //     * 在 csr_decode 里加一个只读项 CSR_CON（值 = DM 的 con_ready）。
+     //   CSR 15 的写在 CPU 内部本来就是"未实现号、忽略"，所以这一窗不改变任何
+     //   已有行为的语义。
+     //   ⚠ 这三个是**输出**，`!DBG` 时不能绑常量（见 soc_v2.v 与 doc §7）。
+     //-------------------------------------------------------------------------
+     input			    dbg_con_ready, // DM：上一个字符已被主机取走（1 = 可以写）
+     output wire		    dbg_csr_iwe,   // 指令侧 CSR 写（= csr_we，电平）
+     output wire [11:0]		    dbg_csr_iidx,  // 指令侧 CSR 号（= csr_sel）
+     output wire [7:0]		    dbg_csr_iwd,   // 指令侧写数据低 8 位（= csr_d[7:0]）
+
      output [11:0]		    dbg_mpc,	  // 给 DM 的断点比较器
      output [data_digits - 1:0]	    dbg_past_pc
      );
@@ -356,6 +374,10 @@ module cpu #
    //--------------------------------------------------------------------------
    localparam CTX_BITWIDE = 5;
    localparam CSR_CTX      = 12'h000;
+   // CSR 15 = 调试控制台（P3.5）。**只读**那一侧有意义：bit0 = 可以再写一个字符。
+   //   写方向不进 CSR 存储（写在 CPU 内部仍是"未实现号、忽略"），由 DM 从
+   //   csr_we / csr_sel / csr_d 那三根侧带线上捞走 —— 见 dbg_csr_i* 端口。
+   localparam CSR_CON      = 12'h00F;
 
    // 存储本体。声明要排在下面两处调用（csr_decode 的实参）之前。
    reg [CTX_BITWIDE-1:0] ctx_r;
@@ -382,12 +404,17 @@ module cpu #
    //     它就落进表达式的敏感表里了。综合侧没有任何区别。
    //   ⚠ `automatic` 也是必要的：下面两个调用点是并发的，静态 function 的
    //     局部变量/返回值是全局共用的，两次调用会互相踩。
+   //   ⚠ con_rdy 也必须当参数传：它是 DM 的寄存器（不是本模块内部信号），
+   //     同样有上面那条"敏感表"问题。传进来之后，指令侧和调试侧都拿同一份译码，
+   //     不会出现"加了 CSR 却忘了调试口"。
    function automatic [31:0] csr_decode;
       input [11:0] idx;
       input [CTX_BITWIDE-1:0] ctx;
+      input            con_rdy;
       begin
          case (idx)
            CSR_CTX: csr_decode = {{(32-CTX_BITWIDE){1'b0}}, ctx};
+           CSR_CON: csr_decode = {31'h0, con_rdy};
            default: csr_decode = 32'h0;
          endcase
       end
@@ -395,14 +422,22 @@ module cpu #
 
    // 指令侧：号由第一个微码字算出（data_temp[0] = R[rs2] + sext12(offset)）。
    wire [11:0] csr_sel   = data_temp[0][11:0];
-   wire [31:0] csr_rdata = csr_decode(csr_sel, ctx_r);
+   wire [31:0] csr_rdata = csr_decode(csr_sel, ctx_r, dbg_con_ready);
    wire [31:0] csr_d     = bbus;                 // CSR 写数据，走 B 总线（R[rs1]）
 
    // 调试侧：号取 dbg_idx 的低 4 位（窗 0x20-0x2F = CSR 0-15）。
    //   ⚠ 与指令侧**不共用**那条号线 —— 共用就会把 dm.pst 组合地带进 CPU 通路，
    //     理由见上面 csr_decode 的注释。
    wire [11:0] csr_sel_dbg   = {8'h0, dbg_idx[3:0]};
-   wire [31:0] csr_rdata_dbg = csr_decode(csr_sel_dbg, ctx_r);
+   wire [31:0] csr_rdata_dbg = csr_decode(csr_sel_dbg, ctx_r, dbg_con_ready);
+
+   // 把指令侧的 CSR 写原样引给 DM（调试控制台用）。三根都是已有的 wire，只是
+   // 多一个扇出；号是不是 CSR_CON 由 DM 判，CPU 不参与。
+   //   ⚠ 别在这里做 `csr_sel == CSR_CON` 的过滤：那会把"什么号算控制台"变成
+   //     两份真相（CPU 一份、DM 一份）。
+   assign dbg_csr_iwe  = csr_we;
+   assign dbg_csr_iidx = csr_sel;
+   assign dbg_csr_iwd  = csr_d[7:0];
 
    // simm12：`instr[31:20]` 单独当成一个有符号 12 位数（从 bit31 符号扩展）。
    //   没有现成的 decoder 输出能给出它 —— id_simm32 把 [31:20] 当成**16 位**

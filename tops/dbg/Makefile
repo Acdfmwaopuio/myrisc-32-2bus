@@ -5,7 +5,7 @@
 #   make just_run                    下载到 SRAM（掉电即失）
 #   make flash                       烧到 Flash（掉电保留）
 #   make check                       iverilog 语法/连接检查
-#   make dbg-sim                     DM 的仿真自查（不需要板子，39 项检查）
+#   make dbg-sim                     DM 的仿真自查（不需要板子，111 项检查）
 #   make user_flags="-D CLK_DIV2"    CPU 时钟二分频到 13.5MHz（⚠ 实测板上不出时钟，仅作对照）
 #   make user_flags="-D USE_USART"   带上片上 usart
 #   make full                        全功能：**用户 UART + 乘除法 + 总线寄存器片**
@@ -200,6 +200,7 @@ MKBOOT_SRCS := $(mkboot_src) $(ROOT)/boot/mkboot.sh \
   $(wildcard $(ROOT)/devices/sd-spi/*.h) $(wildcard $(ROOT)/devices/soft-spi/*.h) \
   $(wildcard $(ROOT)/devices/sd-native/*.h) \
   $(ROOT)/devices/std-uart/uart.h \
+  $(ROOT)/devices/dbg-con/dbg_con.s \
   $(ROOT)/tools/cproc-qbe-cc/qbe-1.2/myrisc32/crt0.s
 
 # 做法：**每次都重编**（bootloader 是 C，秒级），但**只有字节变了才动 $(mkboot_hex)

@@ -142,6 +142,12 @@
      `iret_glb_en` 那套"立即 vs 延期"是控制器耦合的，搬进 CSR 一个字都不会少）。
      另一个用途"非破坏性读"已经被 `csrr` 覆盖。触发条件：`STATUS` 真的变成 CSR。
 
+  **CSR 15 = 调试控制台**（2026-10-19 加，仅在带 `-D DBG` 的比特流里有意义，
+  见 `doc/debug-system-design.md` §3.8）：读 bit0 = "可以再写一个字符"，写低 8 位
+  = 送一个字符给调试主机。**CPU 侧不实现这个号**（读回 0、写忽略），值来自
+  `tops/dbg/dbg.v` 的 `con_ready`；DM 从指令侧 CSR 写的侧带线上捞字符。
+  所以这一窗在非 DBG 比特流里仍然是"越界号读 0"，逻辑一行为都不变。
+
   回归：`bash test-instr/autotest/run_csr.sh`（19 项，直接读寄存器堆本体
   `mem[组号*16+寄存器号]` 并比对 `ctx_r` 的实际跳转轨迹）。
 - 表中未列出的 opcode 均为未定义（`g_insn_records` 中为 `{NULL, INSN_SEM_NONE}`）。

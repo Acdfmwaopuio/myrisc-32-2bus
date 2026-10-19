@@ -41,6 +41,16 @@ python3 tops/dbg/dbg_host.py --port /dev/ttyUSB2 \
 [>>] 跳 0x4000
 ```
 
+> **不插第二根线也能看这些日志**（P3.5 调试控制台）：程序可以用
+> `devices/dbg-con/dbg_con.h` 里的 `dbg_puts / dbg_hex / dbg_dec` 直接把字符
+> 打到**调试口**（pin 69/70，和调试器共用那根板载 USB），主机在
+> `myrisc32-none-abi-dbg.py` 里用 `con`（或 `c wait`）就能看到 —— 上面那个
+> USB-TTL（`/dev/ttyUSB0`）可以不插。`boot/mkboot.sh` 已经把 `dbg_con.s` 链进
+> 每个镜像，所以 `bootloader.c` 只是把 `uart_puts/uart_hex/uart_dec` 换成
+> `dbg_*` 就行（**它现在仍走 uart1**，切换是下一步的事）。
+> 代价：没有 FIFO，打印期间目标会被主机轮询拖慢；且 attach 之前的输出拿不回来
+> （要先 `reset` 重跑）。细节见 `doc/debug-system-design.md` §3.8。
+
 **让它变成"上电就跑"**（出厂形态）：`make full` 的**上电缺省程序现在就是这份
 bootloader**，而且默认走**快的那条后端（SD 原生模式 4-bit）**（2026-10-17 起），
 所以只剩重出比特流这一步 —— 它涉及综合，按 AGENTS.md §1 由人来做：
