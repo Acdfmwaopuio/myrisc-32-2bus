@@ -266,7 +266,7 @@ hex="/tmp/main.hex"
 
 full_c_compile: $(assembler) $(QBE)
 	@echo "=== 1/4 cproc : $(main_src) → $(ssa) ==="
-	$(CPROC) -emit-qbe -I $(ROOT)/stdlib $(main_src) -o $(ssa)
+	$(CPROC) -emit-qbe -I $(ROOT)/stdlib -I $(ROOT)/devices $(main_src) -o $(ssa)
 	@echo ""
 	@echo "=== 2/4 qbe : $(ssa) → $(asm) ==="
 	$(QBE) -o $(asm) $(ssa)
