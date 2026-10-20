@@ -1,6 +1,6 @@
 module alu 
   (
-   inout	 clk, rst,
+   input	 clk, rst,
    input	 ce,	     // 时钟使能（P3）：透给乘除法单元，本级没有状态
    input [3:0]	 operate,    // 操作码（4 bit；2026-10-18 从 5 bit 收回）
    input [31:0]	 param_in_1, // 第一个操作数
