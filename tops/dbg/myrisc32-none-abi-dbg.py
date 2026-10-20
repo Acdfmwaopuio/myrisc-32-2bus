@@ -70,9 +70,11 @@
     jump ADDR / j ADDR          改 PC（同时把微码时序复位回取指公操作）
     runto ADDR                  临时断点 + 跑（step over 用）
     wd [N]                      运行看门狗：N 个时钟拍后自动停（0 = 关）
-    con                         进入**调试控制台**模式：连续打印程序用 CSR 15
-                                打的字符（P3.5）。Ctrl-C 只退出本模式、不停目标；
-                                `c wait` 期间也会自动刷控制台
+    con [on|off|status]         调试控制台（P3.5）：程序用 CSR 15 打的字符。
+                                **默认开**：停在 (dbg) 提示符时就自动显示
+                                （后台线程读，`con off` 关、`con on` 开）。
+                                `con` 单独敲 = 阻塞模式：连续打印，Ctrl-C
+                                只退出本模式、不停目标；`c wait` 期间也会刷
     x / ADDR [CNT]              同 `d m`（gdb 的习惯叫法）
 
 几条硬边界（协议决定的，改不了）
@@ -102,6 +104,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -225,6 +228,16 @@ class Target:
         self.halted = None       # None=未知 / True / False
         self.auto_halted = False  # 本次停机是不是我们自动做的
         self._mmio_warned = False  # MMIO 副作用的提醒只打一次
+        # ── 调试控制台（P3.5）：停在 (dbg) 提示符时**默认**就把程序打的字符显示出来
+        #    `con off` 关、`con on` 开；`con` 单独敲仍是原来的阻塞式查看。
+        self.con_auto = True
+        self.con_prompt = "(dbg) "   # run_repl 换成实际的提示符
+        # 串口是**一条共享链路**：后台控制台线程的每笔 0x04 CON 不能和主线程的
+        # 命令帧交错（BURST_W 是"请求+载荷一口气写"，插进去就废了）。这把锁把
+        # "一笔完整事务"框住：线程只拿它做一次 CON 查询，主线程拿它跑整条命令
+        # —— 长命令（`c wait` / 阻塞式 `con`）期间线程自然让路，那两种场合本来
+        # 就由命令自己刷控制台。
+        self.io_lock = threading.RLock()
 
     # ------------------------------------------------------------ 状态
     def probe_halt(self):
@@ -291,27 +304,120 @@ class Target:
             sys.stdout.write(b.decode("latin-1"))
             sys.stdout.flush()
 
-    def pump_console(self, max_chars=64):
-        """把目标已经产生的控制台字符打出来，返回这次打印的字符数。
+    def _con_collect(self, max_chars=64):
+        """把目标已产生的控制台字符**读出来**（不打印），返回 (bytes, ok)。
 
-        每读一个字符要一笔 0x04 CON（约 1.4ms + USB 往返），所以只在
-        `con` / `c wait` 的循环里调用 —— 它们本来就是"看着目标"的时机。
-        """
-        n = 0
-        while n < max_chars:
+        每读一个字符一笔 0x04 CON（约 1.4ms + USB 往返）。坏帧只丢这一个字符、
+        **绝不重发**（con_read 是协议里唯一的非幂等命令）。"""
+        out = bytearray()
+        while len(out) < max_chars:
             st, pend, ch, drop = self.d.con_read()
             if st is None:
-                # 链路坏了一帧：控制台是"读清"的，**绝不重发**（见 Dbg.con_read），
-                # 丢了就丢了，下一个字符照常取。
-                return n
+                return bytes(out), False
             if drop != self.con_dropped:
                 self.con_dropped = drop
                 self.out("\n[控制台] 没人在看时丢了 %d 个字符" % drop)
             if not pend:
-                return n
-            self._emit_bytes(bytes((ch,)))
-            n += 1
-        return n
+                break
+            out.append(ch)
+        return bytes(out), True
+
+    def pump_console(self, max_chars=64):
+        """把目标已经产生的控制台字符打出来，返回这次打印的字符数。
+
+        用在 `con` / `c wait` 这些"明确在看着目标"的循环里；停在提示符时的
+        自动显示走后台线程（见 console_auto_loop），两者共用 _con_collect。
+        """
+        b, _ = self._con_collect(max_chars)
+        if b:
+            self._emit_bytes(b)
+        return len(b)
+
+    def _con_render(self, data):
+        """打印自动控制台的一批字节，且**不弄乱 (dbg) 提示符行**。
+
+        打印时用户可能正停在提示符上（readline 已经画好了 prompt，甚至敲了
+        半行）。所以：清掉当前行 → 输出 → 保证以换行收尾 → 把 prompt 和已敲
+        的缓冲原样画回去。readline 下一次按键会自己重画整行，所以不会累积。
+        """
+        buf = ""
+        try:
+            import readline
+            buf = readline.get_line_buffer()
+        except Exception:
+            pass
+        o = sys.stdout
+        o.write("\r\x1b[K")
+        o.flush()
+        self._emit_bytes(data)
+        if not data.endswith(b"\n"):
+            o.write("\n")
+        o.write(self.con_prompt + buf)
+        o.flush()
+
+    def console_auto_loop(self, stop):
+        """后台线程：停在提示符时持续显示控制台（`con off` 随时能关）。
+
+        ⚠ 只在**没有命令在跑**的时候读（靠 io_lock）；连续坏帧/串口没了会自动
+          关掉自己，别让一个后台线程把整个会话拖成 0.5s 一卡。
+
+        ⚠ 按**行**输出，不按"每次读到的批次"输出：程序可能只是一个个字符地
+          连打、很久没有换行（比如 `for(;;) dbg_putc('x');`）。要是每批 32 个
+          就强行补一个换行，屏幕上会变成 32 个字符一行的碎条。所以这里攒着：
+          见到行尾（`\r` / `\n`，成对的 CRLF/LFCR 算一个）才打；没有换行的
+          残行等 100ms 没有新字节再冲出去。
+        """
+        errs = 0
+        pending = b""
+        last_rx = 0.0
+        while not stop.is_set():
+            if not self.con_auto:
+                pending = b""      # `con off`：没显示出来的就别再翻旧账
+                stop.wait(0.05)
+                continue
+            with self.io_lock:
+                if stop.is_set() or not self.con_auto:
+                    continue
+                try:
+                    data, ok = self._con_collect(32)
+                except Exception:
+                    data, ok = b"", False
+                if not ok:
+                    errs += 1
+                    if errs >= 3:
+                        self.con_auto = False
+                        self.out("\n[控制台] 连续 3 次读不到，自动显示已关闭"
+                                 "（`con on` 可重开）")
+                else:
+                    errs = 0
+            if data:
+                pending += data
+                last_rx = time.time()
+                # 行尾 `\r` / `\n` 都算，而且**成对的 CRLF / LFCR 要一起吃掉**。
+                #   只看 `\n` 会出事：程序若按 `"\n\r"`（先 LF 后 CR）发，
+                #   拆走 `\n` 后剩一个孤零零的 `\r`，100ms 后当成残行补一个换行
+                #   —— 屏幕上就多一个空行（实测踩到）。
+                while pending:
+                    pos = -1
+                    for ch in (b"\r", b"\n"):
+                        p = pending.find(ch)
+                        if p >= 0 and (pos < 0 or p < pos):
+                            pos = p
+                    if pos < 0:
+                        break
+                    line = pending[:pos]
+                    term = pending[pos:pos + 1]
+                    pending = pending[pos + 1:]
+                    if pending[:1] in (b"\r", b"\n") and pending[:1] != term:
+                        pending = pending[1:]
+                    self._con_render(line + b"\n")
+            # 残行（程序还没打换行）：等 100ms 静默，或者攒够一行宽（79 字节）
+            # 就冲出去。只等静默是不够的 —— 程序持续连打时永远等不到静默。
+            if pending and (len(pending) >= 79 or time.time() - last_rx > 0.10):
+                self._con_render(pending + b"\n")
+                pending = b""
+            if not data:
+                stop.wait(0.01)
 
     # ------------------------------------------------------------ 读写
     def read(self, addr, n, progress=True):
@@ -962,12 +1068,34 @@ class Target:
             self.out("\n（Ctrl-C）已中止运行")
 
     def cmd_con(self, args):
-        """进入控制台模式：连续打印目标的调试输出（程序用 CSR 15 打的字）。
+        """调试控制台（P3.5）：程序用 CSR 15 打的字符。
 
-        Ctrl-C **只退出本模式，不停目标**（要停用 `abort`）。这是"看日志"的
-        模式；想边跑边看、并且等它停在断点上，用 `c wait`（那边也会刷控制台）。
+        三种用法：
+          con           阻塞模式：连续打印，Ctrl-C 只退出本模式、不停目标
+          con on        打开"停在 (dbg) 提示符时自动显示"（**默认就是开的**）
+          con off       关掉自动显示（目标不再被"等主机取字符"拖慢）
+          con status    看当前开关
+
+        自动显示走后台线程（Target.console_auto_loop）：提示符下也能看到输出，
+        不用先敲 `con` 再等。`c wait` / 阻塞式 `con` 期间由它们自己刷，线程让路。
         """
-        self._no_args(args, "")
+        a = list(args or [])
+        if a and a[0] in ("on", "off"):
+            if len(a) > 1:
+                raise DbgError("用法：con on / con off")
+            self.con_auto = (a[0] == "on")
+            self.out("调试控制台自动显示：%s%s"
+                     % ("开" if self.con_auto else "关",
+                        "" if self.con_auto else
+                        "（程序打的字符会被 DM 丢弃；`con on` 恢复）"))
+            return
+        if a and a[0] in ("status", "st"):
+            if len(a) > 1:
+                raise DbgError("用法：con status")
+            self.out("调试控制台自动显示：%s" % ("开" if self.con_auto else "关"))
+            return
+        if a:
+            raise DbgError("用法：con / con on / con off / con status")
         self.out("控制台模式：Ctrl-C 退出（目标继续跑；要停机用 `abort`）")
         try:
             while True:
@@ -1155,50 +1283,67 @@ def run_repl(tgt):
         readline.parse_and_bind("tab: complete")
 
     tgt.out("myrisc32-none-abi-dbg —— 板上 DM 调试终端。`help` 看命令，`q` 退出。")
+    if tgt.con_auto:
+        tgt.out("（调试控制台默认开：停在提示符时会显示程序用 CSR 15 打的字符；"
+                "`con off` 关闭）")
     tgt.out("")
 
-    while True:
-        try:
-            line = input("(dbg) ")
-        except EOFError:
-            print()
-            break
-        except KeyboardInterrupt:
-            # 交互里 Ctrl+C 不当退出：只说一句，免得长 dump 时误杀会话
-            print("\n（Ctrl+C 已忽略；退出请用 `q`）")
-            continue
+    prompt = "(dbg) "
+    tgt.con_prompt = prompt
 
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        # 一行可以写多条：`halt ; r`。**不要**再把多余的词当参数静默丢掉 ——
-        # 曾经就是这样，用户以为 `r` 跑了其实没有。
-        for part in line.split(";"):
-            part = part.strip()
-            if not part or part.startswith("#"):
-                continue
-            name, args, sub = split_cmd(part)
-            fn = cmds.get(name)
-            if fn is None and name in ("quit", "q"):
-                if readline:
-                    try:
-                        readline.write_history_file(HISTORY)
-                    except OSError:
-                        pass
-                return
-            if fn is None:
-                print("!! 未知命令 %r；`help` 看命令表" % name)
-                continue
+    # 后台线程：停在提示符时就把目标控制台字符显示出来（P3.5）。
+    #   离线替身没有串口，不启动；它和主线程共用 tgt.io_lock，命令在跑时让路。
+    stop_evt = threading.Event()
+    con_th = None
+    if not isinstance(tgt.d, OfflineDbg):
+        con_th = threading.Thread(target=tgt.console_auto_loop, args=(stop_evt,),
+                                  name="dbg-console", daemon=True)
+        con_th.start()
+    try:
+        while True:
             try:
-                exec_command(fn, args)
-            except DbgError as e:
-                print("!! %s" % e)
+                line = input(prompt)
+            except EOFError:
+                print()
+                break
+            except KeyboardInterrupt:
+                # 交互里 Ctrl+C 不当退出：只说一句，免得长 dump 时误杀会话
+                print("\n（Ctrl+C 已忽略；退出请用 `q`）")
+                continue
 
-    if readline:
-        try:
-            readline.write_history_file(HISTORY)
-        except OSError:
-            pass
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            # 一行可以写多条：`halt ; r`。**不要**再把多余的词当参数静默丢掉 ——
+            # 曾经就是这样，用户以为 `r` 跑了其实没有。
+            for part in line.split(";"):
+                part = part.strip()
+                if not part or part.startswith("#"):
+                    continue
+                name, args, sub = split_cmd(part)
+                fn = cmds.get(name)
+                if fn is None and name in ("quit", "q"):
+                    return
+                if fn is None:
+                    print("!! 未知命令 %r；`help` 看命令表" % name)
+                    continue
+                # 整条命令都在锁里跑：后台控制台线程不会把 0x04 CON 插进一笔
+                # 正在进行的事务（尤其 BURST_W 的"请求+载荷"）中间。RLock，
+                # `c wait` / 阻塞式 `con` 期间也安全（它们自己刷控制台）。
+                with tgt.io_lock:
+                    try:
+                        exec_command(fn, args)
+                    except DbgError as e:
+                        print("!! %s" % e)
+    finally:
+        stop_evt.set()
+        if con_th is not None:
+            con_th.join(timeout=2.0)
+        if readline:
+            try:
+                readline.write_history_file(HISTORY)
+            except OSError:
+                pass
 
 
 def run_script(tgt, src, echo):
