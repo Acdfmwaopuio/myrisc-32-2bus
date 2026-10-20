@@ -1,23 +1,33 @@
 #!/usr/bin/env python3
 # rtl_path_depth.py —— **不综合**地找出 RTL 里最长的组合路径
 #
-# 用法
+# 用法（一条命令；本脚本自己完成全部展开，可在仓库任意目录执行）
 # ----
-#   1) 先让 Verilator 把设计展开成 AST（只做 parse/elaborate/inline/优化，
-#      **不综合、不映射工艺、不做时序分析**，整个 SoC 只要 0.13 秒）：
+#   python3 scripts/rtl_path_depth.py                     # = make full 的配置，top10
+#   python3 scripts/rtl_path_depth.py --topN 10 --brief   # 一行一条，只想要长度
+#   python3 scripts/rtl_path_depth.py --topN 20 --full    # 带完整算子链
+#   python3 scripts/rtl_path_depth.py --build full bus_pipe_flag=
+#                                                         # 换配置：源清单照样自动取
+#   python3 scripts/rtl_path_depth.py --from 'dm\.con_ready' --to 'dm\.(s_cur|tx_data)'
+#                                                         # 量"某个源头自己的锥有多深"
+#   python3 scripts/rtl_path_depth.py --tree 已有.tree.json  # 复用现成展开结果
 #
-#        cd tops/dbg && make -n check     # 拿源码清单（或照抄 board_srcs）
-#        verilator --lint-only --debug --dump-tree-json --top-module pico_dbg_top \
-#            -DDBG -I../../rtl-design --Mdir /tmp/vt/obj <所有源文件...>
+#   省略 --tree 时本脚本自己完成展开：
+#     1) 在 tops/dbg 下跑 `make -n <目标...>`（**dry-run，不综合**），从 yosys 那一行
+#        取 -D 开关、-I 目录、源文件清单和顶层模块名；
+#     2) 让 Verilator 展开成 AST（只做 parse/elaborate/inline/优化，**不综合、不映射
+#        工艺、不做时序分析**）；
+#     3) 挑 `*_deadAllScoped.tree.json` 里编号最小的那棵 —— 内联+死代码消除之后、
+#        **调度之前**的扁平网表，本脚本的标定就基于它。
 #
-#      -> /tmp/vt/obj/Vpico_dbg_top_057_deadAllScoped.tree.json 是内联+死代码
-#         消除之后、**调度之前**的扁平网表，最适合做结构分析。
+#   --from / --to 都是正则：--from 只让匹配的寄存器当路径起点，--to 只保留匹配的终点。
+#   **--from 是量"新功能有没有埋长路"的关键**：排行对每个终点只留最长的一条，某个源头
+#   自己的锥只要被同终点的旧长路盖住就永远排不上来，必须单独点名。
 #
-#   2) 跑本脚本：
-#
-#        python3 scripts/rtl_path_depth.py \
-#            --tree /tmp/vt/obj/Vpico_dbg_top_057_deadAllScoped.tree.json \
-#            --meta /tmp/vt/obj/Vpico_dbg_top.tree.meta.json --topN 15 --full
+#   ⚠ 本脚本给 Verilator 加 `-Wno-ASSIGNIN`：alu.v 的 clk/rst 曾经写成 `inout`，
+#     Verilator 会当成"给输入口赋值"直接 %Error 中止（2026-10-20 已由人改成 input）。
+#     保留这个开关当兜底：SoC 里还有 gpio/SDRAM 等 inout 端口，别让端口方向的 wart
+#     再把展开整个卡死 —— 分析只看组合路径，跟 inout 的驱动方向无关。
 #
 # 它给出什么 / 不给出什么
 # ----------------------
@@ -94,6 +104,7 @@
 rtl_path_depth.py --- 不综合，找 FPGA 设计里最长的组合路径。
 
 输入是 Verilator 的 AST JSON dump（--debug --dump-tree-json 产出的某个 pass），
+也可以不给 —— 脚本自己 `make -n` 取源清单/开关、再让 Verilator 展开（都不综合）。
 输出是估算的"寄存器到寄存器"最长组合路径排行 + 每条路径的算子链。
 
 做法：
@@ -107,6 +118,7 @@ rtl_path_depth.py --- 不综合，找 FPGA 设计里最长的组合路径。
 不是替代时序分析。真正的 fmax 仍然只能由综合/布线给出。
 """
 import json, sys, math, argparse, collections
+import os, re, glob, shlex, shutil, subprocess, tempfile
 
 # ---------------------------------------------------------------- 代价模型
 def _reduce_levels(n):
@@ -185,10 +197,11 @@ def op_cost(t, w, dynamic_shift=False, sel_width=None):
 
 
 class Analyzer:
-    def __init__(self, tree, meta=None):
+    def __init__(self, tree, meta=None, src_re=None):
         self.tree = tree
         self.index = {}
         self._build_index(tree)
+        self.src_re = src_re          # 只让匹配的寄存器当起点（--from）
         self.filemap = {}
         if meta:
             for k, v in (meta.get('files') or {}).items():
@@ -809,7 +822,13 @@ class Analyzer:
         （罚 1 倍），一遍只让跨沿的源当起点（罚 2 倍）。屏蔽掉的源返回一个极小
         深度，于是那条分支永远竞争不过别人 —— 这样求出来的最长路**一定**落在
         允许的那一类起点上，而不是"先求全局最长、再看它的起点属于哪一类"。
-        后者是错的：跨沿的短路径完全可能比同沿的长路径更紧（它只有半周期）。"""
+        后者是错的：跨沿的短路径完全可能比同沿的长路径更紧（它只有半周期）。
+
+        --from 的过滤也走这里：匹配不上的源一律按 _BLOCKED 处理，于是每个终点
+        求出来的最长路都**必须**从这个源头出发 —— 这就是"单独量某个源头自己的
+        锥有多深"的办法（排行对每个终点只留最长一条，别的源头会被盖住）。"""
+        if self.src_re is not None and not self.src_re.search(name):
+            return True
         if self.src_allow is None:
             return False
         return self.seq_edge.get(name) not in self.src_allow
@@ -910,7 +929,7 @@ class Analyzer:
                 return nm
         return None
 
-    def top_paths(self, topN=20, edge_penalty=True):
+    def top_paths(self, topN=20, edge_penalty=True, dst_re=None, min_eff=0):
         """按**等效整周期深度**排序。
 
         跨沿路径（pos->neg / neg->pos）在 FPGA 里只有半个周期预算，所以按 ×2 计。
@@ -927,6 +946,8 @@ class Analyzer:
         memo_same, memo_cross = {}, {}
         rows = []
         for nm, rhs, _, stmt, cap, terms, tail in self.seq_endpoints:
+            if dst_re is not None and not dst_re.search(nm):
+                continue
             if cap is None:
                 self.src_allow = None            # 沿未知：不过滤，按同沿处理
             else:
@@ -957,6 +978,8 @@ class Analyzer:
         seen = set()
         out = []
         for r in rows:
+            if r[0] < min_eff:
+                break                      # 已按等效深度降序
             key = r[2]
             if key in seen:
                 continue
@@ -967,29 +990,177 @@ class Analyzer:
         return out
 
 
+# ---------------------------------------------------------------- 自动展开
+# **不综合**：`make -n` 只做 dry-run（打印命令、不执行），从 yosys 那一行取事实；
+# Verilator 只做 parse/elaborate/inline/优化。全程不碰 yosys/nextpnr/gowin_pack。
+def _make_plan(mdir, make_args):
+    """跑 `make -n <args>`，从 yosys 命令行取 (-D 开关, -I 目录, 源文件, 顶层模块)。"""
+    try:
+        p = subprocess.run(['make', '-n', *make_args], cwd=mdir,
+                           text=True, capture_output=True)
+    except FileNotFoundError:
+        raise SystemExit("找不到 make（本脚本靠 `make -n` 取源清单；检查 PATH）")
+    if p.returncode != 0:
+        raise SystemExit(f"`make -n {' '.join(make_args)}` 失败（在 {mdir}）：\n"
+                         f"{p.stdout[-3000:]}\n{p.stderr[-3000:]}")
+    lines = p.stdout.splitlines()
+    i = next((k for k, l in enumerate(lines) if l.lstrip().startswith('yosys ')), None)
+    if i is None:
+        raise SystemExit(f"`make -n {' '.join(make_args)}` 的输出里没有 yosys 命令行；"
+                         f"检查目标/变量名（本脚本默认 --build full）")
+    # makefile 里的长命令会以 "…; \" 续行，先拼回一条
+    parts = []
+    for k in range(i, len(lines)):
+        ln = lines[k].lstrip() if k == i else lines[k]
+        if ln.rstrip().endswith('\\'):
+            parts.append(ln.rstrip()[:-1].rstrip())
+            continue
+        parts.append(ln.rstrip())
+        break
+    toks = shlex.split(' '.join(parts))
+
+    defs, incs, srcs, script, k = [], [], [], None, 0
+    while k < len(toks):
+        t = toks[k]
+        if t == '-D' and k + 1 < len(toks):
+            defs.append(toks[k + 1]); k += 2; continue
+        if t.startswith('-D') and len(t) > 2:
+            defs.append(t[2:])
+        elif t == '-p' and k + 1 < len(toks):
+            script = toks[k + 1]; k += 2; continue
+        k += 1
+    if script is None:
+        raise SystemExit("yosys 命令行里没有 -p 脚本，无法确定源文件清单")
+
+    st = shlex.split(script)
+    top, k = None, 0
+    while k < len(st):
+        t = st[k]
+        if t == '-I' and k + 1 < len(st):
+            incs.append(st[k + 1]); k += 2; continue
+        if t.startswith('-I') and len(t) > 2:
+            incs.append(t[2:])
+        elif t == '-D' and k + 1 < len(st):
+            defs.append(st[k + 1]); k += 2; continue
+        elif t.startswith('-D') and len(t) > 2:
+            defs.append(t[2:])
+        elif t == '-top' and k + 1 < len(st):
+            top = st[k + 1]; k += 2; continue
+        elif not t.startswith('-') and t.endswith('.v'):
+            srcs.append(t)
+        k += 1
+    if not srcs:
+        raise SystemExit("没能从 yosys 的 read_verilog 里取到源文件")
+    return (list(dict.fromkeys(defs)), list(dict.fromkeys(incs)),
+            list(dict.fromkeys(srcs)), top)
+
+
+def build_tree(root, make_args, objdir=None, top=None):
+    """展开成 Verilator AST：返回 (tree_json 路径, 说明字符串)。"""
+    mdir = os.path.join(root, 'tops', 'dbg')
+    if not os.path.isdir(mdir):
+        raise SystemExit(f"找不到 {mdir} —— 本脚本要放在仓库的 scripts/ 下")
+    defs, incs, srcs, auto_top = _make_plan(mdir, make_args)
+    top = top or auto_top
+    if not top:
+        raise SystemExit("没能从 synth 命令行确定顶层模块名，请用 --top 指定")
+    objdir = objdir or os.path.join(tempfile.gettempdir(), 'rtl_path_depth')
+    # 每次清空：上一次（可能是别的 -D 配置）的 pass 文件绝不能混进来
+    shutil.rmtree(objdir, ignore_errors=True)
+    os.makedirs(objdir, exist_ok=True)
+    print(f"# 展开 RTL（make -n {' '.join(make_args)} + verilator，不综合）…",
+          file=sys.stderr, flush=True)
+    cmd = ['verilator', '--lint-only', '--debug', '--dump-tree-json',
+           '--top-module', top, '-Wno-fatal', '-Wno-ASSIGNIN',
+           *[f'-D{d}' for d in defs], *[f'-I{i}' for i in incs],
+           '--Mdir', objdir, *srcs]
+    log = os.path.join(objdir, 'verilator.log')
+    try:
+        with open(log, 'w') as f:
+            p = subprocess.run(cmd, cwd=mdir, stdout=f, stderr=subprocess.STDOUT)
+    except FileNotFoundError:
+        raise SystemExit("找不到 verilator（检查 PATH / 先 source oss-cad-suite 的 environment）")
+    if p.returncode != 0:
+        with open(log, errors='replace') as f:
+            tail = f.read()[-4000:]
+        raise SystemExit(f"verilator 展开失败（退出码 {p.returncode}），日志 {log}：\n{tail}")
+    trees = sorted(glob.glob(os.path.join(objdir, '*_deadAllScoped.tree.json')))
+    if not trees:
+        raise SystemExit(f"verilator 跑完了，但 {objdir} 里没有 *_deadAllScoped.tree.json")
+    plan = (f"配置: make {(' '.join(make_args))} → 顶层 {top}；"
+            f"{len(srcs)} 个源文件；-D {' '.join(defs)}")
+    return trees[0], plan          # 编号最小 = 内联+死代码消除后、调度前
+
+
 def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument('--tree', required=True)
-    ap.add_argument('--meta')
+    ap = argparse.ArgumentParser(
+        description='不综合，估算 RTL 里最长的组合路径（寄存器 → 寄存器）。')
+    ap.add_argument('--tree', help='已展开的 Verilator tree json；省略则本脚本自己展开')
+    ap.add_argument('--meta', help='tree.meta.json（省略则自动找同目录的）')
+    ap.add_argument('--build', nargs='*', metavar='MAKE_ARG', default=None,
+                    help='省略 --tree 时传给 make -n 的目标/变量（默认: full）')
+    ap.add_argument('--objdir', help='Verilator 展开目录（默认 /tmp/rtl_path_depth，每次清空）')
+    ap.add_argument('--top', help='顶层模块名（默认从 make 的 synth 命令行取）')
     ap.add_argument('--topN', type=int, default=10)
-    ap.add_argument('--full', action='store_true', help='打印完整链路')
+    ap.add_argument('--brief', action='store_true', help='一行一条（只看长度时用）')
+    ap.add_argument('--from', dest='src_re', metavar='REGEX',
+                    help='只让名字匹配的寄存器当路径起点')
+    ap.add_argument('--to', dest='dst_re', metavar='REGEX',
+                    help='只保留名字匹配的终点')
+    ap.add_argument('--min', dest='min_eff', type=int, default=1, metavar='N',
+                    help='等效深度小于 N 的不打印（默认 1；0 = 全打）')
+    ap.add_argument('--full', action='store_true', help='打印完整链路（默认只看最后 16 步）')
     ap.add_argument('--verbose', action='store_true')
     ap.add_argument('--no-edge', action='store_true',
                     help='关掉跨沿 ×2 校准（用于 A/B 对照）')
     a = ap.parse_args()
-    tree = json.load(open(a.tree))
-    meta = json.load(open(a.meta)) if a.meta else None
-    an = Analyzer(tree, meta)
+
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if a.tree:
+        tree_path, plan = a.tree, "复用现成的 tree json（本次未重新展开）"
+    else:
+        tree_path, plan = build_tree(root, a.build or ['full'], a.objdir, a.top)
+    meta_path = a.meta
+    if not meta_path:
+        cand = sorted(glob.glob(os.path.join(os.path.dirname(tree_path),
+                                             '*.tree.meta.json')))
+        meta_path = cand[0] if cand else None
+
+    tree = json.load(open(tree_path))
+    meta = json.load(open(meta_path)) if meta_path else None
+    an = Analyzer(tree, meta, src_re=re.compile(a.src_re) if a.src_re else None)
     if a.verbose:
         an.solve(verbose=True)
+
     npos = sum(1 for v in an.seq_edge.values() if v == 'pos')
     nneg = sum(1 for v in an.seq_edge.values() if v == 'neg')
+    print(f"# {plan}")
+    print(f"# 树: {tree_path}" + ("" if meta_path else "（无 meta，文件行号不可读）"))
+    if a.src_re:
+        print(f"# 只看从 /{a.src_re}/ 出发的锥")
+    if a.dst_re:
+        print(f"# 只看终点 /{a.dst_re}/")
     print(f"# 组合赋值目标 {len(an.cond_delay)} 个变量 / 时序赋值终点 {len(an.seq_endpoints)} 条")
     print(f"# 已知时钟沿的寄存器 {len(an.seq_edge)} 个（posedge {npos} / negedge {nneg}）；"
           f"跨沿路径按 ×2 折算"
           + ("（--no-edge：已关闭）" if a.no_edge else ""))
-    for i, (eff, d, nm, chain, launch, le, cap, cross) in enumerate(
-            an.top_paths(a.topN, edge_penalty=not a.no_edge), 1):
+
+    rows = an.top_paths(a.topN, edge_penalty=not a.no_edge,
+                        dst_re=re.compile(a.dst_re) if a.dst_re else None,
+                        min_eff=a.min_eff)
+    if not rows:
+        print("\n# 没有满足条件的路径（试试 --min 0，或放宽 --from/--to）")
+        return
+
+    if a.brief:
+        print(f"\n{'#':>3} {'等效':>4} {'原始':>5}  {'沿':<9} 起点 -> 终点")
+        for i, (eff, d, nm, chain, launch, le, cap, cross) in enumerate(rows, 1):
+            raw = f"{d}×2" if cross else str(d)
+            print(f"{i:>3} {eff:>4} {raw:>5}  {le or '?'}▸{cap or '?'}    "
+                  f"{launch or '?'} -> {nm}")
+        return
+
+    for i, (eff, d, nm, chain, launch, le, cap, cross) in enumerate(rows, 1):
         if cross:
             head = f"=== #{i}  等效≈{eff} LUT级  (原始≈{d} ×2 跨沿)"
         else:
