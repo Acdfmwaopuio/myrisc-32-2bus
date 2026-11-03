@@ -39,11 +39,14 @@ uint32_t tm_sch_sw(void)
      return cur_tid;				// 组号 == tid，汇编拿它去 swctx
 }
 
-void tm_create_task(uint32_t tid, void (*entry)(void))
+void tm_create_task(uint32_t tid, void (*entry)(void), uint32_t sp)
 {
-     // ⚠ 只登记 pc。handwr 那份还要在这条线程的栈上摆一个 64 字节的帧
-     //   （pc + 15 个寄存器 + 初始 sp），这里一个都不用：寄存器住在组里，
-     //   sp 由线程自己的入口桩设（见 threads_arch.asm）。
-     //   entry 传的是**入口桩**，不是线程体 —— 理由在 threads_arch.asm 顶部。
-     tcbs[tid].pc = (uint32_t)entry;
+     // ⚠ 首次 dispatch 的 pc 一律填**统一入口** tm_th_init，不是 entry 本身：
+     //   新组寄存器全 0，sp=0，直接进 C 函数会拿 sp=0 开栈（0xFFFF_xxxx = MMIO）。
+     //   tm_th_init 在自己组里靠 rdctx 认出组号，从本表取 sp/entry 再跳。
+     // ⚠ entry 必须单独一字段、**不能借用 pc**：pc 会被 ISR 随时改写，
+     //   而 tm_th_init 中途被抢占后还要靠 entry 继续（见 tm_arch.asm）。
+     tcbs[tid].pc      = (uint32_t)tm_th_init;
+     tcbs[tid].sp_init = (uint32_t)sp;
+     tcbs[tid].entry   = (uint32_t)entry;
 }

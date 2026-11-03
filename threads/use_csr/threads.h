@@ -10,6 +10,19 @@
 #define th0_tid 1
 #define th1_tid 2
 
+// 栈布局（都在低 32K，`li`/`lw` 的 16 位立即数可达；内存图见 crt0.s）
+//   0x4000 ─┬─ 内核栈顶 = 组 0 的 sp（crt0 的 `lui sp, 0x4`），向下长
+//   0x3800 ─┴─ th0 栈顶（组 1），向下长
+//   0x3000 ─── th1 栈顶（组 2），向下长
+//   0x2800 ─── 每条线程 2KB；再往下就是代码/数据（段布局远在其下）
+//   ⚠ 栈顶必须 < 0x8000：`li sp, imm16` 是 16 位**有符号**的，≥ 0x8000 会变成
+//     负数、sp 指到 0xFFFF_xxxx（MMIO 区）。这里由 tm_create_task 存进 tcbs，
+//     再由 tm_th_init 用 lw 装进 sp（不是 li，不受位宽限制，但仍按这个约定写）。
+#define glo_stk_top 0x4000
+#define task_stk_sz 0x800
+#define th0_stk_top (glo_stk_top - task_stk_sz)
+#define th1_stk_top (th0_stk_top - task_stk_sz)
+
 // 各自忙等多久再打下一个字母（只为让输出看得清，随便调）。
 //   用 #ifndef 兜着，好让仿真用 -D 压小（见 test-instr/autotest/run_use_csr.sh）。
 #ifndef TH0_LOOPS
@@ -21,11 +34,5 @@
 
 void th0(void);
 void th1(void);
-
-// threads_arch.asm —— 每条线程的**入口桩**（首次被派出去时跑的那两条）。
-//   ⚠ 登记进 tcb 的必须是这两个，不是 th0/th1 本身：新组的 512 行全是 0，
-//     所以 sp = 0，直接进 C 函数会拿 sp=0 开栈（算出来是 0xFFFF_xxxx = MMIO）。
-void th0_start(void);
-void th1_start(void);
 
 #endif

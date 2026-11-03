@@ -4,9 +4,9 @@
 
 | | handwr/ | use_csr/ |
 |---|---|---|
-| 上下文 | `ctx = { pc, regs[15] }`（64 字节） | `ctx = { pc }`（4 字节） |
+| 上下文 | `ctx = { pc, regs[15] }`（64 字节） | `ctx = { pc, sp_init, entry }`（16 字节，含 1 个对齐字） |
 | 切换 | ISR 里 15 条 `sw` + 14 条 `lw` + 2 条 `addi` | **5 条指令、0 次访存** |
-| 线程启动 | `create_task` 在栈上摆一个 64 字节的帧 | 每条线程一个 2 条指令的入口桩 |
+| 线程启动 | `create_task` 在栈上摆一个 64 字节的帧 | 统一的 `tm_th_init`（`rdctx` 认组号 → 查表取 sp/entry） |
 | ISR 写法 | 只能是不能返回的汇编 | 直路进、直路出，C 调度器随便踩寄存器 |
 
 15 个通用寄存器本来就住在**各自的寄存器组**里（`rtl-design/regf.v` 的「上下文维度」：
@@ -17,9 +17,10 @@ BSRAM 地址 = `{组号, 寄存器号}`），所以切上下文就是改地址�
 ```asm
 tm_sch_entry:
 	swctx	r0			// → 内核组（组 0）
-	jal	ra, r0, @tm_sch_sw	// C：存 pc、清定时器、轮转、写回 iret_addr
+	call	tm_sch_sw		// C：存 pc、清定时器、轮转、写回 iret_addr
+tm_sch_exit:
 	swctx	a0			// a0 = 下一个线程的组号
-	iret
+	iret				// 跳进 INTR_IRET_ADDR
 ```
 
 `swctx r0` 展开成 `csrrw r0, r0, r0, 0`：
@@ -30,22 +31,35 @@ tm_sch_entry:
 所以它是**零破坏**的切组 —— 既不用 scratch 寄存器，也不用保存任何东西。
 **内核固定在组 0 就是为了能用这一条**：换成别的组号就得有个寄存器装它，那点好处立刻没了。
 
-## 每条线程需要一个入口桩
+## 线程启动：统一的 `tm_th_init`
 
-`regf.v` 的 `reset_regs` 把 512 行全清 0，所以新线程第一次被派出去时 `sp = 0`；
-而 `sp` 只能由**它自己**设（内核在组 0 里写不进别的组）。所以有 `threads_arch.asm`：
+`regf.v` 的寄存器组上电清 0（仿真里 `reset_regs` 清 512 行，板上靠 BSRAM 的
+`INIT_RAM_xx`），所以新线程第一次被派出去时 `sp = 0`；而 `sp` 只能由**它自己**设
+（内核在组 0 里写不进别的组 —— `regf` 的写地址是 `{当前组, 寄存器号}`）。
+
+早先的写法是每条线程一个 2 条指令的桩（`threads_arch.asm`）。现在合并成**一个**
+共用入口 `tm_th_init`（在 `tm_arch.asm` 末尾）：
 
 ```asm
-th0_start:
-	li	sp, 0x3800		// 只能改到本组（组 1）的 sp
-	jal	zero, r0, @th0
+tm_th_init:
+	rdctx	t0			// t0 = 本组组号 = tid（"我是谁"只能这么问）
+	la	t1, tcbs
+	shli	t0, t0, 4		// sizeof(ctx) == 16（见 tm.h 的 _pad）
+	add	t1, t1, t0
+	lw	sp, 4(t1)		// sp = tcbs[tid].sp_init
+	lw	t2, 8(t1)		// entry = tcbs[tid].entry（不能取 pc：pc 会被 ISR 改写）
+	jr	t2
 ```
 
-这是这套做法**唯一**多出来的东西，而且是"慢一次、之后全快"。
+首次 dispatch 登记的就是它：`tm_create_task` 只填 `pc = tm_th_init` 和
+`sp_init` / `entry` 三项（线程体地址由 C 传进来）。之后的每一次切换仍然是
+`swctx`，一个寄存器都不用存。
 
-⚠ **它同时消掉了"新线程 sp 还没设好就被中断"的窗口**：ISR 根本不用被中断线程的 `sp`
-（栈用的是内核组自己的），所以哪怕定时器正好落在 `li sp` 之前，存下来的 pc 就是
-`li sp` 本身，下次恢复重跑一遍即可（幂等）。
+⚠ `entry` **不能**借用 `pc` 存：`pc` 每次抢占都会被 ISR 改写，而 `tm_th_init`
+中途被打断后还要靠 `entry` 继续。
+
+⚠ 它同时消掉了"新线程 sp 还没设好就被中断"的窗口：ISR 不用被中断线程的 `sp`
+（栈用的是内核组自己的），`tm_th_init` 自己被打断也只是续跑/重跑（幂等）。
 
 ## 栈布局
 
@@ -56,6 +70,12 @@ th0_start:
 0x3000 ─── th1 栈顶（组 2）
 0x2800 ─── 再往下是代码/数据（段布局到 ~0xC4B）
 ```
+
+常数在 `threads.h`（`glo_stk_top` / `task_stk_sz`），`main` 把它们传给
+`tm_create_task`，首次进入时由 `tm_th_init` 装进 sp。
+⚠ 栈顶必须 < 0x8000：早先的入口桩用 `li sp, imm16`（16 位**有符号**），≥ 0x8000
+会变负数、sp 指到 0xFFFF_xxxx（MMIO）；现在 sp 由 `lw` 装、没这个限制，
+但布局继续按低 32K 排。
 
 ## 跑起来
 

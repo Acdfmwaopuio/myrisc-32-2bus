@@ -1,4 +1,5 @@
-# threads/use_csr/Makefile —— 照着 ../handwr/Makefile 改的，只多支持一个 .asm
+# threads/use_csr/Makefile —— 照着 ../handwr/Makefile 改的；手写汇编走 AOBJS 列表
+# （现在只有 tm_arch.asm 一支，但仍保留"多个 .asm"的写法）。
 ROOT    := ../..
 # ⚠ BUILD 可覆盖（默认 build）。仿真 runner 必须传一个**别的**目录：
 #   这里产出的 hex 是给人直接下载上板的，仿真版（-DTICK_CYCLES=... 之类）一旦
@@ -17,7 +18,7 @@ LD      := $(ROOT)/tools/assembler/bin/myrisc32-none-abi-ld
 DBG     := $(ROOT)/tops/dbg/dbg_host.py
 
 SRCS    := main.c tm.c threads.c
-ASMSRC  := tm_arch.asm threads_arch.asm
+ASMSRC  := tm_arch.asm
 PRIMARY := main.c
 
 INC     := -I . -I $(ROOT)/devices/std-uart -I $(STDLIB)
@@ -86,8 +87,10 @@ $(BUILD)/%.asm: %.c $(HDRS) Makefile | $(BUILD)
 
 # 手写汇编侧：源目录里的 %.asm -> build/%.mo
 #   ⚠ 用**静态模式规则**（显式列出 $(AOBJS)），不要写成 `$(BUILD)/%.mo: %.asm`：
-#     后者会和上面那条 `$(BUILD)/%.mo: $(BUILD)/%.asm` 撞在一起、由 make 挑，
-#     handwr 只有一个 .asm 时用 `$(AOBJ): $(ASMSRC)` 没事，这里有两个就得写死。
+#     后者会和上面那条 `$(BUILD)/%.mo: $(BUILD)/%.asm` 撞在一起、由 make 挑；
+#     handwr 只有一个 .asm 时用 `$(AOBJ): $(ASMSRC)` 没事，这里当初有两个
+#     （tm_arch.asm + threads_arch.asm）就得写死。threads_arch.asm 已经并进
+#     tm_th_init 删掉了，但规则保留 —— 以后再加 .asm 直接列进 ASMSRC 即可。
 $(AOBJS): $(BUILD)/%.mo: %.asm | $(BUILD)
 	$(AS) -c -i $< -o $@
 

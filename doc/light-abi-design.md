@@ -65,7 +65,7 @@ regf.v:110   wire [addr_bitwide-1:0] waddr = {ctx, wa};
   32   ×  16          = 512      ← 现状，一格不剩
 ```
 
-组 0 归内核（`swctx r0` 只能切到 0，这是"零破坏切组"的前提，`threads/use_csr/tm.h:22-24`），
+组 0 归内核（`swctx r0` 只能切到 0，这是"零破坏切组"的前提，`threads/use_csr/tm.h:24-26`），
 所以**可用线程组 = 31**。组这个维度当初是白捡的（原来只用 16 行、浪费 5 根地址线，
 `regf.v:87-90`），现在已经用满了。
 
@@ -359,7 +359,7 @@ restore_stub_w0:
    所以写它要一条 `sw`、要一个基址寄存器 —— 就是 `r8`。`li r8, -0x1000` 一条就够，
    因为它在 16 位立即数范围内。
 3. **恢复 pc 的传递顺序**：`iret_addr` 是**单个硬件寄存器、没有组维度**
-   （`threads/use_csr/tm.h:26`），所以不能"最后跳到它"，只能**先把 pc 写进 CSR、
+   （`threads/use_csr/tm.h:28`），所以不能"最后跳到它"，只能**先把 pc 写进 CSR、
    再恢复全部寄存器、最后 `iret`**。借用的那个寄存器会在恢复过程中被正确值覆盖。
 4. **`swctx r0` 从任何组、任何窗口都成立** —— 它读的是本组的 `r0`，恒 0。
 
@@ -384,7 +384,7 @@ restore_stub_w0:
 也就是说：**不发生替换时，切换成本和今天一模一样**；发生替换时，轻线程付的搬运费
 是正常线程的一半。
 
-⚠ 时间片要留够：今天一次切换约 **380 拍**（`threads/use_csr/tm.h:51-55`，其中大头是
+⚠ 时间片要留够：今天一次切换约 **380 拍**（`threads/use_csr/tm.h:59-63`，其中大头是
 4 次 MMIO）。**别为了"看起来切换更频繁"把 `TICK_CYCLES` 压小。**
 
 ### 5.5 模式策略：固定 vs 可转换
@@ -689,11 +689,11 @@ data1..4 各 8K 0x4000–0xBFFF   （0x8000 以上两块要基址寄存器才能
 | **"512 行 = 1 块"尚未实测** | `rtl-design/rf_ram_2r1w.v:62-68` |
 | `ctx` CSR、`CTX_BITWIDE = 5`、`dbg_ctx` 硬接 `ctx_r` | `rtl-design/cpu_2bus_ver.v:357, 361, 426-432, 439, 447` |
 | CSR 写/读的语义（号 = `R[rs2]+off`，数据 = `R[rs1]`） | `rtl-design/cpu_2bus_ver.v` 的「CSR 文件」 |
-| 组 0 归内核、`iret_addr` 无组维度 | `threads/use_csr/tm.h:22-24, 26` |
+| 组 0 归内核、`iret_addr` 无组维度 | `threads/use_csr/tm.h:24-26, 28` |
 | ISR 期间不再捕获中断（`iret_capture` 蕴含 `!isr_running`） | `rtl-design/intr_ctrl.v:62-66` |
 | `iret` 与"清 `isr_running`"/"恢复 `isr_global_en`"同一个沿 | `rtl-design/intr_ctrl.v:262-275` |
-| 一次切换 ≈ 380 拍、别压时间片 | `threads/use_csr/tm.h:51-55` |
-| `TICK_CYCLES = 540000`（20 ms @27 MHz） | `threads/use_csr/tm.h:57` |
+| 一次切换 ≈ 380 拍、别压时间片 | `threads/use_csr/tm.h:59-63` |
+| `TICK_CYCLES = 540000`（20 ms @27 MHz） | `threads/use_csr/tm.h:65` |
 | 硬件寄存器编号 | `tools/assembler/src/abi_regs.h:9-15` |
 | 伪指令表 / 展开机制 / 执行顺序 | `tools/assembler/src/preprocessor.c:150-183, 205-210, 260-333, 656-662` |
 | `push`/`pop` 钉死 `r2` | `tools/assembler/src/preprocessor.c:181-182` |
