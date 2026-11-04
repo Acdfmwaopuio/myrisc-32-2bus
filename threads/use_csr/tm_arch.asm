@@ -64,11 +64,11 @@ tm_sch_exit:
 	
 	.globl tm_th_init
 tm_th_init:	//线程初始化
-	la	t0, cur_tid		//从cur_tid加载当前tid而不是愚蠢地耦合ctx编号
-	lw 	t0, 0(t0) 		// t0 = 本组组号
+	la	a0, cur_tid		//从cur_tid加载当前tid而不是愚蠢地耦合ctx编号
+	lw 	a0, 0(a0) 		// t0 = 本组组号
 	la	t1, tcbs		// t1 = &tcbs[0]
-	shli	t0, t0, 4		// sizeof(ctx) == 16（见 tm.h 的 _pad）
+	shli	t0, a0, 4		// sizeof(ctx) == 16（见 tm.h 的ctx定义）
 	add	t1, t1, t0
 	lw	sp, 4(t1)		// sp = tcbs[tid].sp_init
-	lw	t2, 8(t1)		// t2 = tcbs[tid].entry
-	jr	t2			// 线程体是死循环，不返回
+	call	tm_th_init_c
+	jr	a0
