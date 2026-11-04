@@ -65,10 +65,10 @@ tm_sch_exit:
 	.globl tm_th_init
 tm_th_init:	//线程初始化
 	la	a0, cur_tid		//从cur_tid加载当前tid而不是愚蠢地耦合ctx编号
-	lw 	a0, 0(a0) 		// t0 = 本组组号
+	lw 	a0, 0(a0) 		// a0 = 当前tid
 	la	t1, tcbs		// t1 = &tcbs[0]
 	shli	t0, a0, 4		// sizeof(ctx) == 16（见 tm.h 的ctx定义）
-	add	t1, t1, t0
+	add	t1, t1, t0		// 合成指向当前tcb的指针
 	lw	sp, 4(t1)		// sp = tcbs[tid].sp_init
 	call	tm_th_init_c
 	jr	a0
