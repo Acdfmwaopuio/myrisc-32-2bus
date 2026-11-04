@@ -61,25 +61,11 @@ tm_sch_entry:
 tm_sch_exit:
 	swctx	a0			// → 下一个线程的组
 	iret				// 跳到 INTR_IRET_ADDR，清 isr_running，恢复中断使能
-
-//-----------------------------------------------------------------------------
-// tm_th_init —— **所有线程共用**的入口（原来的 threads_arch.asm 已删）
-//
-// 新线程第一次被派出去时，本组 16 个寄存器全是 0（板上是 BSRAM 的 INIT_RAM，
-// 仿真是 regf.v 的 reset_regs），既没有 sp、也没有参数寄存器可用；而内核也写
-// 不进别的组 —— regf 的写地址是 {当前组, 寄存器号}。所以"我是谁"只能问硬件：
-// rdctx 读回来的 ctx 就是组号，而组号 == tid（组 0 是内核，线程从 1 开始）。
-//
-//   ⚠ 只读 sp_init/entry（偏移 4/8）。pc（偏移 0）会被 ISR 随时改写 ——
-//     从 pc 取 entry 的话，中途被抢占后恢复会跳回自己。
-//   ⚠ 幂等：中途被定时器打断也没事 —— 线程组的 t0/t1/t2 是被切组保住的，
-//     恢复后从断点接着跑；sp_init/entry 只由 tm_create_task 写一次。
-//   ⚠ 这里的 `shli …, 4` 和偏移 4/8 是按 tm.h 的 ctx 布局写死的，改字段必须
-//     同步改这一段（sizeof(ctx) 必须保持 16）。
-//-----------------------------------------------------------------------------
+	
 	.globl tm_th_init
-tm_th_init:
-	rdctx	t0			// t0 = 本组组号 = tid
+tm_th_init:	//线程初始化
+	la	t0, cur_tid		//从cur_tid加载当前tid而不是愚蠢地耦合ctx编号
+	lw 	t0, 0(t0) 		// t0 = 本组组号
 	la	t1, tcbs		// t1 = &tcbs[0]
 	shli	t0, t0, 4		// sizeof(ctx) == 16（见 tm.h 的 _pad）
 	add	t1, t1, t0

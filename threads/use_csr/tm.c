@@ -46,7 +46,7 @@ void tm_create_task(uint32_t tid, void (*entry)(void), uint32_t sp)
      //   tm_th_init 在自己组里靠 rdctx 认出组号，从本表取 sp/entry 再跳。
      // ⚠ entry 必须单独一字段、**不能借用 pc**：pc 会被 ISR 随时改写，
      //   而 tm_th_init 中途被抢占后还要靠 entry 继续（见 tm_arch.asm）。
-     tcbs[tid].pc      = (uint32_t)tm_th_init;
+     tcbs[tid].pc      = (uint32_t)tm_th_init; //每个线程第一次运行会先进入线程初始化代码，初始化sp并跳入线程体
      tcbs[tid].sp_init = (uint32_t)sp;
      tcbs[tid].entry   = (uint32_t)entry;
 }
