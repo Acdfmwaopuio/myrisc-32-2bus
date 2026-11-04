@@ -46,7 +46,7 @@ extern uint32_t cur_tid;
 
 void tm_init(void);
 void tm_create_task(uint32_t tid, void (*entry)(void), uint32_t sp);
-uint32_t tm_th_init_c(uint32_t tid);
+uint32_t tm_th_init_c(ctx *tp);
 
 // 在**内核组**里跑：存 pc、清定时器、轮转，返回下一个线程的组号（放在 a0 里回去）
 uint32_t tm_sch_sw(void);

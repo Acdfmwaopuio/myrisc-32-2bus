@@ -51,12 +51,10 @@ void tm_create_task(uint32_t tid, void (*entry)(void), uint32_t sp)
      tcbs[tid].entry   = (uint32_t)entry;
 }
 
-uint32_t tm_th_init_c(uint32_t tid)
+uint32_t tm_th_init_c(ctx *tp)
 {
-  uint32_t thread_entry;
-  thread_entry = tcbs[tid].entry;
-  //别的初始化内容：
+  //初始化内容：
   
   //初始化结束
-  return thread_entry;
+  return tp->entry;
 }
