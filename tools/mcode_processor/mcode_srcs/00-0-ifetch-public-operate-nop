@@ -1,9 +1,25 @@
-//IF阶段取指令 公操作
-//b0 等待内存就绪
-mctl_nrst & `abus_sel_pc` & `alu_op_nop` & `mc_wait_req_ready`;
-//b1 ir=mem[pc_pointing]（读到的当拍就写 IR）
-mctl_nrst & `abus_sel_pc` & `alu_op_nop` & req_valid & `mem_load` & `mc_wait_req_done` & `req_byen_dword` & ir_we;
-//b2 撤 req_valid、等内存回到 ready
-mctl_nrst & `mem_ustat_if` & `mc_op_sel_id` & `mc_wait_req_ready`;
-//b3 pc+=4
+//IF阶段取指令 公操作（取指预取版，2 字 —— 理论上的下限）
+//
+//  取指不再由微码发总线事务：后台的 instr_prefetch 已经把指令字取进
+//  「指令缓冲」，这里只做两件事 —— **等缓冲有字 + 搬进 IR**、**pc+=4**。
+//
+//  字序：
+//      mpc0 = b0 等缓冲（pref_valid）+ 写 IR。**"弹出缓冲"硬布线在 ir_we
+//              生效这一拍**（cpu_2bus_ver.v 的 pref_pop = ir_we）。
+//      mpc1 = b1 pc+=4；这一拍的 posedge 同时把 opcode / 微码入口锁进控制器，
+//              也是调试系统的停机点（dbg.v 的 dbg_mpc==1）。
+//
+//  ⚠ 为什么 2 字能成立（之前 3 字都踩过坑）：入口表的采样
+//       `entry <= oem[din]` 发生在"最后一字"开始有效的那一个 posedge 上，
+//     而这一拍正好也是 ir_we 写 IR 的那一拍 —— IR 的**新**值来不及被译码。
+//     所以 cpu_2bus_ver.v 把 `din` 在最后一字改成**直接取指令缓冲的
+//     pref_data[7:0]**（缓冲字在弹出后仍保持到下一次取指完成，至少有 4 拍
+//     余量），于是"写 IR"和"采入口"可以同拍，省掉原来那个空转字。
+//
+//  ⚠ b0 为什么要等 pref_valid：flush（分支/中断/SET_PC/停机恢复）会把缓冲
+//    清空，而 mpc 可能正好冻结在 b0。不等的话会把垃圾搬进 IR。
+
+//b0 等指令缓冲有字 + 搬进 IR（wait type 4 = pref_valid，纯 CPU 内部信号）
+mctl_nrst & `mc_wait_pref_valid` & ir_we;
+//b1 pc+=4；这一拍的 posedge 同时把 opcode / 微码入口锁进控制器（停机点）
 mctl_nrst & `end_instruct`

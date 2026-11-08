@@ -26,15 +26,21 @@ module mcode_ctrl_v2 //采用可压缩的索引驱动的微程序控制器
      if (ce)      entry <= opcode_entries_map[din][11:0];
      
    //见取指令公操作的微码源代码
+   //  ⚠ 2026-11 取指预取把取指公操作压到 **2 个字**（mpc 0..1，理论下限）：
+   //      mpc0 等缓冲 + 写 IR / mpc1 pc+=4
+   //    这个常量就是"最后一字"的下标 —— 它和 dbg.v 的停机点（mc_mpc==1）、
+   //    cpu 的 past_pc 锁存点（mc_mpc==0）是同一组字序，改一处必须全改。
+   //    （"弹出缓冲"硬布线在 ir_we 那一拍，不占控制字位，见 cpu_2bus_ver.v。）
    reg	       get_instr_opcode;
    always@(posedge clk)
      if(rst) get_instr_opcode <= 0;
-     else if (ce) get_instr_opcode <= mpc == 3;
+     else if (ce) get_instr_opcode <= mpc == 1;
    
    localparam wtype_nowait    = 0,
 	      wtype_bus_ready = 1,
 	      wtype_bus_done  = 2,
 	      wtype_alu_done  = 3,
+	      wtype_pref_valid = 4,     // 等指令缓冲有字（取指预取，2026-11）
 	      wtype_stop      = 7;
    
    always@(negedge clk) begin 
@@ -55,6 +61,9 @@ module mcode_ctrl_v2 //采用可压缩的索引驱动的微程序控制器
 	  wtype_alu_done : 
 	    if(wait_signals[wtype_alu_done]) 
 	      mpc <= mpc + 1;
+	  wtype_pref_valid : 
+	    if(wait_signals[wtype_pref_valid]) 
+	      mpc <= mpc + 1;
 	  wtype_nowait   : mpc <= mpc + 1;
 	endcase // case (wait_sig_num)
       end
@@ -62,11 +71,17 @@ module mcode_ctrl_v2 //采用可压缩的索引驱动的微程序控制器
    
    //opcode
    always@(posedge clk)
-     //主动重置或者被动重置而且不在取指令结束阶段
+     //主动重置 / 被动重置（nrst=0 = 该指令的微码序列结束，回取指公操作）
      if(rst)
        opcode = 0;
      else if (ce) begin
-       if(dbg_mcrst || (!nrst && !get_instr_opcode))
+       // ⚠ 2026-11 起复位条件去掉了 `!get_instr_opcode` 这个限定：
+       //   "nrst=0" 就是"这条微指令序列结束、回取指公操作"，不管当前是不是
+       //   取指公操作的最后一字。原来加那个限定是为了让最后一字捕获来的
+       //   opcode 不被同拍的 nrst=0 冲掉；压到 2 字之后，**中断的强制字
+       //   （0x2003，nrst=0）正好落在最后一字上**，若还保留限定就会把上一条
+       //   指令的 opcode 留下来（is_ifetch 变 0，data_temp 不再按取指清零）。
+       if(dbg_mcrst || !nrst)
          opcode = 0;
        else if(get_instr_opcode)
          opcode = din;

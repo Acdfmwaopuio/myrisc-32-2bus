@@ -106,6 +106,10 @@ module cpu #
      output wire [7:0]		    dbg_csr_iwd,   // 指令侧写数据低 8 位（= csr_d[7:0]）
 
      output [11:0]		    dbg_mpc,	  // 给 DM 的断点比较器
+     // 当前这笔总线事务是**取指预取**（不是程序发起的访存）。
+     //   DM 的读写 watchpoint 必须把它排除，否则预取的读会被当成"程序读了 Y"。
+     //   取指预取本身见 rtl-design/instr_prefetch.v。
+     output			    dbg_req_is_pref,
      output [data_digits - 1:0]	    dbg_past_pc
      );
    wire is_ifetch;
@@ -132,13 +136,15 @@ module cpu #
    wire [31:0] rf_rd1, rf_rd2, rf_regV;
       
    reg [data_digits - 1:0] req_rdata;
-   always@(*)begin
-      req_rdata[7:0] = req_byte_en[0] ? req_rdata_in[7:0] : 0;
-      req_rdata[15:8] = req_byte_en[1] ? req_rdata_in[15:8] : 0;
-      req_rdata[23:16] = req_byte_en[2] ? req_rdata_in[23:16] : 0;
-      req_rdata[31:24] = req_byte_en[3] ? req_rdata_in[31:24] : 0;      
-   end
-      
+
+   // ---- 取指预取（2026-11，见 rtl-design/instr_prefetch.v）----
+   //   这三个是"微码侧"看到的东西：缓冲状态 / 缓冲里的字 / 本主机事务完成。
+   //   提前声明是因为 mc_wait_signals 和 instr_reg 在下文先用到它们。
+   wire        pref_valid;      // 指令缓冲有字
+   wire [31:0] pref_data;       // 指令缓冲里的字（写 IR 的数据源）
+   wire        cpu_done;        // 本主机的事务完成（仲裁器已按归属门控）
+   wire        dbg_bus_pref;    // 当前总线事务是取指预取
+
    reg	      isr_running;
       
    /*
@@ -202,15 +208,38 @@ module cpu #
    
    //微码控制信号定义文件
 `include "mctrl_signal_bitmap_v2.vh"
-   
+
+   // 读数据按**微码字节使能**掩码（这个窗口语义由设备侧的适配器保证）。
+   //   ⚠ 用的是 mctrl_req_byte_en（微码的意图），不是模块输出的 req_byte_en ——
+   //     后者现在是仲裁后的总线信号，取指事务期间它是 4'hF，与本笔 load 无关。
+   always@(*)begin
+      req_rdata[7:0]   = mctrl_req_byte_en[0] ? req_rdata_in[7:0]   : 0;
+      req_rdata[15:8]  = mctrl_req_byte_en[1] ? req_rdata_in[15:8]  : 0;
+      req_rdata[23:16] = mctrl_req_byte_en[2] ? req_rdata_in[23:16] : 0;
+      req_rdata[31:24] = mctrl_req_byte_en[3] ? req_rdata_in[31:24] : 0;
+   end
+
+   // 取指公操作的字序（与 mcode_srcs/00-0-ifetch-public-operate-nop 一致）：
+   //   mpc0 等缓冲 + 写 IR / mpc1 pc+=4
+   localparam [11:0] IF_LAST_MPC = 12'd1;   // 最后一字：pc+=4，也是调试停机点
+
+   // 微码入口表的数据源（din）：
+   //   取指公操作**最后一字**那一拍，IR 正在被写（ir_we 同拍生效），拿 id_opcode
+   //   会译码到**上一条指令**；所以这一拍直接取**指令缓冲里的字**的低 8 位。
+   //   缓冲字在弹出后仍保持到下一次取指完成（≥4 拍余量），完全够。
+   //   其余拍照旧用 IR 的译码（指令体都靠它）。
+   wire [7:0] mc_din = (mc_mpc == IF_LAST_MPC) ? pref_data[7:0] : id_opcode;
+
    //micro prgram controller
+   //  取指预取后，总线 done 要按**仲裁归属**门控：预取事务的 done 不能推进微码。
    wire [7:0]	    mc_wait_signals = {          
-						 1'b0,      //wtype_stop 主动卡死
-						 3'b0,      //rsv
-						 alu_done,  //alu done
-						 req_done,  //总线设备工作完成
-						 req_ready, //总线设备就绪
-						 1'b1       //wtype_nowait  
+						 1'b0,        //wtype_stop 主动卡死
+						 2'b0,        //rsv
+						 pref_valid,  //wtype_pref_valid：指令缓冲有字（取指预取）
+						 alu_done,    //alu done
+						 cpu_done,    //本主机的总线事务完成
+						 req_ready,   //总线设备就绪（取指已不走这里，留作通用）
+						 1'b1         //wtype_nowait  
 						 };
 
    //指令执行：1 公操作,取操作码(opcode = 0, step = 0...) 
@@ -223,7 +252,7 @@ module cpu #
 		 .wait_sig_num(mc_wait_signum),
 		 .wait_signals(mc_wait_signals),
 		 .nrst(mctl_nrst), //主动或被动(防卡死)设置为新的opcode
-		 .din(id_opcode),
+		 .din(mc_din),
 		 .ctrl_signal(mc_ctrl_signal),
 		 .opcode(mc_opcode),
 		 .mpc(mc_mpc),
@@ -297,21 +326,95 @@ module cpu #
    assign cpu_pc = pc_next & ~32'h3;
 
    // 取指最后一拍锁存本指令地址：此刻 pc_pointing 尚未自增，正是该指令的地址
+   //   ⚠ 取指公操作是 mpc 0..1（2026-11 取指预取，压到 2 个字）：mpc==0 是
+   //     等缓冲+写 IR 那一拍，下一拍 mpc==1（pc+=4）在它的 posedge 才改 PC。
+   //     这个下标与 mcode_ctrl_v2 的 get_instr_opcode（mpc==1）和 dbg.v 的
+   //     停机点（dbg_mpc==1）是同一组字序，改一处必须全改。
    reg [31:0] past_pc;
    always@(posedge clk)
      if(rst) past_pc <= 0;
      else if (ce) begin
-       if(mc_mpc == 2) past_pc <= pc_pointing;
+       if(mc_mpc == 0) past_pc <= pc_pointing;
      end
    assign dbg_past_pc = past_pc;
    assign dbg_mpc = mc_mpc;
+   assign dbg_req_is_pref = dbg_bus_pref;
+
+   //========================================================================
+   // 取指预取（2026-11，见 rtl-design/instr_prefetch.v）
+   //   flush 判据：
+   //     * 分支/跳转生效：`pc_branch && pc_branch_en`。**中断被接受那一拍也走
+   //       这里** —— 控制器在那拍把控制字强制成 0x2003（abus_sel=isr_entry +
+   //       pc_branch_en），所以 pc_next 天然等于 isr_entry，不需要第二条判据。
+   //     * 调试 SET_PC：pcptr 单独写，pc_next 反映不出来。
+   //     * 停机恢复（ce 的 0→1 沿）：DM 可能在停机期间改过程序内存，缓冲会过时。
+   //       一条"恢复即丢"就够，不需要新增"DM 写了内存"的侧带。
+   //   ⚠ 主机口仲裁在这里面：微码的 req_* 和预取的取指请求共用一根口，
+   //     模块输出才是真正的 req_*（CPU 优先）。
+   //========================================================================
+   reg         ce_q;   // 不门控 ce：停机期间也要走，才能检测恢复沿
+   always@(posedge clk)
+     if (rst) ce_q <= 1'b0;
+     else     ce_q <= ce;
+
+   // 从指令缓冲弹出一个字：**硬布线成"IR 真正被写"这一拍**（pref_pop = ir_we），
+   //   不占微码控制位（bit12 仍空着）。
+   //   ⚠ ir_we 在全微码里**只有取指公操作这一处**用（其余指令都不写 IR），
+   //     所以它等价于"取指公操作的 b0 那一字"，不怕误触发。
+   //   ⚠ 为什么不是"mpc==0"硬布线：b0 可能因为等缓冲而原地停好几拍，那边沿
+   //     会来很多次 —— 缓冲刚取回字的那个 posedge 里 IR 拿到的是**旧值**，
+   //     弹出却会把新字清掉。用 ir_we 这一级（配合模块内部的 buf_valid）就
+   //     天然只落在"IR 真正吃进这个字"的那一拍上：停等期间 buf_valid=0 不弹，
+   //     取回后那一拍 buf_valid=1、IR 同拍吃进新值，两边对齐。
+   wire        pref_pop          = ir_we;
+
+   // ⚠ "分支生效"必须排除取指公操作的最后一字：那一字就是 `end_instruct`
+   //   （pc+=4，靠 alu_op_add + abus_sel_pc + pc_branch_j 实现的），
+   //   它同样会拉起 pc_branch_en。不排除的话**每条指令都会 flush 一次**，
+   //   把刚取回来的下一条指令丢掉、把在途的取指作废 —— 实测 CPI 从 6 掉到 12。
+   //
+   //   ⚠ 判据不能用当前的 `mc_mpc`：**mcode_q（控制字）比 mpc 晚半拍**。
+   //   mpc 在 negedge 更新、控制字在 posedge 采样，于是"控制字是最后一字"的
+   //   整个区间里，mpc 已经先一步变成下一条指令的入口了 —— 用 mc_mpc 判断会
+   //   在最后一字的后半拍误判成"分支生效"（就是这条 bug，症状：每条指令都
+   //   flush 一次，CPI 从 6 掉到 12）。
+   //   所以抓一份"这个控制字对应的 mpc"：它在同一个 posedge 采样，与控制字
+   //   严格对齐。
+   reg [11:0]  mpc_at_ctl;
+   always@(posedge clk) mpc_at_ctl <= mc_mpc;
+   wire        if_last_word   = (mpc_at_ctl == IF_LAST_MPC);
+   //   ⚠ 判据是"取指公操作**自己**的 pc+=4"，也就是"最后一字 且 mctl_nrst=1"。
+   //   **中断的强制字（0x2003）也带 pc_branch_en，而它的 mctl_nrst=0**（它要靠
+   //   nrst=0 把 mpc 打回 0 重新取指）。压到 2 字之后强制字正好落在最后一字上，
+   //   如果只排除"最后一字"就会把**中断**的 flush 一起漏掉 —— ISR 会拿到
+   //   缓冲里那条"fall-through"的旧指令（在途的取指也是按顺序地址发的）。
+   //   现有 tb 没有踩到这一拍（属潜在坑），两字布局下这条判据必须写对。
+   wire        branch_taken   = pc_branch && pc_branch_en
+                                && !(if_last_word && mctl_nrst);
+   wire        pref_flush       = branch_taken | dbg_pc_we | (ce & ~ce_q);
+   wire        pref_flush_pc_en = branch_taken | dbg_pc_we;
+   wire [31:0] pref_flush_pc    = dbg_pc_we ? (dbg_pc_val & ~32'h3)
+                                            : (pc_next & ~32'h3);
+
+   instr_prefetch pref (
+      .clk(clk), .rst(rst), .ce(ce),
+      .flush(pref_flush), .flush_pc_en(pref_flush_pc_en), .flush_pc(pref_flush_pc),
+      .pref_valid(pref_valid), .pref_data(pref_data), .pref_pop(pref_pop),
+      .cpu_want(mctrl_req_valid), .cpu_addr(alu_res), .cpu_wdata(bbus),
+      .cpu_we(mctrl_req_we), .cpu_byte_en(mctrl_req_byte_en),
+      .cpu_done(cpu_done),
+      .req_valid(req_valid), .req_we(req_we), .req_addr(req_addr),
+      .req_wdata(req_wdata), .req_byte_en(req_byte_en),
+      .req_done(req_done), .req_rdata(req_rdata_in),
+      .bus_is_pref(dbg_bus_pref)
+      );
 
    //instruction_register
    instr_reg ir(.clk(clk),
 		.rst(rst),
 		.ce(ce),
 		.we(ir_we),
-		.din(req_rdata),
+		.din(pref_data),
 		.instruct_out(ir_instruct_out)
 		);
 
@@ -541,12 +644,10 @@ module cpu #
      end
    
    //MA stage
-   
-   //内存总线的请求地址由alu决定
-   assign req_addr = alu_res;
-
-   // 内存总线的写数据由bbus决定
-   assign req_wdata = bbus;
+   //  ⚠ req_addr / req_wdata / req_valid / req_we / req_byte_en 现在**由上面的
+   //    instr_prefetch 仲裁器驱动**（取指预取和微码共用同一根主机口，CPU 优先）。
+   //    微码侧仍然只是"我想发一笔事务"（mctrl_req_*），由仲裁器决定什么时候真正
+   //    抬 valid —— 这样数据访存和后台取指不会撞在同一拍上。
 
    wire [3:0] bus_sel[1:0];
    assign bus_sel[0] = abus_sel;

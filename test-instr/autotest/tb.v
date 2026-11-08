@@ -53,7 +53,8 @@ module autotest_tb;
    //   边界判据**不能**用 tbs/cputb.v:10 的 req_ready && step==0 && opcode!=0：
    //   等 ALU 的指令（mul/div）第一字就是 mc_wait_alu_done，mpc 原地保持，
    //   于是 step 恒为 0，那个判据会在整个等待期每拍触发一次。
-   //   这里改用 get_instr_opcode —— 取指公操作最后一行(mpc==4)打出的寄存器
+   //   这里改用 get_instr_opcode —— 取指公操作最后一行(mpc==1)打出的寄存器
+   //   （2026-11 取指预取后 IF 就是 2 个字，见 mcode_srcs/00-0-ifetch-public-operate-nop）
    //   脉冲，每取一条指令恰好一次。
    //   注意边界那拍 pc.pointing 已经指向下一条（取指时就 +4 了），
    //   所以本条的地址 = pc.pointing - 4。
@@ -145,8 +146,9 @@ module autotest_tb;
       if (!rst) begin
          cyc_cnt = cyc_cnt + 1;
          if (ipc_en) begin
-            // 取指公操作占 mpc 0..4（微码里 IF 就是 5 个字），其余都算指令体
-            if (soc.cu.mc.mpc <= 12'd4) if_cyc = if_cyc + 1;
+            // 取指公操作占 mpc 0..1（2026-11 取指预取后是 2 个字：
+            // 等缓冲+写 IR / pc+=4），其余都算指令体
+            if (soc.cu.mc.mpc <= 12'd1) if_cyc = if_cyc + 1;
             else                        body_cyc = body_cyc + 1;
          end
          if (ipc_en && ifetch_bnd) begin

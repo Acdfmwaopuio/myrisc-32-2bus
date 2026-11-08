@@ -32,6 +32,8 @@ RTL_SRCS=(
   "$ROOT/rtl-design/pcptr.v"
   "$ROOT/rtl-design/cpu_2bus_ver.v"
   "$ROOT/rtl-design/instr_reg.v"
+  # 取指预取引擎（2026-11）：CPU 的取指公操作改成"等缓冲 + 搬 IR"，见该文件头
+  "$ROOT/rtl-design/instr_prefetch.v"
   "$ROOT/rtl-design/rf_ram_2r1w.v"
   "$ROOT/rtl-design/regf.v"
   "$ROOT/rtl-design/mcode_ctrl_v2.v"

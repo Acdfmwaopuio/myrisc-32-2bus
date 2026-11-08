@@ -589,33 +589,40 @@ regf rf(
 这与现有仿真调试器 `jmp` 命令"force PC + 清 `mc.step`/`opcode`"是同一套语义，
 只是从 `force` 变成了 RTL 端口。
 
-### 3.5 单步语义与停机点：钉在 `mpc == 4`
+### 3.5 单步语义与停机点：钉在 `mpc == 1`
 
 `tbs/debugger-v2/tb.v` 里"吐一个时钟"的做法在硬件上要重新定义，因为硬件有总线等待。
 
 #### 先确定唯一的"安全停机点"：取指公操作的最后一行
 
-微码的取指公操作是 5 行（`mcode_srcs/00-0-ifetch-public-operate-nop`，占 `mpc 0..4`）。
-`mpc == 4` 那行是 `mctl_nrst & end_instruct`，展开后**不含 `req_valid`** ⇒ 那一拍总线是闲的。
-而所有指令的入口地址（`rtl-design/data/oem.hex` 里非零值最小是 `0x5`）都 ≥ 5，
-所以 **`mpc == 4` 是每取一条指令恰好一次、且绝不出现在指令体里的边界**。
+微码的取指公操作是 **2 行**（`mcode_srcs/00-0-ifetch-public-operate-nop`，占 `mpc 0..1`，
+2026-11 取指预取之后取指令不再由微码发总线事务）：
+`mpc == 0` 等指令缓冲 + 写 IR，`mpc == 1` 是 `mctl_nrst & end_instruct`（pc += 4）。
+而所有指令的入口地址（`rtl-design/data/oem.hex` 里非零值最小是 `0x2`）都 ≥ 2，
+所以 **`mpc == 1` 是每取一条指令恰好一次、且绝不出现在指令体里的边界**。
+
+⚠ 与旧版的差别（取指预取之前 IF 是 4~5 行、停机点钉在 `mpc == 3/4`）：
+**那一拍 CPU 仍然不驱动 `req_valid`，但总线上可能正有一笔"取指预取"事务在飞**。
+这不会坏事：DM 拉停时 `h0` 的 mux 切到 DM，CPU 侧的 valid 直接撤掉，适配器按
+"等主机撤 valid"正常收尾；DM 自己的总线状态机本来就要求"先看到 `req_ready` 再抬 valid"。
+CPU 的预取 FSM 在 `ce=0` 期间被打回空闲，恢复时 flush，见 `rtl-design/instr_prefetch.v`。
 
 ```
-negedge T      : mpc <= 4                 （mcode[3] 等 req_ready 满足）
-[T, T+0.5)     : mpc == 4，req_valid == 0，总线空闲
-posedge T+0.5  : ctrl_signal <= mcode[4]；get_instr_opcode <= 1；opcode <= din
-                 ★ DM 在这一拍**组合**采到 mpc == 4 → 抬起停机
+negedge T      : mpc <= 1                 （mcode[0] 的 pref_valid 满足）
+[T, T+0.5)     : mpc == 1，CPU 的 req_valid == 0
+posedge T+0.5  : ctrl_signal <= mcode[1]；get_instr_opcode <= 1；opcode <= din
+                 ★ DM 在这一拍**组合**采到 mpc == 1 → 抬起停机
 negedge T+1    : ★ 被吃掉 ★（本该 pc += 4 且 mpc <= entry）
 ```
 
-停机状态：`PC == addr(N)`（**还没 +4**）、`CUR_PC == addr(N)`、`mpc == 4`、
-`opcode == N 的 opcode`、`req_valid == 0`。
+停机状态：`PC == addr(N)`（**还没 +4**）、`CUR_PC == addr(N)`、`mpc == 1`、
+`opcode == N 的 opcode`、IR 里是本条指令。
 
-**PC 正好指向"即将执行的那条指令"，总线干净，且停在指令边界上** —— 三个性质一次到位，
+**PC 正好指向"即将执行的那条指令"，且停在指令边界上** —— 两个性质一次到位，
 而且是零延迟得到的（DM 在同一个 posedge 做决定，只需半个时钟周期的余量，
 27MHz 下 18.5ns，比较器 + 寄存器 + 或门总共几 ns）。
 
-⚠ **实现上的坑，先写下来**：比较器必须直接用**组合**的 `mc_mpc == 4`，
+⚠ **实现上的坑，先写下来**：比较器必须直接用**组合**的 `mc_mpc == 1`，
 **不能用 `get_instr_opcode`**。后者是寄存器，在上述 `posedge T+0.5` 才置 1，
 而 DM 恰好在同一拍采样，只能看到旧值 0 —— 用它就会晚半拍，等 `negedge T+1` 过去才停，
 那时 PC 已经 +4、`mpc` 已经跳到 `entry`，停机状态就变成"PC 指向下一条、却停在指令中间"，
@@ -626,8 +633,8 @@ negedge T+1    : ★ 被吃掉 ★（本该 pc += 4 且 mpc <= entry）
 | 动作 | 停机点 | 总线 |
 |------|--------|------|
 | `HALT`（异步，现状） | 任意半周期，状态自洽 | **可能停在总线忙的微步上** |
-| `HALT flags[0]=1`（同步） | 跑到下一个 `mpc == 4` 再停 | 保证空闲 |
-| 断点 / `STEP_INST` | `mpc == 4`（天然同步） | 保证空闲 |
+| `HALT flags[0]=1`（同步） | 跑到下一个 `mpc == 1` 再停 | 保证空闲 |
+| 断点 / `STEP_INST` | `mpc == 1`（天然同步） | 保证空闲 |
 
 异步 `HALT` 仍有价值 —— 想抓"卡在等总线"的现场时，恰恰要停在忙的时候 ——
 但**日常应该用同步的**，它的停机状态可复现、可比较。
@@ -638,13 +645,13 @@ negedge T+1    : ★ 被吃掉 ★（本该 pc += 4 且 mpc <= entry）
 |------|------|---------|
 | `STEP_CYCLE n` | 放开 `ce` 走 n 个时钟 | 计数器 |
 | `STEP_MICRO n` | 每条微指令走完（`mpc` 前进 n 格，含等待总线/ALU 的周期） | 锁存 `mpc`，放开直到 `mpc != latched` |
-| `STEP_INST n` | 每条指令走完（第 n 次 `mpc == 4`） | 放开直到 `mpc == 4` |
+| `STEP_INST n` | 每条指令走完（第 n 次 `mpc == 1`） | 放开直到 `mpc == 1` |
 
 - **`STEP_INST` 的判据不是文档早先设想的 `inst_done`。** 原方案用
   "`!mctl_nrst && mpc != 0`"（每条指令最后一个微码字都把 `mctl_nrst` 拉低）表示"一条指令结束"。
-  它能用，但停点落在指令末尾，而**断点和 `RUN_UNTIL` 只能落在 `mpc == 4`**；
+  它能用，但停点落在指令末尾，而**断点和 `RUN_UNTIL` 只能落在 `mpc == 1`**；
   两处不一致的话，`CONT` 到断点、`STEP_INST`、step over 会得到三种不同的机器状态。
-  统一到 `mpc == 4` 之后三者收敛到同一个状态，而且这个状态的总线空闲是微码**明确约定**的
+  统一到 `mpc == 1` 之后三者收敛到同一个状态，而且这个状态的总线空闲是微码**明确约定**的
   （`00-0-ifetch-public-operate-nop` 里那句"约定取指令结束时内存状态必须是 ready"），
   指令末尾则没有这个保证（`lw`/`sw` 的最后一个微码字可能正是一笔总线事务）。
   `tbs`/IPC 表用的 `soc.cu.mc.get_instr_opcode` 是同一个事件的寄存器版，语义对得上。
@@ -711,17 +718,17 @@ assign dbg_trap = (wait_sig_num == wtype_dbg);
 #### 硬件断点：4 个槽，可配 PC / 数据写 / 数据读
 
 ```verilog
-bp_hit[i] = bp_en[i] && (bp_type[i] == PC) && (mc_mpc == 4) && (past_pc == bp_addr[i])
+bp_hit[i] = bp_en[i] && (bp_type[i] == PC) && (mc_mpc == 1) && (past_pc == bp_addr[i])
           || bp_en[i] && (bp_type[i] != PC) && cpu_req_valid
              && (bp_type[i] == WRITE ? cpu_req_we : !cpu_req_we)
              && (cpu_req_addr == bp_addr[i]);
 ```
 
 - **PC 断点用 `past_pc` 而不是 `pc_pointing`**：`past_pc` 就是"当前这条指令的地址"
-  （在 `mc_mpc == 3` 锁存），`pc_pointing` 在 `mpc == 4` 时已经 +4。用 `past_pc`
+  （在 `mc_mpc == 0` 锁存），`pc_pointing` 在 `mpc == 1` 时已经 +4。用 `past_pc`
   才能表达"停在地址 X 这条指令执行之前"。
 - **天然不会立刻重复命中**：命中后主机 `RESUME`，`past_pc` 仍是 `bp_addr`，
-  但比较只在**下一个** `mc_mpc == 4` 发生，那时 `past_pc` 已经是下一条指令了。
+  但比较只在**下一个** `mc_mpc == 1` 发生，那时 `past_pc` 已经是下一条指令了。
   自环（`j self`）例外，兜底做法是"暂停该槽 → `STEP_INST` 一次 → 恢复该槽 → 继续"，
   四步全是已有原语。`RESUME` 之后主机也可以直接走这条路径，行为最一致。
 - **数据 watchpoint 只能"命中后停"**：存已经在本拍写进 RAM 了。
@@ -937,7 +944,7 @@ P0–P2 是"能用"（P0/P2 已通，P1 只差状态导出），P3–P4 是核�
 |------|------|------|------|
 | **P3.0** | **停机机制换时钟使能**（§3.1b）：加 `ce`、撤门控时钟与 `BUFG` | 无 | ✅ IPC 表逐字节不变；12 支 `run_*.sh` / `dbg-sim` 全过 |
 | **P3.1** | `ID` / `STAT` + 侧带状态口 + `REG_READ` / `REG_DUMP` + `BURST_R` | P3.0 | ✅ 仿真：`REGDMP` 的 16 个字与逐个 `REG_READ` 逐位相同；`BURST_R` 载荷 + 尾 `{status,sum}` 全对（[66]/[67]） |
-| **P3.2** | 4 槽断点 + `STEP`（三粒度）+ `RUN_UNTIL` + 异步事件 + 看门狗 + 打断 | P3.1 | ✅ 仿真：断点停在 PC=0 / `mpc==4`（[70]–[73]）；`STEP_INST 1` 后 `CUR_PC` 正好 0x4（[74]/[75]）；看门狗（[88]）与 `ABORT`（[92]）都能停 |
+| **P3.2** | 4 槽断点 + `STEP`（三粒度）+ `RUN_UNTIL` + 异步事件 + 看门狗 + 打断 | P3.1 | ✅ 仿真：断点停在 PC=0 / `mpc==1`（[70]–[73]）；`STEP_INST 1` 后 `CUR_PC` 正好 0x4（[74]/[75]）；看门狗（[88]）与 `ABORT`（[92]）都能停 |
 | **P3.3** | 数据 watchpoint | P3.2 | ✅ 仿真：`SET_PC` 到那条 `sw`，写 `0xFFFF_F800` 命中 `WP_WRITE`（[84]）。微码断点（§3.6）仍未做 |
 | **P3.4** | `REG_WRITE` / `SET_PC`（逐元件 `ce` 精确落笔，§3.4） | P3.0 | ✅ 仿真：写 r5 后读回、邻居 `r6` 不变（[60]–[62]）；写 r0 / PC 窗回 `RDONLY`（[63]/[64]）；`SET_PC` 后 `PC=4` 且 `mpc=0`（[79]–[81]） |
 
@@ -1069,7 +1076,7 @@ P3.4 更是**根本做不到**（§3.1b 第 3 条）。顺序反过来会白做�
 > 用"**soc 里的主机口 mux**"让调试模块在 CPU 停住时当第二主机去读写 RAM、下载程序；
 > 用"**可写微码 BSRAM**"把微码变成可热更新的固件层；
 > 用"**专用侧带状态口**"（`regf` 的 `regA/regV` + 32 选 1 mux）把 PC/寄存器/微地址一次读出来；
-> 用"**把停机点钉在 `mpc == 4`**"这一条，让断点、单步、`RUN_UNTIL` 收敛到同一个
+> 用"**把停机点钉在 `mpc == 1`**"这一条，让断点、单步、`RUN_UNTIL` 收敛到同一个
 > 总线干净、PC 指向"即将执行的指令"的状态；
 > 再用一条**带校验和与整条重传的 UART 帧协议**（事件用 `status ≥ 0x80` 区分）把这些串到主机上。
 > 最小闭环（停机 → 流式下载程序到 RAM → 复位重跑）已经落地并在仿真里端到端验过

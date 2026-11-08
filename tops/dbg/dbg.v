@@ -129,6 +129,9 @@ module dbg
     input              cpu_req_we,
     input       [31:0] cpu_req_addr,
     input       [31:0] cpu_req_wdata,
+    // 当前这笔总线事务是**取指预取**（2026-11）：CPU 后台取指令也走同一个主机口，
+    //   watchpoint 必须把它排除，否则"程序读了 Y"会被预取的顺序读误触发。
+    input              cpu_req_is_pref,
     // 写口：单拍脉冲
     output reg         dbg_rf_we,
     output reg  [3:0]  dbg_rf_wa,
@@ -447,12 +450,18 @@ module dbg
 
    //========================================================================
    // 断点比较（组合）
-   //   ⚠ PC 断点必须用**组合的 `dbg_mpc == 4`**，不能用 get_instr_opcode：
+   //   ⚠ PC 断点必须用**组合的 `dbg_mpc == 1`**，不能用 get_instr_opcode：
    //     后者是寄存器，在 DM 采样它的**同一拍**才置 1，DM 只能看到旧值 0 ——
    //     用它就会晚半拍，那时 PC 已经 +4、mpc 已经跳到 entry，
    //     停机状态变成"PC 指向下一条却停在指令中间"，显示出来的 PC 全是错的。
+   //   ⚠ 2026-11 取指预取把取指公操作压到 2 个字（mpc 0..1），停机点跟着挪到 1。
+   //     字序见 mcode_srcs/00-0-ifetch-public-operate-nop。
    //========================================================================
-   wire       pc_bnd = (dbg_mpc == 12'd3);
+   wire       pc_bnd = (dbg_mpc == 12'd1);
+
+   // watchpoint 只看**程序发起**的访存：取指预取是后台的顺序读，不是程序行为
+   //   （2026-11 取指预取；cpu_req_is_pref 由 CPU 的仲裁器给出）。
+   wire       cpu_req_is_mem = cpu_req_valid && !cpu_req_is_pref;
 
    wire [3:0] bp_match;      // 各槽当前是否匹配（watchpoint 还要看 wp_armed）
    wire [3:0] wp_match;      // 只看 watchpoint 的原始匹配（用于重新武装）
@@ -461,35 +470,35 @@ module dbg
 
    assign bp_match[0] = bp_en[0] && ((bp_type[0] == BP_PC)
                        ? (pc_bnd && (dbg_past_pc == bp_addr[0]))
-                       : (wp_armed && cpu_req_valid &&
+                       : (wp_armed && cpu_req_is_mem &&
                           (bp_type[0] == BP_WR ? cpu_req_we : !cpu_req_we) &&
                           (cpu_req_addr == bp_addr[0])));
    assign bp_match[1] = bp_en[1] && ((bp_type[1] == BP_PC)
                        ? (pc_bnd && (dbg_past_pc == bp_addr[1]))
-                       : (wp_armed && cpu_req_valid &&
+                       : (wp_armed && cpu_req_is_mem &&
                           (bp_type[1] == BP_WR ? cpu_req_we : !cpu_req_we) &&
                           (cpu_req_addr == bp_addr[1])));
    assign bp_match[2] = bp_en[2] && ((bp_type[2] == BP_PC)
                        ? (pc_bnd && (dbg_past_pc == bp_addr[2]))
-                       : (wp_armed && cpu_req_valid &&
+                       : (wp_armed && cpu_req_is_mem &&
                           (bp_type[2] == BP_WR ? cpu_req_we : !cpu_req_we) &&
                           (cpu_req_addr == bp_addr[2])));
    assign bp_match[3] = bp_en[3] && ((bp_type[3] == BP_PC)
                        ? (pc_bnd && (dbg_past_pc == bp_addr[3]))
-                       : (wp_armed && cpu_req_valid &&
+                       : (wp_armed && cpu_req_is_mem &&
                           (bp_type[3] == BP_WR ? cpu_req_we : !cpu_req_we) &&
                           (cpu_req_addr == bp_addr[3])));
 
-   assign wp_match[0] = bp_en[0] && (bp_type[0] != BP_PC) && cpu_req_valid &&
+   assign wp_match[0] = bp_en[0] && (bp_type[0] != BP_PC) && cpu_req_is_mem &&
                         (bp_type[0] == BP_WR ? cpu_req_we : !cpu_req_we) &&
                         (cpu_req_addr == bp_addr[0]);
-   assign wp_match[1] = bp_en[1] && (bp_type[1] != BP_PC) && cpu_req_valid &&
+   assign wp_match[1] = bp_en[1] && (bp_type[1] != BP_PC) && cpu_req_is_mem &&
                         (bp_type[1] == BP_WR ? cpu_req_we : !cpu_req_we) &&
                         (cpu_req_addr == bp_addr[1]);
-   assign wp_match[2] = bp_en[2] && (bp_type[2] != BP_PC) && cpu_req_valid &&
+   assign wp_match[2] = bp_en[2] && (bp_type[2] != BP_PC) && cpu_req_is_mem &&
                         (bp_type[2] == BP_WR ? cpu_req_we : !cpu_req_we) &&
                         (cpu_req_addr == bp_addr[2]);
-   assign wp_match[3] = bp_en[3] && (bp_type[3] != BP_PC) && cpu_req_valid &&
+   assign wp_match[3] = bp_en[3] && (bp_type[3] != BP_PC) && cpu_req_is_mem &&
                         (bp_type[3] == BP_WR ? cpu_req_we : !cpu_req_we) &&
                         (cpu_req_addr == bp_addr[3]);
    wire wp_any = |wp_match;

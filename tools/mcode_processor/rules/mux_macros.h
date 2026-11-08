@@ -101,6 +101,9 @@
 #define mc_wait_req_done  "mc_wait_signum[1]"
 #define mc_wait_alu_done  "mc_wait_signum[1] & mc_wait_signum[0]"
 #define mc_wait_stop      "mc_wait_signum[2] & mc_wait_signum[1] & mc_wait_signum[0]"
+// wait 码 4 = 3'b100：等「指令缓冲有字」。纯 CPU 内部信号，不碰总线
+//   （取指已经由 instr_prefetch 在后台完成，见 cpu_2bus_ver.v 的 mc_wait_signals）。
+#define mc_wait_pref_valid "mc_wait_signum[2]"
 
 #define mc_op_sel_rst ""
 #define mc_op_sel_id  "mctl_nrst"

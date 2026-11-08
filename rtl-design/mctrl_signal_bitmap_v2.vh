@@ -8,16 +8,20 @@ assign                   bbus_sel        = mctrl_signal[7:4];
 assign                   alu_operate     = mctrl_signal[11:8];
 
 // 分支控制 
-//  bit 12 现在**空着**。履历：旧 pc_fw_en（2026-10-11 删）→ 2026-10 回收成
-//  `alu_operate[4]`（为了 sext8/sext16 的 16/17 码）→ 2026-10-18 ALU 收回
-//  4 bit（腾码方式见 alu.v 头注释），bit12 重新空出，留给以后的功能。
+//  bit 12 仍然**空着**。（履历：旧 pc_fw_en（2026-10-11 删）→ 2026-10 回收成
+//  `alu_operate[4]` → 2026-10-18 ALU 收回 4 bit → 2026-11 取指预取时**没有**用它：
+//  "从指令缓冲弹出一个字"硬布线在 `ir_we` 那一拍（cpu_2bus_ver.v 的
+//  pref_pop = ir_we），不占微码位。腾码留给以后真需要"每条微指令一个语义"的功能。）
 wire                     pc_branch_en    = mctrl_signal[13];
 wire [2:0]               pc_branch_type  = mctrl_signal[16:14];
 
 // 存储器接口 
-assign                   req_valid       = mctrl_signal[17];
-assign                   req_we          = mctrl_signal[18];
-assign                   req_byte_en     = mctrl_signal[22:19];
+//   ⚠ 这三根是**微码侧**的"我想发一笔总线事务"，不是模块的输出 req_*。
+//     输出的那三根由 instr_prefetch 里的仲裁器给出（CPU 优先，见 cpu_2bus_ver.v
+//     的「主机口仲裁」一节）—— 取指预取也要用这同一根主机口。
+wire                     mctrl_req_valid   = mctrl_signal[17];
+wire                     mctrl_req_we      = mctrl_signal[18];
+wire [data_bytes - 1:0]  mctrl_req_byte_en = mctrl_signal[22:19];
 
 // 寄存器写回 
 wire                     rf_we           = mctrl_signal[23];
