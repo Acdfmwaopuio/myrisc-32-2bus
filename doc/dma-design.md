@@ -768,6 +768,21 @@ dma_ctrl (主机口 1) ───────────────────
   即定时器的两个通道**借用了 exti[0]/exti[1] 这两条线**（线与，不是独占）。
   代价：中断号 0/1 不再能区分来源，ISR 要读 `intr_ctrl` 的挂起位或定时器的
   STATUS；好处是不占新中断号、exti 那条老路原样保留（定时器不使能时 irq 恒 0）。
+- UART **发送完成**（`tx_empty` 的上升沿）也走了同一条"借 exti"的路
+  （**已落地**）：`exti[2..4]` 在 `pico_dbg_top`/`pico_top` 里都硬接 `5'b0`，
+  所以把事件**线与**到 `exti[4]`，**irq4**（ISR 表项 `0xFFFF_F030`）：
+
+  ```verilog
+  assign nb_irq_lines = {dma_irq, uc1_tx_ready,
+                         uc1_rx_req, exti[4] | uc1_tx_done_evt,
+                         exti[3:2],
+                         exti[1] | timer_irq1,
+                         exti[0] | timer_irq0};
+  ```
+
+  `uc1_tx_done_evt = uc1_tx_empty & ~uc1_tx_empty_q`（1 拍脉冲，q 复位 1）：
+  送脉冲而不是电平，是因为 `tx_empty` 空闲时恒 1，电平中断会一清就重触发。
+  细节与两条使用约束（关中断时事件会丢、与 exti[4] 线与）见 `agent/USART.md` §6。
 - **流控请求的 mux（Q7）—— ⬜ 还没做**（属 P3）。做法是把 `soc_v2.v` 里的
   `uc1_rx_req` / `uc1_tx_ready`（`uart_dev` 已经在输出，目前只接到中断线上）
   按 `DREQ` 寄存器选一个送给 `dma_ctrl.dreq`。⚠ 但 `dma_ctrl.v` 目前**根本没有

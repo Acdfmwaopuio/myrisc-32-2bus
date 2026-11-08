@@ -32,7 +32,7 @@
  *                           读 = 从 RX FIFO 取一个
  *     +0x04 DIV   [-0xBFC]  位周期 = DIV + 1 个 clk
  *     +0x08 STAT  [-0xBF8]  [0]tx_ready(TX FIFO 未满) [1]rx_req [2]tx_busy
- *                            [3]rx_full [4]rx_empty
+ *                            [3]rx_full [4]rx_empty [5]tx_empty(全部发完)
  *
  *   ⚠ `tx_ready` 现在表示 **TX FIFO 未满**，不再是"串口空闲"。TX FIFO 有
  *     2047 字节缓冲：`uart_putc` 写进去就返回，连续发送时基本不用等串口发完，
@@ -84,6 +84,9 @@
 #define UART_TX_BUSY  4u	/* bit2：正在发一帧（FIFO 里可能还有排队的） */
 #define UART_RX_FULL  8u	/* bit3：RX FIFO 满 */
 #define UART_RX_EMPTY 16u	/* bit4：RX FIFO 空 */
+#define UART_TX_EMPTY 32u	/* bit5：TX FIFO 空 **且** 发送器空闲 = 全部发完。
+				   和 tx_ready 不同：发送过程中 tx_ready 仍是 1，
+				   本位要等最后一个字节的停止位发完才置 1。 */
 
 /* 本板 27MHz 直连下的 115200。换时钟/波特率就覆盖它。 */
 #ifndef UART_DIV_DEFAULT

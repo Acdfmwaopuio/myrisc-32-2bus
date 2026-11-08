@@ -54,7 +54,7 @@ module uart_dev_tb;
    wire        tx;
    wire        rx = loopback ? tx : 1'b1;
 
-   wire        rx_req, tx_ready, baud_clk;
+   wire        rx_req, tx_ready, tx_empty, baud_clk;
 
    uart_dev dut
      (
@@ -64,6 +64,7 @@ module uart_dev_tb;
       .req_ready(ready), .req_done(done),
       .tx(tx), .rx(rx),
       .rx_req(rx_req), .tx_ready(tx_ready),
+      .tx_empty(tx_empty),
       .baud_clk(baud_clk)
       );
 
@@ -158,6 +159,15 @@ module uart_dev_tb;
          wait_rx(maxc);
       end
    endtask
+
+   //========================================================================
+   // TC10 用的监视器：TX FIFO 非空（还有排队字节）时 tx_empty 必须为 0。
+   // 白盒看 dut.tx_fifo_empty —— 这是"两帧之间 busy 会有一拍为 0"那条坑的守门人。
+   reg watch_txempty = 1'b0;
+   reg early_txempty = 1'b0;
+   always @(negedge clk)
+     if (watch_txempty && !dut.tx_fifo_empty && tx_empty)
+       early_txempty <= 1'b1;
 
    //========================================================================
    integer k, w;
@@ -314,6 +324,47 @@ module uart_dev_tb;
          tmo = tmo + 1;
       end
       chk("txfull.recover", rdv[0] === 1'b1, "排走一个字节后 tx_ready 恢复 1");
+
+      //--------------------------------------------------------------------
+      $display("-- TC10 tx_empty（STAT[5]）：全部发完才为 1 --");
+      // TC7/TC9 结束时 TX FIFO 里还排着上千个字节。先等它排空（DIV=1，一帧 20 拍）。
+      // ⚠ 这一条正是"不能只看 tx_busy"的证据：FIFO 里还有排队字节时，tx_busy
+      //   在两帧之间有一拍为 0；tx_empty 必须是 fifo_empty && !busy。
+      loopback = 1'b0;
+      wr(R_DIV, 32'd1);
+      tmo = 0;
+      while ((rdv[5] !== 1'b1) && (tmo < 200000)) begin
+         rd(R_STAT);
+         tmo = tmo + 1;
+      end
+      chk("txempty.idle", rdv[5] === 1'b1, "排空后 STAT[5]=1");
+      chk("txempty.port", tx_empty === 1'b1, "端口 tx_empty 与 STAT[5] 一致");
+      chk("txempty.idle2", rdv[2] === 1'b0 && rdv[0] === 1'b1,
+          "空闲时 tx_busy=0 且 tx_ready=1");
+
+      // 写一个字节：发送期间 tx_empty 必须落 0，发完再回 1。
+      wr(R_DATA, 32'h5A);
+      tmo = 0;
+      while ((rdv[2] !== 1'b1) && (tmo < 200)) begin rd(R_STAT); tmo = tmo + 1; end
+      chk("txempty.sending", rdv[5] === 1'b0 && rdv[2] === 1'b1,
+          "发送中 STAT[5]=0 且 tx_busy=1");
+      tmo = 0;
+      while ((rdv[5] !== 1'b1) && (tmo < 2000)) begin rd(R_STAT); tmo = tmo + 1; end
+      chk("txempty.again", rdv[5] === 1'b1 && rdv[2] === 1'b0,
+          "发完后 STAT[5] 回到 1 且 tx_busy=0");
+
+      // 连写 3 个字节：期间只要 TX FIFO 非空，tx_empty 就不许为 1
+      // （两帧之间那一拍 tx_busy=0 是历史踩过的坑，这条守着它）。
+      early_txempty = 1'b0;
+      watch_txempty = 1'b1;
+      wr(R_DATA, 32'h11);
+      wr(R_DATA, 32'h22);
+      wr(R_DATA, 32'h33);
+      tmo = 0;
+      while ((rdv[5] !== 1'b1) && (tmo < 2000)) begin rd(R_STAT); tmo = tmo + 1; end
+      watch_txempty = 1'b0;
+      chk("txempty.noearly", early_txempty === 1'b0 && rdv[5] === 1'b1,
+          "FIFO 有排队字节时 tx_empty 不会提前为 1");
 
       //--------------------------------------------------------------------
       if (nfail == 0)

@@ -40,14 +40,19 @@
 //=============================================================================
 // 中断号（位号 = intr_ctrl 的 irq_lines 位，接线见 soc_v2.v 文件末）
 //=============================================================================
-//   ⚠ 0 / 1 是**共用**的：片上定时器通道 0/1 和外部 exti[0]/exti[1] 并在一起。
+//   ⚠ 0 / 1 / 4 是**共用**的（线与，不是独占）：
+//     0/1 = 外部 exti[0]/exti[1] | 片上定时器通道 0/1
+//     4   = 外部 exti[4] | UART 的"发送排空"事件（tx_empty 的上升沿脉冲）
+//   共用中断号不再能区分来源：ISR 要读外设自己的状态（定时器 STATUS / UART STAT）。
 #define IRQ_TIMER0      0	// exti[0] | timer_irq0
 #define IRQ_TIMER1      1	// exti[1] | timer_irq1
 #define IRQ_EXTI2       2
 #define IRQ_EXTI3       3
-#define IRQ_EXTI4       4
-#define IRQ_UART1_RX    5
-#define IRQ_UART1_TX    6
+#define IRQ_EXTI4       4	// ⚠ 与 IRQ_UART1_TX_DONE 同一根线（线与）
+#define IRQ_UART1_TX_DONE 4	// exti[4] | UART tx_empty 上升沿 = "发送完成"
+#define IRQ_UART1_RX    5	// rx_req（有数据可读）
+#define IRQ_UART1_TX    6	// tx_ready（TX FIFO 未满）—— 电平几乎恒 1，
+				// **别**当"发送完成"用，那个看 IRQ_UART1_TX_DONE
 #define IRQ_DMA         7
 
 #define IRQ_BIT(n)  (1u << (n))

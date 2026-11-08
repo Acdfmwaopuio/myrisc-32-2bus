@@ -10,7 +10,8 @@
 //     自己按帧取，CPU 不用逐字节等 `tx_ready`；写满时仍丢弃（与 RX 同一策略）。
 //     `tx_ready` 因此从 `~tx_busy` 变成 `~tx_fifo_full`（语义仍是"可以写 DATA"）；
 //   * 保留 `rx_req` / `tx_ready`：中断聚合与 DMA 流控（doc/dma-design.md §7.9）
-//     都指着它们。
+//     都指着它们；另外输出 `tx_empty`（TX FIFO 空 **且** 发送器空闲），
+//     给"发送完成"事件用（STAT[5] 同源；soc_v2 把它做成 irq4 的上跳沿脉冲）。
 //
 //=============================================================================
 // 为什么波特率做成**寄存器**而不是 parameter
@@ -44,7 +45,7 @@
 //                        读 = 从 RX FIFO 取一个字节（空则读回 0）
 //   +0x04  DIV    [15:0] 波特分频，位周期 = DIV+1 个 clk          复位 116
 //   +0x08  STAT   [0]tx_ready(TX FIFO 未满) [1]rx_req(有数据可读) [2]tx_busy
-//                 [3]rx_full [4]rx_empty                        只读
+//                 [3]rx_full [4]rx_empty [5]tx_empty(全发完)      只读
 //   +0x0C  保留（读回 0）
 //
 // ⚠ 与旧 usart 的寄存器布局**不兼容**：旧的是 "+0=data，+1=cfg(clk_sw)"、
@@ -82,7 +83,12 @@ module uart_dev
 
    // ---- 给中断 / DMA 流控用的两态 ----
    output wire	     rx_req,		// RX FIFO 非空 = 可以读
-   output wire	     tx_ready,		// TX 空闲 = 可以写
+   output wire	     tx_ready,		// TX FIFO 未满 = 可以写
+
+   // ---- 发送完成（电平）：TX FIFO 空 且 发送器不在发 ----
+   //   注意它和 tx_ready 不是一回事：tx_ready 在发送过程中也是 1（FIFO 有空间），
+   //   tx_empty 要等最后一个字节的停止位发完才变 1。
+   output wire	     tx_empty,
 
    // ---- 位时钟输出（周期 = 位周期）----
    //   给"一个时钟一位"那种串口模型当位时钟用，比如
@@ -189,7 +195,8 @@ module uart_dev
 
 		   {1'b1, R_DIV}:  div       <= req_wdata[15:0];
 		   {1'b0, R_DIV}:  rdata_lat <= {16'h0, div};
-		   {1'b0, R_STAT}: rdata_lat <= {27'h0, rx_fifo_empty, rx_fifo_full,
+		   {1'b0, R_STAT}: rdata_lat <= {26'h0, tx_empty,
+						 rx_fifo_empty, rx_fifo_full,
 						 tx_busy, rx_req, tx_ready};
 		   default:        rdata_lat <= 32'h0;	// 写 STAT / 保留偏移：读回 0
 		 endcase
@@ -233,6 +240,11 @@ module uart_dev
 
    // 有空间就能写：不再是"等这一帧发完"
    assign tx_ready = ~tx_fifo_full;
+
+   // 发送完成 = FIFO 空 **且** 发送器空闲。
+   // ⚠ 只用 tx_busy 判断"发完"是错的：FIFO 里还有排队字节时，tx_busy 在
+   //   两帧之间会有一拍为 0。必须把"FIFO 空"一起算进来，否则会提前报完成。
+   assign tx_empty = tx_fifo_empty && !tx_busy;
 
    uart_tx_std_impl utx
      (

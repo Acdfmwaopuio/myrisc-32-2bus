@@ -87,11 +87,12 @@ AUTOTEST RESULT: PASS          # 或 FAIL (...)
 | `uart_dev.v`（`devices/std-uart/`）| 总线从机 + `std-uart` 收发 + RX/TX 两块大 FIFO，**不跑 CPU / 北桥**，tb 直接当总线主机；`rx` 接 `tx` 做环回 | `UART RESULT` |
 | `run_uart.sh` | 编译 `uart_dev_tb.v` + 设备 + FIFO + 两个 std-uart 实现 | — |
 
-23 项：复位值（`DIV=116` / `tx_ready=1` / `rx_empty=1`）、`DIV` 读写回环、
+29 项：复位值（`DIV=116` / `tx_ready=1` / `rx_empty=1`）、`DIV` 读写回环、
 单字节环回（顺带验 TX FIFO 空->非空的首字节）、多字节先入先出（连写不等
 `tx_ready`）、"一次读 = 恰好弹出一个"、发送中 `tx_busy=1` 但 `tx_ready` 仍为 1
 且可继续排队、写满 RX FIFO（2047 可用）、写满 TX FIFO 后 `tx_ready=0` 并恢复、
-保留偏移读回 0。
+保留偏移读回 0、`tx_empty`（STAT[5]：空闲=1 / 发送中=0 / 发完回 1，且 TX FIFO
+还有排队字节时不许提前为 1 —— 专门守着"两帧之间 tx_busy 有一拍为 0"那个坑）。
 
 设备本身的寄存器表和注意事项见 `agent/USART.md`。
 

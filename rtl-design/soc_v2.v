@@ -644,7 +644,7 @@ module myrisc32_soc#
    // 默认不定义 USE_USART 时整个设备被裁掉（常量顶替 + 引脚安全电平）。
    // 裁掉时 uc1_ready/done 恒 1、rdata 恒 0，正好是"永远立刻完成、读回 0"的从机。
 `ifdef USE_USART
-   wire uc1_rx_req, uc1_tx_ready;
+   wire uc1_rx_req, uc1_tx_ready, uc1_tx_empty;
    uart_dev uc1(.clk(clk),
 		.rst(rst),
 		// 面向 CPU 的总线从机口（设备 6）
@@ -659,7 +659,8 @@ module myrisc32_soc#
 		.tx(uart1_tx), .rx(uart1_rx),
 		// 中断 / DMA 流控（北桥汇总成 irq_lines，见文件末尾）
 		.rx_req(uc1_rx_req),
-		.tx_ready(uc1_tx_ready)
+		.tx_ready(uc1_tx_ready),
+		.tx_empty(uc1_tx_empty)
 		// baud_clk（位时钟）**不再引出到 soc 端口**：它是 uart_dev 内部
 		// 的分频结果，只有"一个时钟一位"的仿真模型 virt_term 要它。
 		// 仿真 tb 直接用层次引用 soc.uc1.baud_clk 取，别为它多开一个
@@ -668,7 +669,8 @@ module myrisc32_soc#
 `else
    //条件禁用片上串口：用常量顶替，便于综合整体裁掉
    wire uc1_rx_req   = 1'b0,
-	uc1_tx_ready = 1'b0;
+	uc1_tx_ready = 1'b0,
+	uc1_tx_empty = 1'b0;
    assign uc1_rdata = 32'h0;
    assign uc1_ready = 1'b1;
    assign uc1_done  = 1'b1;
@@ -824,19 +826,40 @@ module myrisc32_soc#
    // 位号 = intr_ctrl 的 irq_lines 位 = 中断号：
    //   0 : exti[0] | timer_irq0      ← 定时器通道 0 并到 irq0
    //   1 : exti[1] | timer_irq1      ← 定时器通道 1 并到 irq1
-   //   2..4 : exti[2..4]             （外部中断输入，原样）
+   //   2..3 : exti[2..3]             （外部中断输入，原样）
+   //   4 : exti[4] | uc1_tx_done_evt ← **UART 发送排空**（tx_empty 的上跳沿脉冲）
    //   5 : uc1_rx_req   6 : uc1_tx_ready   7 : dma_irq
    // {dma_irq, uc1_tx_ready, uc1_rx_req, exti} 本来是 8 位（exti 是 5 位），
-   // 刚好占满，所以定时器只能借 0/1。**DMA 的中断号是 7**，ISR 入口表项在
-   // intr_ctrl 偏移 0x20+4*7 = 0x3C → 绝对地址 0xFFFF_F03C。
+   // 刚好占满，所以定时器只能借 0/1、UART 的"发送完成"只能借 exti[4]。
+   // **DMA 的中断号是 7**，ISR 入口表项在 intr_ctrl 偏移
+   // 0x20+4*7 = 0x3C → 绝对地址 0xFFFF_F03C；UART 发送完成（irq4）的表项在
+   // 0x20+4*4 = 0x30 → 0xFFFF_F030。
    //
-   // ⚠ 0/1 是**线与（OR）**不是独占：exti[0]/exti[1] 原来的用途（板级/MCU 拉高
-   //   制造确定性中断，见 test-instr/autotest/intr_cpu_tb.v）没有丢，定时器只是
-   //   并到同一条线上。代价是**这两个中断号不再能区分来源** —— ISR 要么读
-   //   intr_ctrl 的挂起位、要么读定时器的 STATUS 才能分辨是谁。定时器没使能时
-   //   irq 恒 0，所以不碰定时器的老程序行为一字不变。
+   // ⚠ 0/1/4 都是**线与（OR）**不是独占：exti[n] 原来的用途（板级/MCU 拉高
+   //   制造确定性中断，见 test-instr/autotest/intr_cpu_tb.v）没有丢，定时器/
+   //   UART 只是并到同一条线上。代价是**这几个中断号不再能区分来源** —— ISR
+   //   要么读 intr_ctrl 的挂起位、要么读外设自己的状态才能分辨是谁。
+   //   定时器没使能、UART 没发送时 irq 恒 0，所以不碰它们的老程序一字不变。
+   //
+   // 为什么第 4 位送的是**脉冲**而不是 tx_empty 电平：
+   //   tx_empty 在"没东西发"时恒为 1。如果直接把电平接进来，用 intr_ctrl 的
+   //   **电平触发**模式(默认)会一 W1C 就重新触发 —— 和当年 tx_ready 当 irq 是
+   //   同一个坑。做成 1 拍上升沿脉冲后：
+   //     * 电平模式：挂起一次，W1C 后没有新的沿，不会风暴；
+   //     * 上跳沿模式：等价，也对。
+   //   代价：intr_ctrl 只在 `isr_global_en & isr_en[4]` 都开着时采 irq_lines，
+   //   所以"关着中断时发完的"这次事件会丢 —— 需要可靠判定就用 STAT[5] 轮询。
+   //   复位值取 1（不是 0）：tx_empty 在复位态本来就是 1，取 0 会在上电第一拍
+   //   白送一个假"发送完成"。
+   reg uc1_tx_empty_q;
+   always @(posedge clk)
+     if (rst) uc1_tx_empty_q <= 1'b1;
+     else     uc1_tx_empty_q <= uc1_tx_empty;
+   wire uc1_tx_done_evt = uc1_tx_empty & ~uc1_tx_empty_q;
+
    assign nb_irq_lines = {dma_irq, uc1_tx_ready,
-			  uc1_rx_req, exti[4:2],
+			  uc1_rx_req, exti[4] | uc1_tx_done_evt,
+			  exti[3:2],
 			  exti[1] | timer_irq1,
 			  exti[0] | timer_irq0};
    

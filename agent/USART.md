@@ -52,10 +52,12 @@ devices/fifo/tb.v                    # FIFO 自己的测试台
 | 2 | `tx_busy` | 正在发一帧 |
 | 3 | `rx_full` | FIFO 已满；**此时再收到的字节会被丢弃** |
 | 4 | `rx_empty` | FIFO 为空 |
-| 31:5 | 保留 | 0 |
+| 5 | `tx_empty` | **TX FIFO 空 且 发送器空闲** = 全部发完（发送中 `tx_ready` 仍是 1，本位要等停止位发完） |
+| 31:6 | 保留 | 0 |
 
-**`rx_req` / `tx_ready` 同时输出成端口**，给中断聚合与 DMA 流控用
-（`doc/dma-design.md` §7.9）。它们在 `soc_v2.v` 里被并进 `nb_irq_lines`。
+**`rx_req` / `tx_ready` / `tx_empty` 同时输出成端口**，给中断聚合与 DMA 流控用
+（`doc/dma-design.md` §7.9）。它们在 `soc_v2.v` 里被并进 `nb_irq_lines`；
+`tx_empty` 在 SoC 里被做成"发送排空"事件（irq4），见 §6。
 
 ### 总线时序
 
@@ -179,26 +181,48 @@ tx ──► uart_rx_std_impl ──rx_valid──► RX FIFO ──► 读 DATA
 
 ## 6. 中断与 DMA
 
-`rx_req` / `tx_ready` 在 `soc_v2.v` 里并进中断线：
+`rx_req` / `tx_ready` / `tx_empty` 在 `soc_v2.v` 里并进中断线：
 
 ```verilog
-assign nb_irq_lines = {dma_irq, uc1_tx_ready, uc1_rx_req, exti};
+// irq[7]=dma  irq[6]=tx_ready  irq[5]=rx_req
+// irq[4]=exti[4] | UART 发送排空事件（tx_empty 的上跳沿脉冲）<- "发送完成"
+// irq[3:2]=exti[3:2]  irq[1]=exti[1]|timer1  irq[0]=exti[0]|timer0
+assign nb_irq_lines = {dma_irq, uc1_tx_ready,
+                       uc1_rx_req, exti[4] | uc1_tx_done_evt,
+                       exti[3:2],
+                       exti[1] | timer_irq1,
+                       exti[0] | timer_irq0};
 ```
+
+**发送完成中断 = irq4**（ISR 入口表项 `0xFFFF_F000 + 0x20 + 4*4 = 0xFFFF_F030`）。
+`exti[2..4]` 在本板（`pico_dbg_top` / `pico_top`）都硬接 `5'b0`、此前没人用，
+于是把 UART 的"发送排空"事件**线与**到 `exti[4]` 那条线上，不占新中断号。
+
+`uc1_tx_done_evt` 是 `tx_empty` 的**一拍上升沿脉冲**（`soc_v2.v` 里
+`tx_empty & ~tx_empty_q`，且 `uc1_tx_empty_q` 复位取 1，防止上电白送一个假事件）；
+**不是电平**——tx_empty 空闲时恒 1，直接当电平中断会一清就重触发（当年
+`tx_ready` 当 irq 就踩过这个）。
+
+> ⚠ 两条使用约束：
+> ① `intr_ctrl` 只在 `isr_global_en & isr_en[4]` 都开着时采 `irq_lines`，
+>    所以**关着中断时发完的那一次会丢**；要可靠判定就用 STAT[5] 轮询。
+> ② 该事件与 `exti[4]` 是**线与**：ISR 里要读 STAT[5]（或先看挂起位）才能分清来源。
+>    以后若要用 `exti[4]` 做纯外部中断，正解是把 `N_IRQ` 扩到 9 给 UART 单独一条线
+>    （比借线干净，代价是向量表布局要跟着改）。
 
 `own[6]`（见 `rtl-design/bus_ctrl_reg.v`）决定串口归 CPU 还是归 DMA。
 把 `own[6]` 交给 DMA 之后，DMA 就能用 `DREQ` 选 `rx_req`（收包 / 回显）或
 `tx_ready`（发包）来律速。细节和限制见 `doc/dma-design.md` §7.9 与 §7.9.1。
 
-> ⚠ `tx_ready` 现在的含义是"**TX FIFO 未满**"，电平几乎恒为 1。中断号 6
-> （`IRQ_UART1_TX`）如果被使能，会一直挂在"有空间"上 —— 想要"发送完成"中断，
-> 得另外加一个 `tx_empty` / `tx_done` 类的状态位（STAT 的 bit5..31 目前保留）。
+> ⚠ `tx_ready` 现在的含义是"**TX FIFO 未满**"，电平几乎恒为 1，**别**把它当
+> "发送完成"中断（中断号 6 使能了会一直挂着）。发送完成看 **irq4 / STAT[5]**。
 
 ---
 
 ## 7. 测试
 
 ```bash
-bash test-instr/autotest/run_uart.sh      # uart_dev 单元测试（23 项）
+bash test-instr/autotest/run_uart.sh      # uart_dev 单元测试（29 项）
 cd devices/fifo && iverilog -g2012 -s fifo_ctrl_tb -o /tmp/fifo_tb.vvp \
     fifo_ctrl.v dual_port_mem.v tb.v && vvp /tmp/fifo_tb.vvp   # FIFO 自身（4160 项）
 ```
@@ -206,7 +230,9 @@ cd devices/fifo && iverilog -g2012 -s fifo_ctrl_tb -o /tmp/fifo_tb.vvp \
 `uart_dev_tb.v` 覆盖：复位值、`DIV` 读写回环、单字节环回（顺带验 TX FIFO
 空->非空的首字节）、多字节先入先出（连写**不等** `tx_ready`）、"一次读 = 恰好
 弹出一个"、发送中 `tx_busy=1` 但 `tx_ready` 仍为 1 且可继续排队、写满 RX FIFO
-（`rx_full`）、写满 TX FIFO 后 `tx_ready=0` 并恢复、保留偏移读回 0（共 23 项）。
+（`rx_full`）、写满 TX FIFO 后 `tx_ready=0` 并恢复、保留偏移读回 0、
+`tx_empty`（空闲=1 / 发送中=0 / 发完回 1，且 FIFO 还有排队字节时不许提前为 1）
+（共 29 项）。
 
 > ⚠ 测试里波特率取小值（`DIV=1`）只是为了跑得快；`DIV=0` 收不稳（见 §2）。
 
