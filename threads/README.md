@@ -175,13 +175,22 @@ assign cpu_pc = pc_next & ~32'h3;   // 原来是 assign cpu_pc = pc_pointing;
 端到端（`bash test-instr/autotest/run_repro.sh`，定时器 + 上下文切换 + C 代码）：
 
 ```
-D nop  : done=300  cyc=29496        <- isr_trivial 下 count_loop 跑满
-A busy : cyc=88099                  <- C 版 busy_wait
-B count: done=300  cyc=115945
-E mem  : cyc=64054  cnt=0           <- 条件分支回边的 mem_probe 跑满
+D nop  : done=300  cyc=24156        <- isr_trivial 下 count_loop 跑满
+A busy : cyc=120274                 <- C 版 busy_wait
+B count: done=300  cyc=146461  tick=122
+E mem  : cyc=93726  cnt=0           <- 条件分支回边的 mem_probe 跑满
 reg_probe 快照全对  cnt=0 bad=0
 REPRO RESULT: PASS   (5/5)
 ```
+
+⚠ **这个判据对仿真参数是敏感的**（2026-11 排查时钉下来的）：定时器周期
+`TICK_CYCLES` 必须**明显大于**中断进入+ISR+iret 的拍数（`isr_trivial` 实测
+239 拍）。旧默认 `TICK_CYCLES=200` 比它还短 —— ISR 还没退出定时器又到期，
+iret 之后中断立刻 pending，前台**每条指令**都被打断一次：所有阶段读数全是 0，
+看上去像"程序根本没跑"。`NLOOP` 则受 tb 的 `MAXC=700000` 限制（调度器 ISR
+开着时每圈 ≈1.5k 拍），2000 圈会超时、同样表现为"A/B/E 全 0"。
+现在 runner 的默认值是 `TICK_CYCLES=1200`、`NLOOP=300`（总拍数 ≈445k）；
+上面那组数字就是这一组参数下的实测。细节见 `run_repro.sh` 里那段注释。
 
 改了 RTL 之后跑过的回归（都在 `test-instr/autotest/`）：
 
