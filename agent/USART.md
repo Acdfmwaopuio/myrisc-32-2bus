@@ -1,6 +1,6 @@
 # 串口（USART/UART）组件文档
 
-> 本文档描述**当前**的串口实现。旧的 `devices/usart/usart-controller.v` 已经不在
+> 本文档描述**当前**的串口实现。旧的 `legacy/usart/usart-controller.v` 已经不在
 > SoC 里了（见文末"遗留"），寄存器布局也换过一次 —— 看到旧文档说"偏移 0 = 数据、
 > 偏移 1 = cfg(clk_sw)"一律作废。
 
@@ -209,8 +209,8 @@ cd devices/fifo && iverilog -g2012 -s fifo_ctrl_tb -o /tmp/fifo_tb.vvp \
 
 ## 8. 遗留
 
-`devices/usart/` 下的 `usart-controller.v` / `usart-rx.v` / `usart-tx.v` /
+`legacy/usart/` 下的 `usart-controller.v` / `usart-rx.v` / `usart-tx.v` /
 `fifo_32B.v` **已经不在 SoC 实例化**（`rtl_srcs` 里也没有了），只留给
 `make usart_ctrl_tb` 那条老测试。不要在新代码里引用它们。
-`devices/usart/*.c` 和 `devices/virt-usart-term/*.c` 里的示例程序已改到新的
+`legacy/usart/*.c` 和 `devices/virt-usart-term/*.c` 里的示例程序已改到新的
 32 位寄存器布局。

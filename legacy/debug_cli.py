@@ -24,9 +24,9 @@ def build():
         "regf.v", "mcode_ctrl_v2.v", "soc.v", "north_bridge.v",
         "alu.v", "div32.v", "mul32.v", "handshake_bus_ram_64K.v",
         "virt_sram.v", "intr_ctrl.v",
-        "devices/usart/usart-controller.v", "devices/usart/usart-tx.v",
-        "devices/usart/usart-rx.v", "devices/virt-usart-term/virt-term.v",
-        "tbs/cputb-remote.v",
+        "usart/usart-controller.v", "usart/usart-tx.v",
+        "usart/usart-rx.v", "../devices/virt-usart-term/virt-term.v",
+        "../tbs/cputb-remote.v",
     ]
     r = subprocess.run(
         ["iverilog", "-D", "test", "-g2012", "-s", "cputb_remote",

@@ -9,7 +9,7 @@
  * 真机上要按实际时钟定：13.5MHz/115200 -> 116，27MHz/115200 -> 233（默认）。
  */
 #define UART_DIV_DEFAULT 0
-#include "../std-uart/uart.h"
+#include "../../devices/std-uart/uart.h"
 
 void print(char *str)
 {

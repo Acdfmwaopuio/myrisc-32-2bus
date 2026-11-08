@@ -568,7 +568,7 @@ devices/mpu6050/mpu6050_bb.c:265
 
 | 应用 | 仓库里对应的东西 |
 |---|---|
-| **一个外设一条线程** | `devices/soft-i2c`（MPU6050）、`devices/soft-spi`、`devices/std-uart`、`devices/usart`。⚠ 共享总线要互斥 |
+| **一个外设一条线程** | `devices/soft-i2c`（MPU6050）、`devices/soft-spi`、`devices/std-uart`、`legacy/usart`。⚠ 共享总线要互斥 |
 | **长阻塞过程** | `boot/bootloader.c`（读卡→搬 0x4000→跳）、`devices/sd-spi/fat_read.c`、`devices/sd-native/fat_read.c` |
 | **交互 shell + 后台任务** | `devices/mpu6050/mpu6050_bb.c` 已经是一个 `for(;;)` 命令循环 |
 | **软定时器一族** | `devices/timers`（一条线程一个周期任务，各自 `sleep_ms`） |

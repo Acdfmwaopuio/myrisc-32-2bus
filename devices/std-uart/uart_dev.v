@@ -1,7 +1,7 @@
 //=============================================================================
 // uart_dev.v -- SoC 的串口设备：总线从机 + std-uart 收发 + 大 FIFO
 //
-// 它是 `devices/usart/usart_ctrl.v`（旧片上 usart）的替换品：
+// 它是 `legacy/usart/usart-controller.v`（旧片上 usart）的替换品：
 //   * 串口本体换成 `devices/std-uart/uart_{rx,tx}_std_impl.v`
 //     —— 与硬件调试模块（DM）**共用同一份实现**，少一套串口逻辑；
 //   * RX FIFO 换成 `devices/fifo/`（2048 字节存储、2047 可用），
@@ -49,7 +49,7 @@
 //
 // ⚠ 与旧 usart 的寄存器布局**不兼容**：旧的是 "+0=data，+1=cfg(clk_sw)"、
 //   8 位宽；现在改成 32 位寄存器、DIV 在 +4、状态在 +8。软件侧（含
-//   devices/usart/*.c 与 virt-usart-term 的模型）要跟着改。
+//   legacy/usart/*.c 与 virt-usart-term 的模型）要跟着改。
 //
 //=============================================================================
 // 时序

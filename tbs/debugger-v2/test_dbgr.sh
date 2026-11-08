@@ -17,8 +17,8 @@ cd "$MYRISC"
 iverilog -D test -g2012 -s cputb_dbgr -o /tmp/cputb_dbgr \
   instruction_decoder.v pcptr.v cpu_main.v instr_reg.v regf.v mcode_ctrl_v2.v \
   soc.v north_bridge.v alu.v div32.v mul32.v handshake_bus_ram_64K.v \
-  virt_sram.v intr_ctrl.v devices/usart/usart-controller.v \
-  devices/usart/usart-tx.v devices/usart/usart-rx.v \
+  virt_sram.v intr_ctrl.v legacy/usart/usart-controller.v \
+  legacy/usart/usart-tx.v legacy/usart/usart-rx.v \
   devices/virt-usart-term/virt-term.v tbs/debugger-v2/tb.v
 
 echo "=== 2. 创建 FIFO ==="

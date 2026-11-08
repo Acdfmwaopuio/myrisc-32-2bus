@@ -239,7 +239,7 @@ test_c_language: $(assembler)
 	$(cputb)
 
 usart_ctrl_tb:
-	iverilog tbs/usart-ctrl-tb.v devices/usart/usart-tx.v devices/usart/usart-rx.v devices/usart/usart-controller.v devices/usart/fifo_32B.v  -o $(SIM_DIR)/utb
+	iverilog tbs/usart-ctrl-tb.v legacy/usart/usart-tx.v legacy/usart/usart-rx.v legacy/usart/usart-controller.v legacy/usart/fifo_32B.v  -o $(SIM_DIR)/utb
 
 # === C 编译全流程（cproc → qbe → as → disasm）===
 # 用法：make full_c_compile main_src=path/to/file.c

@@ -631,7 +631,7 @@ module myrisc32_soc#
 
    // ---- 设备 6：片上串口 uart_dev ----
    //
-   // 这里换掉了旧的 devices/usart/usart_ctrl.v：串口本体改成 devices/std-uart/
+   // 这里换掉了旧的 legacy/usart/usart-controller.v：串口本体改成 devices/std-uart/
    // 的那份实现（与硬件调试模块 DM **共用同一份**），RX/TX **各**一块 2048 字节
    // FIFO（devices/fifo/，2047 可用，各占一块 18Kb BSRAM；旧 RX 只有 32 字节），
    // 波特率从 parameter 改成 **DIV 寄存器**（+0x04，位周期 = DIV+1 拍），
@@ -639,7 +639,7 @@ module myrisc32_soc#
    //
    // ⚠ 寄存器布局与旧 usart **不兼容**：旧的是 8 位 "+0=data / +1=cfg(clk_sw)"，
    //   新的是 32 位 "+0x00 DATA / +0x04 DIV / +0x08 STAT"。
-   //   软件侧（devices/usart/*.c、virt-usart-term 的模型）已跟着改。
+   //   软件侧（legacy/usart/*.c、virt-usart-term 的模型）已跟着改。
    //
    // 默认不定义 USE_USART 时整个设备被裁掉（常量顶替 + 引脚安全电平）。
    // 裁掉时 uc1_ready/done 恒 1、rdata 恒 0，正好是"永远立刻完成、读回 0"的从机。

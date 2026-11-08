@@ -102,7 +102,7 @@ case RSlot:
 路必然 `die("no match for load(w)")`。
 
 **症状**：只要 C 函数有局部变量溢出到栈槽就编不过。现有的小例子
-（`devices/usart/*.c`）不溢出，所以一直没暴露。修法：直接发 `lw rd, sp, off`。
+（`legacy/usart/*.c`）不溢出，所以一直没暴露。修法：直接发 `lw rd, sp, off`。
 
 ### 3. `extsw` / `extuw` 不能空实现（会静默错值）
 

@@ -331,14 +331,14 @@ BSRAM 实例按层次拆开是：
 ### 3.5 软件侧连带改动（P0 的清单）—— ✅ 已全部落地 `bcb8292`
 
 > 除了"各 tb 的清零循环"那一行是按实际情况调整的（见 §12 的说明），其余都按
-> 本表执行了。`devices/usart/*.c` 那几处改了但**C 流程没有重跑**。
+> 本表执行了。`legacy/usart/*.c` 那几处改了但**C 流程没有重跑**。
 
 | 文件 | 改动 |
 |---|---|
 | `tops/blinky/gpio_blink.s:16-17` | `lui r10, 0x10` + `addi r10, r10, 0x800` **两条全删**，直接 `sw r1, -0x800(r0)` |
 | `tops/dbg/prog/blink_2x.s:22-23` | 同上 |
 | `tops/blinky/pico_top.v:5`、`tops/dbg/pico_dbg_top.v:13` | 注释里的 `0x0001_0800` → `0xFFFF_F800`（偏移 `-0x800`） |
-| `devices/usart/*.c`（3 个文件） | `0x10400` → `-0x0C00` 形式的基址 |
+| `legacy/usart/*.c`（3 个文件） | `0x10400` → `-0x0C00` 形式的基址 |
 | `doc/assembly_syntax.md:437` | "外设基址 0x10000" → 顶端负偏移 |
 | `tools/cproc-qbe-cc/qbe-1.2/myrisc32/emit.c:506` | 栈顶 `lui sp, 0x10` → `lui sp, 0x4`（sp = 0x4000） |
 | 各 tb 的 `for (k=0;k<16384;...)` 清零循环 | 4096 + 4×1024，且要按块分派到 5 个实例（2026-10-17 加深后 data1-4 是 2048 字） |
@@ -1020,12 +1020,12 @@ sticky 位）。**代价是节奏由消费速度决定**：`rx_req` 为高时 DM
 
 ### 7.9.1 串口设备换成了 `uart_dev`（P3 前置）
 
-原来的 `devices/usart/usart_ctrl.v` 已经不在 SoC 里了，替换成
+原来的 `legacy/usart/usart-controller.v` 已经不在 SoC 里了，替换成
 `devices/std-uart/uart_dev.v`：
 
 | | 旧 `usart_ctrl` | 新 `uart_dev` |
 |---|---|---|
-| 串口本体 | `devices/usart/usart-{tx,rx}.v` | `devices/std-uart/uart_{tx,rx}_std_impl.v`，**与调试模块 DM 共用同一份** |
+| 串口本体 | `legacy/usart/usart-{tx,rx}.v` | `devices/std-uart/uart_{tx,rx}_std_impl.v`，**与调试模块 DM 共用同一份** |
 | RX FIFO | `fifo_32B.v`（32 字节） | `devices/fifo/`（2048 字节存储、**2047 可用**，一块 18Kb BSRAM）|
 | TX FIFO | 无（只有一级发送寄存器） | `devices/fifo/`（同上，**第二块** 18Kb BSRAM）|
 | 波特率 | `parameter`，换时钟要重出比特流 | **`DIV` 寄存器**（+0x04），运行时可写 |
@@ -1037,7 +1037,7 @@ sticky 位）。**代价是节奏由消费速度决定**：`rx_req` 为高时 DM
 含义变成"FIFO 有空位"；但 FIFO 满时写入仍会丢，所以 `tx_ready` 律速仍然必需。
 
 ⚠ 寄存器布局变了，所以任何直接读写 `0xFFFF_F400` 的旧程序都要改。已经从 C 侧
-改过的：`devices/usart/*.c`、`devices/virt-usart-term/*.c`。
+改过的：`legacy/usart/*.c`、`devices/virt-usart-term/*.c`。
 
 ### 7.10 外设寄存器有写副作用 —— "一笔传输恰好一次写"是契约 ⚠
 
@@ -1393,7 +1393,7 @@ mux"，大约翻倍，仍是几百 LUT 量级。GW2AR-18 有 20736 LUT4 / 15552 
 | `tools/assembler/src/lexer.c` | P0 | `parse_imm` 支持负十六进制/二/八进制字面量（**原来一直是坏的**） | ✅ |
 | `tops/dbg/dbg.v` + `tops/dbg/dbg_host.py` | P0（原排 P4） | `RAM_LIMIT` → `0x0000_8000`（§7.7） | ✅ |
 | `tools/cproc-qbe-cc/qbe-1.2/myrisc32/emit.c` | P0 | 栈顶 `lui sp, 0x4` | ✅ |
-| `devices/usart/*.c`、`devices/virt-usart-term/*.c` | P0 | 地址搬到顶端负偏移 | ✅（**C 流程未重跑**） |
+| `legacy/usart/*.c`、`devices/virt-usart-term/*.c` | P0 | 地址搬到顶端负偏移 | ✅（**C 流程未重跑**） |
 | `tops/blinky/*.s`、`tops/dbg/prog/*.s`、`test-instr/*.asm` | P0 | 地址改成负偏移 | ✅ |
 | 7 个 `test-instr/autotest/run*.sh` | P0 | 源文件清单补新文件；清零循环 16384→4096；汇编前自动重编 | ✅ |
 | 13 个引用 `soc.mem.ram.mem[]` 的 tb | P0 | 清零循环改 4096；`mem` = block0，**访问 0x4000 以上要按块分派** | ✅（只改了确实需要的） |
