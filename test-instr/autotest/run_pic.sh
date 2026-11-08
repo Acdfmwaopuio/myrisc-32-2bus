@@ -7,8 +7,10 @@
 # 不需要仿真、不需要板子 —— 这是**工具链属性**的测试，纯编译/链接：
 #
 #   1. cproc + qbe 把 pic_probe.c 编成汇编
-#   2. 汇编里**不许有** `lui rd, <符号>`（绝对取址）
-#      必须有 `auipc rd, @符号`（PC 相对取址）
+#   2. 汇编里**不许有**绝对取址（`lla`，或展开后的 `lui rd, <符号>`）；
+#      符号取址必须走 PC 相对：源码里通常写 `la`（汇编器展开成 auipc+addi），
+#      也接受直接写 `auipc`。判据在**用 --pp 展开伪指令之后**的汇编上做，
+#      否则 `la` 会被误判成"没有 auipc"（2026-11-08 修）。
 #   3. 同一份 .mo 用 --text-base 0x4000 和 0x6000 各链一次
 #   4. 两个镜像**逐字节相同**  <- 这就是 PIC 的定义
 #
@@ -19,12 +21,13 @@
 #   验证"与基址无关"，不需要真去换个地址跑。
 #
 # 背景：`loadaddr()` 原来发的是 `lui rd, sym` + `addi rd, rd, sym`（绝对），
-#   2026-10-06 改成 `auipc rd, @sym` + `addi rd, rd, @sym`。crt0 跳 main
-#   也从 lui+addi+jalr 改成一条 PC 相对的 `jal zero, zero, @main`。
+#   2026-10-06 先改成 auipc+addi；2026-10-18（c1183a0）起后端改发 **`la`**
+#   伪指令（PIC），绝对版叫 `lla`（lui+addi）。所以本脚本先 `--pp` 展开再查。
+#   crt0 跳 main 也从 lui+addi+jalr 改成一条 PC 相对的 `jal zero, zero, @main`。
 #
 # 退出码：0 = 4 项检查全过；1 = 有失败
 # 产物都在 test-instr/autotest/build/
-#   build/pic.asm / pic_0x4000.bin / pic_0x6000.bin
+#   build/pic.asm / build/pic_pp.asm / pic_0x4000.bin / pic_0x6000.bin
 #=============================================================================
 set -u
 
@@ -66,21 +69,36 @@ if ! "$QBE" -o "$BUILD/pic.asm" "$BUILD/pic.ssa" 2>/dev/null; then
 fi
 
 echo "== [2/4] 检查有没有绝对符号取址 =="
-# `lui rd, <符号>`（操作数是名字而不是数字）= 绝对取址，PIC 里不许有。
+# 先把伪指令展开（这一步就是汇编器真正会做的事）：
+#     la  -> auipc @sym + addi @sym    （PC 相对，PIC）
+#     lla -> lui sym   + addi sym      （绝对，PIC 里不许有）
+# ⚠ 2026-10-18（c1183a0）起 qbe 后端取符号地址改发 `la`，所以原始 asm 里
+#   看不到 auipc；必须展开后再查，否则会把正确的 PIC 代码误判成失败。
+if ! "$AS" --pp -i "$BUILD/pic.asm" -o "$BUILD/pic_pp.asm" >/dev/null 2>&1; then
+    echo "PIC RESULT: FAIL (伪指令展开失败)"; exit 1
+fi
+
+# 展开后：`lui rd, <符号>`（操作数是名字而不是数字）= 绝对取址，PIC 里不许有。
 # 常量那种 `lui rd, 3` 是合法的（那是 li 的大立即数展开），所以按"是不是
 # 数字"区分，而不是一棍子打死 lui。
 ABS=$(grep -nE '^[[:space:]]*lui[[:space:]]+[a-z0-9]+,[[:space:]]*[A-Za-z_.]' \
-        "$BUILD/pic.asm" | grep -v '@' || true)
-HAS_AUIPC=$(grep -cE '^[[:space:]]*auipc[[:space:]]+' "$BUILD/pic.asm" || true)
+        "$BUILD/pic_pp.asm" | grep -v '@' || true)
+# 原始 asm 里也不许直接写 lla（绝对取址伪指令）。展开后它会变成上面的 lui，
+# 这里再查一次是为了错误信息更直接。
+LLA=$(grep -nE '^[[:space:]]*lla[[:space:]]+' "$BUILD/pic.asm" || true)
+if [ -n "$LLA" ]; then
+    ABS="$(printf '%s\n%s\n' "$ABS" "$LLA" | sed '/^[[:space:]]*$/d')"
+fi
+HAS_AUIPC=$(grep -cE '^[[:space:]]*auipc[[:space:]]+' "$BUILD/pic_pp.asm" || true)
 NEG_ABS=1; [ -n "$ABS" ] && NEG_ABS=0
 HAS_HI=0; [ "$HAS_AUIPC" -gt 0 ] && HAS_HI=1
 
 chk "no-abs-symbol" "$NEG_ABS" \
-    "$([ "$NEG_ABS" = 1 ] && echo 'no lui rd,<symbol>: every symbol address is PC-relative' \
+    "$([ "$NEG_ABS" = 1 ] && echo 'no lla / lui rd,<symbol>: every symbol address is PC-relative' \
                           || echo "found absolute symbol addressing: $(echo "$ABS" | head -1)")"
 chk "has-auipc" "$HAS_HI" \
-    "$([ "$HAS_HI" = 1 ] && echo "found $HAS_AUIPC auipc: globals go through auipc+addi" \
-                          || echo 'no auipc at all: program may not touch any global')"
+    "$([ "$HAS_HI" = 1 ] && echo "found $HAS_AUIPC auipc after pseudo expansion (la): globals go through auipc+addi" \
+                          || echo 'no auipc after pseudo expansion: program may not touch any global')"
 
 echo "== [3/4] 汇编 =="
 if ! "$AS" -c -i "$BUILD/pic.asm" -o "$BUILD/pic.mo" >/dev/null 2>&1; then
