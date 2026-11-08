@@ -65,9 +65,10 @@ module myrisc32_soc#
    wire        cpu_req_valid, cpu_req_we;
    wire [31:0] cpu_req_addr, cpu_req_wdata;
    wire [3:0]  cpu_req_byte_en;
-   // 这笔事务是取指预取（CPU 后台取指令也走这根主机口，见 instr_prefetch.v）。
-   //   只给 DM 的 watchpoint 用来排除 —— 没有 DBG 时这条线不落地、会被综合裁掉。
-   wire        cpu_req_is_pref;
+   // watchpoint 用的"微码想发的总线请求"（CPU 内部仲裁**之前**的三根，见 cpu 的
+   //   端口列表）。没有 DBG 时这几根不落地、会被综合裁掉。
+   wire        cu_wp_req_valid, cu_wp_req_we;
+   wire [31:0] cu_wp_req_addr;
 
    // ---- 主机口 1：DMA（北桥的另一个主机口）----
    wire        h1_req_valid, h1_req_we;
@@ -219,10 +220,8 @@ module myrisc32_soc#
 	     // CPU 状态口 + 断点/步进比较用的信号（DM 与 CPU 同一个 clk，无跨域）
 	     .dbg_idx(dbg_idx), .dbg_state(dbg_state),
 	     .dbg_mpc(dbg_mpc), .dbg_past_pc(dbg_past_pc),
-	     .cpu_req_valid(cpu_req_valid), .cpu_req_we(cpu_req_we),
-	     .cpu_req_addr(cpu_req_addr), .cpu_req_wdata(cpu_req_wdata),
-	     // 取指预取的顺序读不算程序访存（watchpoint 要排除它）
-	     .cpu_req_is_pref(cpu_req_is_pref),
+	     .cpu_req_valid(cu_wp_req_valid), .cpu_req_we(cu_wp_req_we),
+	     .cpu_req_addr(cu_wp_req_addr), .cpu_req_wdata(cpu_req_wdata),
 	     // 写口：单拍脉冲，由 DM 用逐元件 ce 精确落笔
 	     .dbg_rf_we(dbg_rf_we), .dbg_rf_wa(dbg_rf_wa), .dbg_rf_wd(dbg_rf_wd),
 	     .dbg_pc_we(dbg_pc_we), .dbg_pc_val(dbg_pc_val),
@@ -429,8 +428,10 @@ module myrisc32_soc#
 	  .dbg_csr_iwd(dbg_csr_iwd),
 	  .dbg_mpc(dbg_mpc),
 	  .dbg_past_pc(dbg_past_pc),
-	  // 取指预取事务标识（给 DM 的 watchpoint 排除后台取指读）
-	  .dbg_req_is_pref(cpu_req_is_pref)
+	  // watchpoint 用：微码侧的请求意图（仲裁前），见 cpu 端口列表
+	  .dbg_cpu_req_valid(cu_wp_req_valid),
+	  .dbg_cpu_req_we(cu_wp_req_we),
+	  .dbg_cpu_req_addr(cu_wp_req_addr)
 	  );
 
    //北桥：两个主机口 + 十个设备端口 + 每端口 2:1 的所有权 mux。

@@ -106,10 +106,15 @@ module cpu #
      output wire [7:0]		    dbg_csr_iwd,   // 指令侧写数据低 8 位（= csr_d[7:0]）
 
      output [11:0]		    dbg_mpc,	  // 给 DM 的断点比较器
-     // 当前这笔总线事务是**取指预取**（不是程序发起的访存）。
-     //   DM 的读写 watchpoint 必须把它排除，否则预取的读会被当成"程序读了 Y"。
-     //   取指预取本身见 rtl-design/instr_prefetch.v。
-     output			    dbg_req_is_pref,
+     // watchpoint 用的"微码想发的总线请求"——**仲裁之前**的三根。
+     //   ⚠ 不要把仲裁后的 req_* 给 DM：那三根组合自 flush/总线协议，2026-11-09
+     //     实测把 "ALU→flush→req_valid→slice.ready→调试状态口/DM 状态机" 连成
+     //     62 级等效的锥（改前最差 26 级，post-place fmax 42.42→15.65MHz）。
+     //   微码侧这几根是寄存器出来的（mctrl_signal / alu_res），短；语义也正好是
+     //   "程序要访存"，取指预取事务天然不会出现在这里（不需要再排除预取）。
+     output			    dbg_cpu_req_valid,
+     output			    dbg_cpu_req_we,
+     output [data_digits - 1:0]	    dbg_cpu_req_addr,
      output [data_digits - 1:0]	    dbg_past_pc
      );
    wire is_ifetch;
@@ -143,7 +148,6 @@ module cpu #
    wire        pref_valid;      // 指令缓冲有字
    wire [31:0] pref_data;       // 指令缓冲里的字（写 IR 的数据源）
    wire        cpu_done;        // 本主机的事务完成（仲裁器已按归属门控）
-   wire        dbg_bus_pref;    // 当前总线事务是取指预取
 
    reg	      isr_running;
       
@@ -232,13 +236,18 @@ module cpu #
 
    //micro prgram controller
    //  取指预取后，总线 done 要按**仲裁归属**门控：预取事务的 done 不能推进微码。
+   //  wtype_bus_ready 那一位现在**绑 0**：取指预取之后没有任何微码字再用它
+   //  （原来只有取指公操作的 b0/b2 用）。绑 0 不是为了省事，是为了断掉
+   //  `bus_reg_slice.u_req_ready → mcode_ctrl.mpc` 这条跨协议的长锥
+   //  （u_req_ready 组合自 u_req_valid，而 u_req_valid 现在是仲裁后的信号）。
+   //  哪天有微码字要用它，把这里换回 req_ready 即可，别忘了一起复核那条锥。
    wire [7:0]	    mc_wait_signals = {          
 						 1'b0,        //wtype_stop 主动卡死
 						 2'b0,        //rsv
 						 pref_valid,  //wtype_pref_valid：指令缓冲有字（取指预取）
 						 alu_done,    //alu done
 						 cpu_done,    //本主机的总线事务完成
-						 req_ready,   //总线设备就绪（取指已不走这里，留作通用）
+						 1'b0,        //wtype_bus_ready（无使用者，见上）
 						 1'b1         //wtype_nowait  
 						 };
 
@@ -338,7 +347,10 @@ module cpu #
      end
    assign dbg_past_pc = past_pc;
    assign dbg_mpc = mc_mpc;
-   assign dbg_req_is_pref = dbg_bus_pref;
+   // watchpoint 用：微码侧的请求意图（仲裁前）。见端口列表那段的理由。
+   assign dbg_cpu_req_valid = mctrl_req_valid;
+   assign dbg_cpu_req_we    = mctrl_req_we;
+   assign dbg_cpu_req_addr  = alu_res;
 
    //========================================================================
    // 取指预取（2026-11，见 rtl-design/instr_prefetch.v）
@@ -391,6 +403,13 @@ module cpu #
    //   现有 tb 没有踩到这一拍（属潜在坑），两字布局下这条判据必须写对。
    wire        branch_taken   = pc_branch && pc_branch_en
                                 && !(if_last_word && mctl_nrst);
+   // 交给预取引擎的"本拍控制字会改 PC 吗"——**只看控制字**（pc_branch_en /
+   //   mctl_nrst / if_last_word 都是寄存器或 2:1 mux 出来的），**不看 flush**
+   //   （flush 组合自 ALU 的 flag，会拉出 62 级等效的锥，见 instr_prefetch.v）。
+   //   取指公操作自己的 end_instruct（mpc==最后一字 且 nrst=1）要**排除**：
+   //   那只是 pc+=4，不是跳转，没必要为此推迟预取（否则每条指令白丢 1 拍，
+   //   实测 CPI 6.00 → 7.00）。
+   wire        pc_change_word = pc_branch_en && !(if_last_word && mctl_nrst);
    wire        pref_flush       = branch_taken | dbg_pc_we | (ce & ~ce_q);
    wire        pref_flush_pc_en = branch_taken | dbg_pc_we;
    wire [31:0] pref_flush_pc    = dbg_pc_we ? (dbg_pc_val & ~32'h3)
@@ -399,14 +418,15 @@ module cpu #
    instr_prefetch pref (
       .clk(clk), .rst(rst), .ce(ce),
       .flush(pref_flush), .flush_pc_en(pref_flush_pc_en), .flush_pc(pref_flush_pc),
+      // "本拍控制字会改 PC"：用它（而不是 flush）门预取，理由见 instr_prefetch.v
+      .branch_word(pc_change_word),
       .pref_valid(pref_valid), .pref_data(pref_data), .pref_pop(pref_pop),
       .cpu_want(mctrl_req_valid), .cpu_addr(alu_res), .cpu_wdata(bbus),
       .cpu_we(mctrl_req_we), .cpu_byte_en(mctrl_req_byte_en),
       .cpu_done(cpu_done),
       .req_valid(req_valid), .req_we(req_we), .req_addr(req_addr),
       .req_wdata(req_wdata), .req_byte_en(req_byte_en),
-      .req_done(req_done), .req_rdata(req_rdata_in),
-      .bus_is_pref(dbg_bus_pref)
+      .req_ready(req_ready), .req_done(req_done), .req_rdata(req_rdata_in)
       );
 
    //instruction_register
@@ -713,13 +733,20 @@ assign bbus = bus[1];
    //========================================================================
    reg [11:0] dbg_mpc_r;
    reg        dbg_intr_pending_r;
+   // 0x1E（总线状态口）同样打一拍：它组合自 req_valid / req_done / req_ready，
+   //   直接进 dbg_val 会形成"总线协议 → DM 状态机"的长锥（2026-11-09 那版
+   //   把 dm.tx_data/s_cur/rm 等一串终点顶进深度排行前 10）。
+   //   停机时 CPU 冻结，寄存副本与组合值逐位相同 —— 零语义变化。
+   reg [7:0]  dbg_bus_r;
    always@(posedge clk)
      if(rst) begin
         dbg_mpc_r          <= 12'h0;
         dbg_intr_pending_r <= 1'b0;
+        dbg_bus_r          <= 8'h0;
      end else begin
         dbg_mpc_r          <= mc_mpc;
         dbg_intr_pending_r <= interrupt_pending;
+        dbg_bus_r          <= {req_valid, req_we, mctrl_req_byte_en, req_done, req_ready};
      end
 
    always@(*) begin
@@ -744,8 +771,7 @@ assign bbus = bus[1];
 	8'h1B:   dbg_val = alu_res;
 	8'h1C:   dbg_val = req_addr;
 	8'h1D:   dbg_val = req_wdata;
-	8'h1E:   dbg_val = {24'h0, req_valid, req_we, req_byte_en,
-			    req_done, req_ready};
+	8'h1E:   dbg_val = {24'h0, dbg_bus_r};   // 打一拍的副本，见上面 dbg_bus_r
 	8'h1F:   dbg_val = isr_entry;
 	default: dbg_val = rf_regV;                           // 0x00-0x0F = r0..r15
       endcase

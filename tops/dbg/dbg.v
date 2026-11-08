@@ -129,9 +129,8 @@ module dbg
     input              cpu_req_we,
     input       [31:0] cpu_req_addr,
     input       [31:0] cpu_req_wdata,
-    // 当前这笔总线事务是**取指预取**（2026-11）：CPU 后台取指令也走同一个主机口，
-    //   watchpoint 必须把它排除，否则"程序读了 Y"会被预取的顺序读误触发。
-    input              cpu_req_is_pref,
+    //   ⚠ 这三根是 **CPU 仲裁之前**的"微码想发的请求"（见 cpu_2bus_ver.v 端口
+    //     注释），所以取指预取事务不会出现在这里 —— 不需要再单独排除。
     // 写口：单拍脉冲
     output reg         dbg_rf_we,
     output reg  [3:0]  dbg_rf_wa,
@@ -459,10 +458,6 @@ module dbg
    //========================================================================
    wire       pc_bnd = (dbg_mpc == 12'd1);
 
-   // watchpoint 只看**程序发起**的访存：取指预取是后台的顺序读，不是程序行为
-   //   （2026-11 取指预取；cpu_req_is_pref 由 CPU 的仲裁器给出）。
-   wire       cpu_req_is_mem = cpu_req_valid && !cpu_req_is_pref;
-
    wire [3:0] bp_match;      // 各槽当前是否匹配（watchpoint 还要看 wp_armed）
    wire [3:0] wp_match;      // 只看 watchpoint 的原始匹配（用于重新武装）
    wire       bp_any;
@@ -470,35 +465,35 @@ module dbg
 
    assign bp_match[0] = bp_en[0] && ((bp_type[0] == BP_PC)
                        ? (pc_bnd && (dbg_past_pc == bp_addr[0]))
-                       : (wp_armed && cpu_req_is_mem &&
+                       : (wp_armed && cpu_req_valid &&
                           (bp_type[0] == BP_WR ? cpu_req_we : !cpu_req_we) &&
                           (cpu_req_addr == bp_addr[0])));
    assign bp_match[1] = bp_en[1] && ((bp_type[1] == BP_PC)
                        ? (pc_bnd && (dbg_past_pc == bp_addr[1]))
-                       : (wp_armed && cpu_req_is_mem &&
+                       : (wp_armed && cpu_req_valid &&
                           (bp_type[1] == BP_WR ? cpu_req_we : !cpu_req_we) &&
                           (cpu_req_addr == bp_addr[1])));
    assign bp_match[2] = bp_en[2] && ((bp_type[2] == BP_PC)
                        ? (pc_bnd && (dbg_past_pc == bp_addr[2]))
-                       : (wp_armed && cpu_req_is_mem &&
+                       : (wp_armed && cpu_req_valid &&
                           (bp_type[2] == BP_WR ? cpu_req_we : !cpu_req_we) &&
                           (cpu_req_addr == bp_addr[2])));
    assign bp_match[3] = bp_en[3] && ((bp_type[3] == BP_PC)
                        ? (pc_bnd && (dbg_past_pc == bp_addr[3]))
-                       : (wp_armed && cpu_req_is_mem &&
+                       : (wp_armed && cpu_req_valid &&
                           (bp_type[3] == BP_WR ? cpu_req_we : !cpu_req_we) &&
                           (cpu_req_addr == bp_addr[3])));
 
-   assign wp_match[0] = bp_en[0] && (bp_type[0] != BP_PC) && cpu_req_is_mem &&
+   assign wp_match[0] = bp_en[0] && (bp_type[0] != BP_PC) && cpu_req_valid &&
                         (bp_type[0] == BP_WR ? cpu_req_we : !cpu_req_we) &&
                         (cpu_req_addr == bp_addr[0]);
-   assign wp_match[1] = bp_en[1] && (bp_type[1] != BP_PC) && cpu_req_is_mem &&
+   assign wp_match[1] = bp_en[1] && (bp_type[1] != BP_PC) && cpu_req_valid &&
                         (bp_type[1] == BP_WR ? cpu_req_we : !cpu_req_we) &&
                         (cpu_req_addr == bp_addr[1]);
-   assign wp_match[2] = bp_en[2] && (bp_type[2] != BP_PC) && cpu_req_is_mem &&
+   assign wp_match[2] = bp_en[2] && (bp_type[2] != BP_PC) && cpu_req_valid &&
                         (bp_type[2] == BP_WR ? cpu_req_we : !cpu_req_we) &&
                         (cpu_req_addr == bp_addr[2]);
-   assign wp_match[3] = bp_en[3] && (bp_type[3] != BP_PC) && cpu_req_is_mem &&
+   assign wp_match[3] = bp_en[3] && (bp_type[3] != BP_PC) && cpu_req_valid &&
                         (bp_type[3] == BP_WR ? cpu_req_we : !cpu_req_we) &&
                         (cpu_req_addr == bp_addr[3]);
    wire wp_any = |wp_match;

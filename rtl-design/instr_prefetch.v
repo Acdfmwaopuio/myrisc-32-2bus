@@ -27,8 +27,12 @@
 //   ① **不能在 A_IDLE 里用 req_ready 门控 req_valid**。bus_reg_slice 的
 //      u_req_ready = (S_IDLE) || (S_DONE && !u_req_valid)，它依赖 u_req_valid；
 //      再让 valid 依赖 ready 就是组合环，S_DONE 里没有稳定解。
-//      改为靠不变量：**A_IDLE 一定紧跟在 A_TURN 之后**，而 A_TURN 整整一拍
-//      valid=0 → slice 最迟在 A_TURN 结束的 posedge 回到 S_IDLE。
+//      所以 A_IDLE 只看不变量：**A_IDLE 一定紧跟在 A_TURN 之后**，而 A_TURN
+//      整整一拍 valid=0 → slice 最迟在 A_TURN 结束的 posedge 回到 S_IDLE。
+//      ⚠ 但 req_ready **不是不用**：它门的是 **A_TURN 出栈**（`A_TURN: if
+//        (req_ready) state <= A_IDLE;`）—— 那是打在状态寄存器上的**采样**，
+//        不成环，而且能兜住"停机打断在飞事务、恢复时 slice 还没排空"这种
+//        A_TURN 一拍不够用的情况（2026-11-09 补）。
 //   ② **停机（ce=0）时必须把 state 打回 A_TURN**（不是 A_IDLE）：ce=0 期间
 //      valid 被门成 0，被中止的事务可能让 slice 还停在 S_DONE；恢复后先给一整拍
 //      valid=0 让它回 S_IDLE，否则会撞上"上一笔的 done 被当成本次完成"。
@@ -40,6 +44,17 @@
 // ---------------
 //   A_IDLE（valid 抬起）→ A_CPU/A_PF（valid 保持，等 done）→ A_TURN（valid 低 1 拍）
 //   共 6 拍，与原来微码 b1+b2 的两笔节奏完全一致，不额外引入握手开销。
+//
+// ⚠ 门控 req_valid 的信号必须是**短的**（2026-11-09 踩过）
+// --------------------------------------------------------
+//   "能不能发起下一笔取指"曾经用 `flush` 来门（flush = 分支真发生了 /
+//   SET_PC / 停机恢复）。但 flush 组合自 ALU 的 flag（pc_branch），于是
+//       ALU → flush → req_valid → h0 mux → bus_reg_slice.u_req_ready
+//           → {调试状态口 dbg_val, 微码等待信号}
+//   变成一条 62 级等效的锥（改前最差 26 级），post-place fmax 从 42.42 掉到
+//   15.65 MHz。现在改成用 `branch_word`（= pc_branch_en，控制字的一位）门**预取**，
+//   并把 DM 的 watchpoint/调试状态口从"仲裁后的 req_*"改回"微码侧 mctrl_req_*"，
+//   两个长锥都断掉。
 //
 // 语义边界
 // --------
@@ -60,6 +75,8 @@ module instr_prefetch
    input                 flush,
    input                 flush_pc_en, // 1 = 用 flush_pc；0 = 用缓冲内部推算（停机恢复）
    input [31:0]          flush_pc,
+   // ---- "本拍是分支类控制字"（pc_branch_en，见文件头「flush 不能门 req_valid」）----
+   input                 branch_word,
 
    // ---- 指令缓冲出口（给 instr_reg / 微码的 pref_valid 等待信号）----
    output                pref_valid,
@@ -80,9 +97,9 @@ module instr_prefetch
    output [31:0]         req_addr,
    output [31:0]         req_wdata,
    output [3:0]          req_byte_en,
+   input                 req_ready,   // 只在 A_TURN 出栈时用（寄存器采样，见文件头 ①）
    input                 req_done,
-   input [31:0]          req_rdata,
-   output                bus_is_pref  // 当前这笔事务是取指预取（给 DM 的 watchpoint 排除）
+   input [31:0]          req_rdata
    );
 
    //========================================================================
@@ -114,13 +131,31 @@ module instr_prefetch
    // 信用规则：缓冲空 → 要取；本拍正好在弹出 → 也可以取（见文件头）
    wire pf_want = (!buf_valid) || pref_pop;
 
+   // 分支类控制字期间**不发起新的预取**：这类字会在本拍末尾改 PC（分支/跳转/
+   //   iret/中断强制字/取指公操作的 end_instruct 都带 pc_branch_en）。
+   //   ⚠ 这里**不能**用 flush 来门（更不能用它门 req_valid）：flush 组合自 ALU
+   //     的 flag（pc_branch = branch_signs[...]），会连成
+   //       ALU → flush → req_valid → 总线协议 → {调试状态口, 微码等待信号}
+   //     一条超长锥。2026-11-09 实测：`scripts/rtl_path_depth.py` 报 **62 级等效**
+   //     （改前最差 26 级），post-place fmax 42.42 → **15.65 MHz**。
+   //     pc_branch_en 只是控制字的一位（rst/intr_q/mcode_q 的 2:1 mux），
+   //     短得多；而且"分支字期间不预取"这个条件比"分支真发生了才不预取"更宽、
+   //     更安全（not-taken 时白等 1 拍，对 6 拍/条的总线节奏没有影响）。
+   wire pf_issue_ok = !branch_word;
+
    // CPU 优先；finish 一笔再选下一笔
    wire sel_cpu = (state == A_CPU) || ((state == A_IDLE) && cpu_want);
 
-   // ① A_IDLE 里组合抬起 valid。flush 那一拍不发（锚点还没生效）
-   wire idle_issue = (state == A_IDLE) && !flush && (cpu_want || pf_want);
+   // ① A_IDLE 里组合抬起 valid。CPU 的访存请求不受 branch_word 影响（带
+   //    pc_branch_en 的控制字都不带 req_valid）；预取则要等非分支字。
+   wire idle_issue = (state == A_IDLE) && (cpu_want || (pf_want && pf_issue_ok));
 
-   assign req_valid    = ce & ((state == A_CPU) || (state == A_PF) || idle_issue);
+   //  ⚠ 必须 `& ~rst`：复位期间（含 DM 的 CPU RESET，那个 rst 会持续十几拍）
+   //    若 issuance 照发，事务会被 slice 收下、但本模块的 FSM 被 rst 按在 A_IDLE，
+   //    没有人去收它的 done；复位一撤就把那个**过期的 done** 当成本次的完成，
+   //    把垃圾写进指令缓冲 —— 实测症状：RESET 之后第一条指令取回 0，
+   //    寄存器写不出来（dbg-tb 的 [38] gpio 没变 1）。
+   assign req_valid    = ce & ~rst & ((state == A_CPU) || (state == A_PF) || idle_issue);
    assign req_addr     = sel_cpu ? cpu_addr  : pf_pc;
    assign req_wdata    = cpu_wdata;
    assign req_we       = sel_cpu ? cpu_we    : 1'b0;
@@ -129,15 +164,15 @@ module instr_prefetch
    assign cpu_done     = (state == A_CPU) && req_done;
    assign pref_valid   = buf_valid;
    assign pref_data    = buf_data;
-   assign bus_is_pref  = req_valid && ((state == A_PF) ||
-                                      ((state == A_IDLE) && pf_want && !cpu_want));
 
    //========================================================================
    // 状态机
    //========================================================================
    always @(posedge clk) begin
       if (rst) begin
-         state     <= A_IDLE;
+         // 复位后先走 A_TURN：保证第一笔请求等到 slice 真的 ready（复位可能把
+         //   在飞事务打断、slice 还停在 S_REQ/S_DONE，见 A_TURN 那段的说明）。
+         state     <= A_TURN;
          buf_data  <= 32'h0;
          buf_pc    <= 32'h0;
          buf_valid <= 1'b0;
@@ -158,7 +193,7 @@ module instr_prefetch
            state <= A_TURN;
       end
       else begin
-         // 弹出：微码把缓冲里的字搬进 IR 的下一拍（cpu 的 pref_pop = mpc==2）。
+         // 弹出：IR 真正被写的那一拍（cpu 的 pref_pop = ir_we，见那边注释）。
          //   先写清位、再走状态机 —— 同一拍若正好有一笔取指完成，**完成优先**
          //   （非阻塞赋值后写覆盖先写），这样深度 1 的缓冲不会丢新字。
          if (pref_pop && buf_valid)
@@ -166,8 +201,8 @@ module instr_prefetch
 
          case (state)
             A_IDLE: begin
-               if (cpu_want)      state <= A_CPU;
-               else if (pf_want)  state <= A_PF;
+               if (cpu_want)                    state <= A_CPU;
+               else if (pf_want && pf_issue_ok) state <= A_PF;
             end
 
             A_CPU: if (req_done)  state <= A_TURN;
@@ -183,7 +218,11 @@ module instr_prefetch
                state     <= A_TURN;
             end
 
-            A_TURN: state <= A_IDLE;
+            // 出栈前必须**看到从机 ready**：正常路径上 slice 在 A_TURN 那拍就回
+            //   S_IDLE，同拍采到 1、下一拍进 A_IDLE（节奏不变，仍是 6 拍/条）；
+            //   停机恢复 / 被中止的事务还没排空时 ready=0，就留在 A_TURN 等，
+            //   永不违反"valid 只在 ready 时抬"这条握手规则。
+            A_TURN: if (req_ready) state <= A_IDLE;
 
             default: state <= A_IDLE;
          endcase
