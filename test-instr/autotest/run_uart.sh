@@ -8,7 +8,8 @@
 #   * 被测：devices/std-uart/uart_dev.v
 #   * 串口本体：devices/std-uart/uart_rx_std_impl.v + uart_tx_std_impl.v
 #               （与硬件调试模块 DM 共用的同一份实现）
-#   * RX FIFO：devices/fifo/fifo_ctrl.v + dual_port_mem.v（2048 字节存储）
+#   * RX/TX FIFO：devices/fifo/fifo_ctrl.v + dual_port_mem.v
+#                 （TX、RX 各一块，2048 字节存储 / 2047 可用）
 #
 # tb 用**环回**（tx 接回 rx）来验：写一个字节进总线 → 从串口绕一圈 → 读回来。
 #

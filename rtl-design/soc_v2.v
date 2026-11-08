@@ -632,9 +632,10 @@ module myrisc32_soc#
    // ---- 设备 6：片上串口 uart_dev ----
    //
    // 这里换掉了旧的 devices/usart/usart_ctrl.v：串口本体改成 devices/std-uart/
-   // 的那份实现（与硬件调试模块 DM **共用同一份**），RX FIFO 从 32 字节扩到
-   // 2048 字节（devices/fifo/，一块 18Kb BSRAM），波特率从 parameter 改成
-   // **DIV 寄存器**（+0x04，位周期 = DIV+1 拍），综合后时钟变了可以直接软件重写。
+   // 的那份实现（与硬件调试模块 DM **共用同一份**），RX/TX **各**一块 2048 字节
+   // FIFO（devices/fifo/，2047 可用，各占一块 18Kb BSRAM；旧 RX 只有 32 字节），
+   // 波特率从 parameter 改成 **DIV 寄存器**（+0x04，位周期 = DIV+1 拍），
+   // 综合后时钟变了可以直接软件重写。
    //
    // ⚠ 寄存器布局与旧 usart **不兼容**：旧的是 8 位 "+0=data / +1=cfg(clk_sw)"，
    //   新的是 32 位 "+0x00 DATA / +0x04 DIV / +0x08 STAT"。

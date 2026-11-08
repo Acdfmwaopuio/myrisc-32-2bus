@@ -769,7 +769,7 @@ dma_ctrl (主机口 1) ───────────────────
   代价：中断号 0/1 不再能区分来源，ISR 要读 `intr_ctrl` 的挂起位或定时器的
   STATUS；好处是不占新中断号、exti 那条老路原样保留（定时器不使能时 irq 恒 0）。
 - **流控请求的 mux（Q7）—— ⬜ 还没做**（属 P3）。做法是把 `soc_v2.v` 里的
-  `uc1_rx_req` / `uc1_tx_ready`（`usart_ctrl` 已经在输出，目前只接到中断线上）
+  `uc1_rx_req` / `uc1_tx_ready`（`uart_dev` 已经在输出，目前只接到中断线上）
   按 `DREQ` 寄存器选一个送给 `dma_ctrl.dreq`。⚠ 但 `dma_ctrl.v` 目前**根本没有
   `dreq` / `dreq_sel` 端口**，所以下面这段是**设计、不是现状**：
 
@@ -807,9 +807,9 @@ DMA 寄存器就是普通内存映射寄存器，`lw` / `sw` 直接访问。启�
 
 | 偏移 | 名字 | 说明 |
 |---|---|---|
-| `+0x00` | `DATA` | 写 = 发一个字节（要 `tx_ready`）；读 = 从 RX FIFO 取一个 |
+| `+0x00` | `DATA` | 写 = 入 TX FIFO 一个字节（要 `tx_ready`，FIFO 满时丢弃）；读 = 从 RX FIFO 取一个 |
 | `+0x04` | `DIV`  | 位周期 = `DIV+1` 个 clk（复位 116 = 13.5MHz 下 115200）|
-| `+0x08` | `STAT` | bit0 `tx_ready` / bit1 `rx_req` / bit2 `tx_busy` / bit3 `rx_full` / bit4 `rx_empty` |
+| `+0x08` | `STAT` | bit0 `tx_ready`(TX FIFO 未满) / bit1 `rx_req` / bit2 `tx_busy` / bit3 `rx_full` / bit4 `rx_empty` |
 
 所以数据寄存器是 `0xFFFF_F400`（`-0x0C00`）—— **读和写是同一个地址**，靠读写方向
 区分收/发，这一点和旧 usart 一样。DMA 的 SRC/DST 正好也只认地址，所以下面这些
@@ -836,7 +836,8 @@ sw   r1, -0x3F4(r0)      ; 启动                               (+0x0C)
 ; --- 之后 CPU 干别的；每来一个字节，dreq 才让它搬一笔 ---
 ```
 
-**外设直通（usart 回显）只是把 DST 换成发送寄存器**，其余一模一样：
+**外设直通（usart 回显）只是把 DST 换成发送数据寄存器**（现在是一个 TX FIFO
+的入口），其余一模一样：
 
 ```asm
 li   r1, -0x0C00
@@ -980,13 +981,14 @@ DMA 作为通用总线主机，**"能不能搬外设"是所有权问题，"搬�
 两者必须分开看：
 
 - 内存 → GPIO（本次主场景）：GPIO 是"随时可写"的，全速搬就是对的 ✓
-- 内存 → usart TX：**发送侧没有缓冲**（新 `uart_dev` 只有一级发送寄存器）。
-  DMA 以 6 拍/字节的速度猛写，只要有一笔落在 `tx_ready=0` 的窗口里，那个字节
-  **直接被丢弃** ✗ —— 所以"内存 → TX"必须靠 `tx_ready` 律速，不能全速搬。
+- 内存 → usart TX：**TX 侧现在有 2047 字节 FIFO**（`uart_dev`），DMA 可以
+  6 拍/字节成批灌；但 FIFO **满**时写入仍会被丢弃 ✗ —— 所以"内存 → TX"仍要用
+  `tx_ready`（= `~tx_fifo_full`）律速，只是它从"发完一个字节才放行（87 µs）"
+  变成了"FIFO 有空位就放行"，节奏宽松得多。
 - usart RX → 内存：新 `uart_dev` 的读是**安全的**：FIFO 空时读回 0 且**不弹出**
   （不会把空当数据搬走），有数据才 pop 一个。但"什么时候该读"仍然要问
   `rx_req`，否则 DMA 只会在同一时刻反复搬同一格 ✗
-- usart RX → usart TX（直通）：两边都踩上面两个坑 ✗
+- usart RX → usart TX（直通）：读侧踩 `rx_req`，写侧踩 `tx_ready`（FIFO 满才停）✗
 
 **修法：每笔传输前等一次外设的"我准备好了"信号**（`S_PACE` / `CTL.pace` / `DREQ`
 寄存器，见 §4.1 / §5.3 / §5.5）。**好消息是信号早就有了**：串口设备一直在输出
@@ -998,14 +1000,16 @@ DMA 作为通用总线主机，**"能不能搬外设"是所有权问题，"搬�
 | `DREQ` | 源 | 含义 | 配在哪一侧 |
 |---|---|---|---|
 | 0 | `usart1.rx_req` | 收到一个字节 | 收包 / RX→TX 直通 |
-| 1 | `usart1.tx_ready` | 发送寄存器/FIFO 可以收 | 发包 / 内存→TX |
+| 1 | `usart1.tx_ready` | TX FIFO 有空间（`~tx_fifo_full`）可以收 | 发包 / 内存→TX |
 | 其他 | 恒 1 | 全速（等价于 `pace=0`） | 内存↔内存、GPIO 波形 |
 
 **一个容易忽略的坑：等的是"电平"还是"脉冲"。**
 `uart_dev` 输出的 `rx_req` / `tx_ready` **两个都是电平**，而且是"当前状态"而不是
 "事件"：
-- `rx_req    = ~fifo_empty` —— FIFO 里有字节就一直为 1，读完才落下；
-- `tx_ready  = ~tx_busy`   —— 只要不在发帧就为 1。
+- `rx_req    = ~rx_fifo_empty` —— FIFO 里有字节就一直为 1，读完才落下；
+- `tx_ready  = ~tx_fifo_full`  —— TX FIFO 有空位就一直为 1，几乎恒为 1；
+  要等"真的发完"得看 `tx_busy`（当前帧）或另加 `tx_empty` 位，不能拿 `tx_ready` 当
+  "发送完成"用。
 
 电平的好处是 DMA 那个 6 拍一拍的状态机不会漏（脉冲会被漏掉，那就得在外设侧加
 sticky 位）。**代价是节奏由消费速度决定**：`rx_req` 为高时 DMA 会连搬到 LEN 用完
@@ -1023,13 +1027,14 @@ sticky 位）。**代价是节奏由消费速度决定**：`rx_req` 为高时 DM
 |---|---|---|
 | 串口本体 | `devices/usart/usart-{tx,rx}.v` | `devices/std-uart/uart_{tx,rx}_std_impl.v`，**与调试模块 DM 共用同一份** |
 | RX FIFO | `fifo_32B.v`（32 字节） | `devices/fifo/`（2048 字节存储、**2047 可用**，一块 18Kb BSRAM）|
+| TX FIFO | 无（只有一级发送寄存器） | `devices/fifo/`（同上，**第二块** 18Kb BSRAM）|
 | 波特率 | `parameter`，换时钟要重出比特流 | **`DIV` 寄存器**（+0x04），运行时可写 |
 | 寄存器 | 8 位，`+0=data / +1=cfg(clk_sw)` | 32 位，`+0x00/+0x04/+0x08` |
 | `rx_req` / `tx_ready` | 有 | **保留**（本节的流控就指着它们）|
 
 对 DMA 的意义：**流控要的两根线一根没少，而且语义更清楚了**（都是电平，见上）。
-FIFO 从 32 字节涨到 2047 字节之后，"内存 → TX"那一侧的爆掉风险变小了，但
-**TX 侧仍然没有缓冲**，所以 `tx_ready` 律速还是必需的。
+现在 RX/TX 两侧各有 2047 字节 FIFO：**内存 → TX** 可以成批灌，`tx_ready` 的
+含义变成"FIFO 有空位"；但 FIFO 满时写入仍会丢，所以 `tx_ready` 律速仍然必需。
 
 ⚠ 寄存器布局变了，所以任何直接读写 `0xFFFF_F400` 的旧程序都要改。已经从 C 侧
 改过的：`devices/usart/*.c`、`devices/virt-usart-term/*.c`。

@@ -6,6 +6,9 @@
 //     —— 与硬件调试模块（DM）**共用同一份实现**，少一套串口逻辑；
 //   * RX FIFO 换成 `devices/fifo/`（2048 字节存储、2047 可用），
 //     一块 18Kb BSRAM 就装得下 —— 旧的 fifo_32B 只有 32 字节；
+//   * TX 也加了一块同样的 `fifo_ctrl`（2047 可用）：写 DATA 先入队，发送器
+//     自己按帧取，CPU 不用逐字节等 `tx_ready`；写满时仍丢弃（与 RX 同一策略）。
+//     `tx_ready` 因此从 `~tx_busy` 变成 `~tx_fifo_full`（语义仍是"可以写 DATA"）；
 //   * 保留 `rx_req` / `tx_ready`：中断聚合与 DMA 流控（doc/dma-design.md §7.9）
 //     都指着它们。
 //
@@ -37,10 +40,10 @@
 //=============================================================================
 // 寄存器（32 位，用 addr[4:2] 译码；基址 0xFFFF_F400 = 偏移 -0x0C00）
 //=============================================================================
-//   +0x00  DATA   [7:0]  写 = 发一个字节（要求 tx_ready）
+//   +0x00  DATA   [7:0]  写 = 写入 TX FIFO（要求 tx_ready；满时丢弃）
 //                        读 = 从 RX FIFO 取一个字节（空则读回 0）
 //   +0x04  DIV    [15:0] 波特分频，位周期 = DIV+1 个 clk          复位 116
-//   +0x08  STAT   [0]tx_ready(可写) [1]rx_req(有数据可读) [2]tx_busy
+//   +0x08  STAT   [0]tx_ready(TX FIFO 未满) [1]rx_req(有数据可读) [2]tx_busy
 //                 [3]rx_full [4]rx_empty                        只读
 //   +0x0C  保留（读回 0）
 //
@@ -52,7 +55,7 @@
 // 时序
 //=============================================================================
 //   * 写 DATA / 写 DIV / 读 DIV / 读 STAT：单周期完成（ready 恒在 IDLE 拉高，
-//     done 与 valid 绑定）。
+//     done 与 valid 绑定）。写 DATA 只是把字节塞进 TX FIFO，不会等串口发完。
 //   * 读 DATA：两拍。头一拍就把 FIFO 的 dout 收进 rdata_lat，同时记下"要弹一个"，
 //     下一拍 FIFO 才真的弹 —— 所以"一次读 = 恰好弹出一个字节"。
 //     ⚠ 顺序不能反：不能在弹出之后再读 dout（原因见下面 S_IDLE 里的注释）。
@@ -97,20 +100,18 @@ module uart_dev
 
    wire [2:0] ridx = req_addr[4:2];
 
-   wire sel_data = (ridx == R_DATA);
-   wire sel_div  = (ridx == R_DIV);
-   wire sel_stat = (ridx == R_STAT);
+   // 一次总线事务做什么，由 {req_we, ridx} 唯一决定 —— S_IDLE 里直接 case 译码，
+   // 不再用 sel_* / rd_data / wr_data 那串 if-else。
 
    //========================================================================
-   // DIV / 取数据脉冲 / TX 启动
+   // DIV / 取数据脉冲 / TX 推送脉冲
    //========================================================================
    // 复位值 116 = 13.5MHz 下 115200（与 dbg.v 的默认 RELOAD 同源）
    reg [15:0] div = 16'd116;
 
-   reg        fifo_rd;		// 向 FIFO 发一次弹出请求
-
-   wire       rd_data = req_valid && !req_we && sel_data;
-   wire       wr_data = req_valid && req_we  && sel_data;
+   reg        fifo_rd;		// 向 RX FIFO 发一次弹出请求
+   reg        tx_fifo_wr;	// 向 TX FIFO 推一个字节（一拍脉冲）
+   reg [7:0]  tx_fifo_wdata;	// 与 tx_fifo_wr 同拍有效
 
    // ---- 子模块之间的内部信号（**提前声明**：Verilog 的过程块要求先用后声明
    //      会报 "Unable to bind"；模块级 wire 虽然顺序无关，但为一致起见全放这里）----
@@ -119,6 +120,13 @@ module uart_dev
    wire       rx_valid;
    wire [7:0] fifo_rdata;
    wire       fifo_full, fifo_empty;
+
+   // ---- TX FIFO（第二块 fifo_ctrl；写侧/读侧都在下面的 TX 段里）----
+   wire [7:0] tx_fifo_rdata;
+   wire       tx_fifo_full, tx_fifo_empty;
+   wire       tx_fifo_rd;
+   wire       tx_start;
+   reg        tx_rdy;			// dout 已跟上队首（见 TX 段的注释）
 
    //========================================================================
    // 状态机：S_IDLE -> S_DONE（读 DATA 也是两拍：本拍收 dout + 发弹出请求）
@@ -134,47 +142,58 @@ module uart_dev
 
    always @(posedge clk) begin
       if (rst) begin
-	 st          <= S_IDLE;
-	 rdata_lat   <= 32'h0;
-	 div         <= 16'd116;
-	 fifo_rd     <= 1'b0;
+	 st           <= S_IDLE;
+	 rdata_lat    <= 32'h0;
+	 div          <= 16'd116;
+	 fifo_rd      <= 1'b0;
+	 tx_fifo_wr   <= 1'b0;
+	 tx_fifo_wdata <= 8'h0;
       end else begin
-	 fifo_rd <= 1'b0;			// 默认是脉冲
-
-	 // ---- DIV 是普通寄存器，随时可写（软件负责只在空闲时改）----
-	 if (req_valid && req_we && sel_div)
-	   div <= req_wdata[15:0];
+	 fifo_rd    <= 1'b0;			// 默认都是脉冲
+	 tx_fifo_wr <= 1'b0;
 
 	 case (st)
 	   S_IDLE: begin
 	      if (req_valid) begin
-		 if (rd_data && rx_req) begin
-		    // ⚠ **先收 dout，再发弹出请求**。
-		    //
-		    //   dualport_mem 的读地址就是 fifo_ctrl 的 queue_head，两者在同一个
-		    //   posedge 上更新。**先弹出、下一拍再读 dout** 时，dout 已经在那个
-		    //   posedge 被刷成了 mem[新 head]（那格通常没写过），于是读出 0。
-		    //
-		    //   实测踩过：单字节环回读出来是 0，但 fifo_rdata 明明是 0xA5 ——
-		    //   正是这个竞态。
-		    //
-		    //   在这一拍收就没问题：此时的 dout 一定还是 mem[旧 head]。
-		    rdata_lat <= {24'h0, fifo_rdata};
-		    fifo_rd   <= 1'b1;		// 下一拍 FIFO 弹一个（恰好一个）
-		    st        <= S_DONE;
-		 end else if (rd_data) begin
-		    rdata_lat <= 32'h0;		// 空读回 0，不弹
-		    st        <= S_DONE;
-		 end else begin
-		    // 写 DATA（发字节）/ 写 DIV / 读 DIV / 读 STAT：本拍就有结果
-		    if (sel_data && !req_we)      rdata_lat <= 32'h0;
-		    else if (sel_div  && !req_we) rdata_lat <= {16'h0, div};
-		    else if (sel_stat && !req_we) rdata_lat <= {27'h0, fifo_empty,
-								fifo_full, tx_busy,
-								rx_req, tx_ready};
-		    else                          rdata_lat <= 32'h0; // 保留偏移
-		    st <= S_DONE;
-		 end
+		 // 一次事务 = {req_we, ridx}；所有寄存器的读写都在这里分派
+		 case ({req_we, ridx})
+		   {1'b0, R_DATA}: begin
+		      // ⚠ **先收 dout，再发弹出请求**。
+		      //
+		      //   dualport_mem 的读地址就是 fifo_ctrl 的 queue_head，两者在同一个
+		      //   posedge 上更新。**先弹出、下一拍再读 dout** 时，dout 已经在那个
+		      //   posedge 被刷成了 mem[新 head]（那格通常没写过），于是读出 0。
+		      //
+		      //   实测踩过：单字节环回读出来是 0，但 fifo_rdata 明明是 0xA5 ——
+		      //   正是这个竞态。
+		      //
+		      //   在这一拍收就没问题：此时的 dout 一定还是 mem[旧 head]。
+		      if (rx_req) begin
+			 rdata_lat <= {24'h0, fifo_rdata};
+			 fifo_rd   <= 1'b1;	// 下一拍 FIFO 弹一个（恰好一个）
+		      end else begin
+			 rdata_lat <= 32'h0;	// 空读回 0，不弹
+		      end
+		   end
+
+		   {1'b1, R_DATA}: begin
+		      // 写 DATA：塞进 TX FIFO（满时丢弃，与 RX 同一策略）。
+		      // ⚠ 写使能必须**恰好一拍**：req_valid 在 S_DONE 里可能还举着（done
+		      //   是电平），所以在这里（S_IDLE，真正接受请求的那一拍）锁存数据、
+		      //   发一拍推送脉冲；下一拍 FIFO 收下，不会因 valid 多持而写多次。
+		      if (!tx_fifo_full) begin
+			 tx_fifo_wr    <= 1'b1;
+			 tx_fifo_wdata <= req_wdata[7:0];
+		      end
+		   end
+
+		   {1'b1, R_DIV}:  div       <= req_wdata[15:0];
+		   {1'b0, R_DIV}:  rdata_lat <= {16'h0, div};
+		   {1'b0, R_STAT}: rdata_lat <= {27'h0, fifo_empty, fifo_full,
+						 tx_busy, rx_req, tx_ready};
+		   default:        rdata_lat <= 32'h0;	// 写 STAT / 保留偏移：读回 0
+		 endcase
+		 st <= S_DONE;
 	      end
 	   end
 
@@ -192,15 +211,34 @@ module uart_dev
    // 串口本体：与 DM 共用同一份 std-uart 实现
    //========================================================================
 
-   // 写 DATA 且 TX 空闲 -> 起一帧。tx_ready 就是 !tx_busy，所以这里等价于
-   // "只要主机按握手来写，就不会丢字节"。
-   wire tx_start = wr_data && tx_ready;
+   // ---- TX 侧：发送器自己从 FIFO 取字节（写侧在 S_IDLE 的 case 里）----
+   //
+   // ⚠ fifo_ctrl 的读口 dout 是**寄存输出**：dout 比 queue_head 晚一拍；刚写进
+   //   空 FIFO 的第一个字节，要两拍后 dout 才等于它。若直接
+   //   `tx_start = !empty && !busy`，第一个字节会把存储器里的旧内容发出去。
+   //   所以先等 tx_rdy（dout 已跟上队首）再起帧。多等的这 1 个 clk 相对一帧
+   //   的 ~10 个位周期可以忽略。弹出后 dout 同样会滞后一拍，所以 tx_rdy 清掉
+   //   重等 —— 那时 tx_busy 本来就还压着，不会重复启动。
+   assign tx_start   = tx_rdy && !tx_busy;
+   assign tx_fifo_rd = tx_start;		// 起一帧 = 恰好弹出一个字节
+
+   always @(posedge clk) begin
+      if (rst)
+	tx_rdy <= 1'b0;
+      else if (tx_start)
+	tx_rdy <= 1'b0;
+      else if (!tx_fifo_empty)
+	tx_rdy <= 1'b1;
+   end
+
+   // 有空间就能写：不再是"等这一帧发完"
+   assign tx_ready = ~tx_fifo_full;
 
    uart_tx_std_impl utx
      (
       .clk(clk), .rst(rst),
       .reload(div),
-      .start(tx_start), .data(req_wdata[7:0]),
+      .start(tx_start), .data(tx_fifo_rdata),
       .tx(tx), .busy(tx_busy), .done(tx_done)
       );
 
@@ -210,8 +248,6 @@ module uart_dev
       .reload(div),
       .data(rx_data), .valid(rx_valid)
       );
-
-   assign tx_ready = ~tx_busy;
 
    //========================================================================
    // RX FIFO：devices/fifo/（2048 字节存储、2047 可用，一块 18Kb BSRAM）
@@ -230,6 +266,20 @@ module uart_dev
       );
 
    assign rx_req = ~fifo_empty;
+
+   //========================================================================
+   // TX FIFO：与 RX 共用同一份 devices/fifo/ 实现（2048 深、2047 可用）
+   //========================================================================
+   fifo_ctrl txf
+     (
+      .clk(clk), .rst(rst),
+      .wdata(tx_fifo_wdata),
+      .rdata(tx_fifo_rdata),
+      .req_wr(tx_fifo_wr),
+      .req_rd(tx_fifo_rd),
+      .is_full(tx_fifo_full),
+      .is_empty(tx_fifo_empty)
+      );
 
    //========================================================================
    // 位时钟输出：周期 = 位周期 = DIV+1 个 clk

@@ -28,10 +28,15 @@
  * 寄存器（32 位访问；devices/std-uart/uart_dev.v，北桥设备 6）
  * ----------------------------------------------------------
  *   基址 0xFFFF_F400 —— 从 r0 偏移 -0xC00，按 addr[4:2] 译码：
- *     +0x00 DATA  [-0xC00]  写 = 发一个字节（要先等 tx_ready）
+ *     +0x00 DATA  [-0xC00]  写 = 入 TX FIFO（要先等 tx_ready；FIFO 满时丢弃）
  *                           读 = 从 RX FIFO 取一个
  *     +0x04 DIV   [-0xBFC]  位周期 = DIV + 1 个 clk
- *     +0x08 STAT  [-0xBF8]  [0]tx_ready [1]rx_req [2]tx_busy [3]rx_full [4]rx_empty
+ *     +0x08 STAT  [-0xBF8]  [0]tx_ready(TX FIFO 未满) [1]rx_req [2]tx_busy
+ *                            [3]rx_full [4]rx_empty
+ *
+ *   ⚠ `tx_ready` 现在表示 **TX FIFO 未满**，不再是"串口空闲"。TX FIFO 有
+ *     2047 字节缓冲：`uart_putc` 写进去就返回，连续发送时基本不用等串口发完，
+ *     只有 FIFO 满（连续发了 ~2047 字节还没发走）才会卡在 `while (!tx_ready)`。
  *
  *   ⚠ **DIV 一定要写整字**（32 位）。只写低字节会让高字节留成不确定值。
  *   ⚠ 引脚是 uart1_tx = pin 73 / uart1_rx = pin 74（tops/dbg/dbg.cst），
@@ -74,11 +79,11 @@
 #define UART_STAT (*(volatile unsigned int *)(-0xBF8))	/* 0xFFFF_F408 */
 
 /* STAT 位 */
-#define UART_TX_READY 1u	/* bit0：可以写 DATA 了 */
+#define UART_TX_READY 1u	/* bit0：TX FIFO 未满，可以写 DATA */
 #define UART_RX_REQ   2u	/* bit1：RX FIFO 非空 */
-#define UART_TX_BUSY  4u	/* bit2 */
-#define UART_RX_FULL  8u	/* bit3 */
-#define UART_RX_EMPTY 16u	/* bit4 */
+#define UART_TX_BUSY  4u	/* bit2：正在发一帧（FIFO 里可能还有排队的） */
+#define UART_RX_FULL  8u	/* bit3：RX FIFO 满 */
+#define UART_RX_EMPTY 16u	/* bit4：RX FIFO 空 */
 
 /* 本板 27MHz 直连下的 115200。换时钟/波特率就覆盖它。 */
 #ifndef UART_DIV_DEFAULT
@@ -116,7 +121,10 @@ static void uart_set_div(unsigned int div)
  * 发送
  *--------------------------------------------------------------------------*/
 
-/* 发一个字节，先等 tx_ready。\n 不会自动变 \r\n —— 串口终端要 \r\n 就自己发。 */
+/* 发一个字节：先等 TX FIFO 有空间（tx_ready），再写 DATA 入队。
+ * FIFO 有 2047 字节缓冲，所以只有连续发很多字节（或 DMA 猛灌）时才会真的
+ * 等到串口把前面的发完。
+ * \n 不会自动变 \r\n —— 串口终端要 \r\n 就自己发。 */
 static void uart_putc(int c)
 {
 	while ((UART_STAT & UART_TX_READY) == 0) {

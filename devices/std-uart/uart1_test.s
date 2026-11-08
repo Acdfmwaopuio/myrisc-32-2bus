@@ -11,9 +11,10 @@
 // ----------------------------------------------------------------------------
 //   SoC 里的**应用串口** uart_dev（devices/std-uart/uart_dev.v）：
 //     * 北桥设备 6，MMIO 基址 0xFFFF_F400 —— 从 r0 偏移 -0xC00
-//         +0x00 DATA  [-0xC00] 写=发一字节(要求 tx_ready) / 读=从 RX FIFO 取一个
+//         +0x00 DATA  [-0xC00] 写=入 TX FIFO(要求 tx_ready) / 读=从 RX FIFO 取一个
 //         +0x04 DIV   [-0xBFC] 位周期 = DIV+1 个 clk
-//         +0x08 STAT  [-0xBF8] [0]tx_ready [1]rx_req [2]tx_busy [3]rx_full [4]rx_empty
+//         +0x08 STAT  [-0xBF8] [0]tx_ready(TX FIFO 未满) [1]rx_req [2]tx_busy
+//                              [3]rx_full [4]rx_empty
 //     * 引脚：uart1_tx = pin 73，uart1_rx = pin 74（见 tops/dbg/dbg.cst）
 //   ⚠ 跟调试口 dbg_rx/dbg_tx（pin 70/69、DM 自带、dbg_reload=233）**无关**。
 //     下载程序走的是调试口，测试输出走的是 pin 73。
@@ -90,7 +91,7 @@
 // 上电入口
 //-----------------------------------------------------------------------------
 start:
-        li   gp, 1                   // STAT[0] tx_ready 掩码
+        li   gp, 1                   // STAT[0] tx_ready(TX FIFO 未满) 掩码
         li   t0, 2                   // STAT[1] rx_req   掩码
         li   s0, 0x0F                // 低 4 位掩码（LED 只碰 ODR[3:0]）
 

@@ -17,10 +17,10 @@
 #       * 引脚 dbg.cst 里已经有了：uart1_rx = pin 74，uart1_tx = pin 73。
 #       * uart_dev.v 常驻 rtl_srcs（Makefile:40 的说明），**不需要改源文件清单**。
 #       * 寄存器（devices/std-uart/uart_dev.v，32 位布局）：
-#           +0x00 DATA  写=发一字节（要求 tx_ready）  读=从 RX FIFO 取一个
+#           +0x00 DATA  写=入 TX FIFO（要求 tx_ready）  读=从 RX FIFO 取一个
 #           +0x04 DIV   位周期 = DIV+1 个 clk。**必须写字**
 #                       13.5MHz -> 116，27MHz -> 233
-#           +0x08 STAT  bit0 tx_ready / bit1 rx_req / bit2 tx_busy
+#           +0x08 STAT  bit0 tx_ready(TX FIFO 未满) / bit1 rx_req / bit2 tx_busy
 #                       bit3 rx_full / bit4 rx_empty
 #
 #       ⚠ 别和调试串口搞混：dbg_rx/dbg_tx（pin 70/69，115200，dbg_reload=233）

@@ -13,7 +13,7 @@
 | 顶层 | `devices/std-uart/uart_dev.v` | `tops/dbg/dbg.v` |
 | 基址 | `0xFFFF_F400`（偏移 `-0x0C00`）| 不占地址空间（调试通道自有协议）|
 | 串口本体 | `devices/std-uart/uart_{tx,rx}_std_impl.v` | **同一份** |
-| 收发缓冲 | RX：2048 字节 FIFO；TX：一级寄存器 | 无（调试链路是请求-应答的）|
+| 收发缓冲 | RX / TX 各 2048 字节 FIFO（**2047 可用**）| 无（调试链路是请求-应答的）|
 | 波特率 | `DIV` **寄存器**，运行时可写 | `dbg_reload` parameter |
 | 面向 CPU | 32 位总线从机（北桥设备口）| 不进总线，由 DM 自己驱动 |
 
@@ -21,10 +21,10 @@
 std-uart，两套都要维护；现在只有后者。
 
 ```
-devices/std-uart/uart_dev.v          # 总线从机 + 收发 + FIFO（SoC 的串口设备）
+devices/std-uart/uart_dev.v          # 总线从机 + 收发 + RX/TX FIFO（SoC 的串口设备）
 devices/std-uart/uart_tx_std_impl.v  # 发送器：位周期 = reload+1 个 clk
 devices/std-uart/uart_rx_std_impl.v  # 接收器：两级同步 + 半比特对齐 + 中央采样
-devices/fifo/fifo_ctrl.v             # RX FIFO 控制（2048 存储 / 2047 可用）
+devices/fifo/fifo_ctrl.v             # FIFO 控制（RX/TX 各一块；2048 存储 / 2047 可用）
 devices/fifo/dual_port_mem.v         # 那块 18Kb BSRAM
 devices/fifo/tb.v                    # FIFO 自己的测试台
 ```
@@ -37,7 +37,7 @@ devices/fifo/tb.v                    # FIFO 自己的测试台
 
 | 偏移 | 名字 | 访问 | 说明 |
 |---|---|---|---|
-| `+0x00` | `DATA` | 写 | 发一个字节。**要求 `tx_ready=1`**；TX 忙时这一笔直接被丢弃 |
+| `+0x00` | `DATA` | 写 | 入 TX FIFO 一个字节。**要求 `tx_ready=1`**；FIFO 满时这一笔直接被丢弃 |
 | `+0x00` | `DATA` | 读 | 从 RX FIFO 取一个字节。FIFO 空时读回 `0` 且**不弹出** |
 | `+0x04` | `DIV` | R/W | 波特分频：**位周期 = `DIV+1` 个 clk**。复位值 `116` |
 | `+0x08` | `STAT` | 读 | 见下 |
@@ -47,7 +47,7 @@ devices/fifo/tb.v                    # FIFO 自己的测试台
 
 | 位 | 名字 | 含义 |
 |---|---|---|
-| 0 | `tx_ready` | `~tx_busy`，可以写 `DATA` |
+| 0 | `tx_ready` | `~tx_fifo_full`，TX FIFO 未满、可以写 `DATA` |
 | 1 | `rx_req` | `~rx_empty`，FIFO 里有字节可读 |
 | 2 | `tx_busy` | 正在发一帧 |
 | 3 | `rx_full` | FIFO 已满；**此时再收到的字节会被丢弃** |
@@ -127,13 +127,21 @@ tx: ──1──0──D0──D1──D2──D3──D4──D5──D6──
 
 ---
 
-## 4. RX FIFO（`devices/fifo/`）
+## 4. RX / TX FIFO（`devices/fifo/`）
 
 - 11 位读写指针 + 2048 深存储器 → **可用 2047**（`head==tail` 空、`head==tail+1`
   满，故意浪费一格）
 - 一块 18Kb BSRAM 就装得下；旧的 `fifo_32B.v` 只有 32 字节
 - 读请求后 1 个时钟 `rdata` 有效
 - **满时写入被忽略**（`uart_dev` 里还额外做了一层 `rx_valid && !fifo_full` 的门）
+
+RX 用一块，**TX 也例化一块同样的 `fifo_ctrl`**（第二块 18Kb BSRAM）：
+
+- 写 `DATA` 只入队（在 `S_IDLE` 那一拍锁存数据 + 发一拍推送脉冲），发送器自己
+  按帧从队首取；`tx_ready = ~tx_fifo_full`，所以 CPU / DMA 可以成批灌
+- `fifo_ctrl` 的读口是**寄存输出**（`dout` 比 `head` 晚一拍；空->非空的首字节
+  晚两拍），所以 TX 侧要等 `tx_rdy`（dout 已跟上队首）再起帧，否则首字节会把
+  存储器里的旧值发出去
 
 > ⚠ `fifo_ctrl.v` / `dual_port_mem.v` 曾经有一个**仿真/综合语义不一致**的坑：
 > 指针用**阻塞** `++`、存储器用**阻塞** `=`，而存储器地址就是那两个指针。
@@ -147,16 +155,20 @@ tx: ──1──0──D0──D1──D2──D3──D4──D5──D6──
 ## 5. 数据通路（为什么要按握手来写）
 
 ```
-CPU ──总线──► uart_dev ──wr──► uart_tx_std_impl ──► tx
-                  │
-                  └──rx_valid──► fifo_ctrl ──► (rx_req = ~empty)
-                                     ▲
-CPU/中断/DMA ◄───────────────────────┘
-     读 DATA = 弹出队首
+CPU/中断/DMA ──写 DATA──► TX FIFO ──(发送器自己取)──► uart_tx_std_impl ──► tx
+                            (tx_ready = ~tx_fifo_full)
+
+tx ──► uart_rx_std_impl ──rx_valid──► RX FIFO ──► 读 DATA = 弹出队首
+                                        (rx_req = ~fifo_empty)
 ```
 
-**发送侧没有缓冲**：`DATA` 写进去就直接起一帧，TX 忙的时候写进来的字节**直接丢掉**。
-所以"内存 → TX"这类批量发送（DMA）**必须**用 `tx_ready` 律速。
+**RX 和 TX 现在都有 2047 字节缓冲**：写 `DATA` 只是把字节塞进 TX FIFO，发送器
+自己按帧取；FIFO 满的时候再写进来的字节才会被丢弃（STAT.bit0 会提前变成 0）。
+所以"内存 → TX"这类批量发送（DMA）**仍然要用 `tx_ready` 律速**，但节奏从
+"每个字节等一帧发完（115200 下 87 µs）"变成"FIFO 有空位就放行"，可以成批灌。
+
+**发送侧没有背压**：串口线上该发多久还是多久，FIFO 只是把 CPU 从
+"逐字节等 `tx_busy`"里解放出来（软/硬件可以先去干别的）。
 
 ---
 
@@ -172,19 +184,24 @@ assign nb_irq_lines = {dma_irq, uc1_tx_ready, uc1_rx_req, exti};
 把 `own[6]` 交给 DMA 之后，DMA 就能用 `DREQ` 选 `rx_req`（收包 / 回显）或
 `tx_ready`（发包）来律速。细节和限制见 `doc/dma-design.md` §7.9 与 §7.9.1。
 
+> ⚠ `tx_ready` 现在的含义是"**TX FIFO 未满**"，电平几乎恒为 1。中断号 6
+> （`IRQ_UART1_TX`）如果被使能，会一直挂在"有空间"上 —— 想要"发送完成"中断，
+> 得另外加一个 `tx_empty` / `tx_done` 类的状态位（STAT 的 bit5..31 目前保留）。
+
 ---
 
 ## 7. 测试
 
 ```bash
-bash test-instr/autotest/run_uart.sh      # uart_dev 单元测试（19 项）
+bash test-instr/autotest/run_uart.sh      # uart_dev 单元测试（23 项）
 cd devices/fifo && iverilog -g2012 -s fifo_ctrl_tb -o /tmp/fifo_tb.vvp \
     fifo_ctrl.v dual_port_mem.v tb.v && vvp /tmp/fifo_tb.vvp   # FIFO 自身（4160 项）
 ```
 
-`uart_dev_tb.v` 覆盖：复位值、`DIV` 读写回环、单字节环回、多字节先入先出、
-"一次读 = 恰好弹出一个"、发送中 `tx_ready`/`tx_busy`、写满 FIFO（`rx_full`）、
-保留偏移读回 0。
+`uart_dev_tb.v` 覆盖：复位值、`DIV` 读写回环、单字节环回（顺带验 TX FIFO
+空->非空的首字节）、多字节先入先出（连写**不等** `tx_ready`）、"一次读 = 恰好
+弹出一个"、发送中 `tx_busy=1` 但 `tx_ready` 仍为 1 且可继续排队、写满 RX FIFO
+（`rx_full`）、写满 TX FIFO 后 `tx_ready=0` 并恢复、保留偏移读回 0（共 23 项）。
 
 > ⚠ 测试里波特率取小值（`DIV=1`）只是为了跑得快；`DIV=0` 收不稳（见 §2）。
 

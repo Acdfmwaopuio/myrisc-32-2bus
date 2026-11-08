@@ -20,11 +20,15 @@
 //   TC1 复位：DIV 读回 116；STAT 的 tx_ready=1、rx_req=0、rx_empty=1
 //   TC2 DIV 读写回环（1 / 233）
 //   TC3 单字节环回：写 0xA5，等到 rx_req，读回来还是 0xA5
-//   TC4 多字节顺序：连写 4 个不同字节，读回顺序一致
+//        （同时也验 TX FIFO 空->非空后的**第一个字节**没发成旧值）
+//   TC4 多字节顺序：连写 4 个不同字节（**不轮询 tx_ready**），读回顺序一致
 //   TC5 「一次读 = 恰好弹出一个」：写 2 个读 3 次，第 3 次得 0 且 rx_req=0
-//   TC6 STAT：发送中 tx_busy=1/tx_ready=0，发完恢复
-//   TC7 rx_full：不回读，一直写，FIFO 会满（2047 可用）且 STAT 报出来
+//   TC6 TX FIFO：发送中 tx_busy=1，但 tx_ready 仍为 1（可继续写）；
+//       发送中排队的字节按序发出
+//   TC7 rx_full：不回读，一直写，RX FIFO 会满（2047 可用）且 STAT 报出来
+//       （TX 侧也有 2047 缓冲，所以"写进总线的字节数"约 4094，不是 2047）
 //   TC8 保留偏移读回 0
+//   TC9 TX FIFO 满：tx_ready=0；排走一帧后恢复 1
 //=============================================================================
 `timescale 1ns/1ps
 module uart_dev_tb;
@@ -157,6 +161,7 @@ module uart_dev_tb;
 
    //========================================================================
    integer k, w;
+   reg     fullflag;
    reg [7:0] got [0:3];
 
    initial begin
@@ -194,15 +199,11 @@ module uart_dev_tb;
       chk("loop.data", rdv[7:0] === 8'hA5, "读回来还是 0xA5");
 
       //--------------------------------------------------------------------
-      $display("-- TC4 多字节顺序（先入先出）--");
-      // TX 要一帧一帧发，所以每写一个要等 tx_ready 回来一点；
-      // 这里靠握手：wr 会等 done，而 DATA 写是单周期的，
-      // 所以显式等 tx_ready 再写下一个。
-      for (k = 0; k < 4; k = k + 1) begin
-         tmo = 0;
-         while (!tx_ready && tmo < 200) begin @(negedge clk); tmo = tmo + 1; end
+      $display("-- TC4 多字节顺序（先入先出，不轮询 tx_ready）--");
+      // 写 DATA 现在只是塞进 TX FIFO，连写不用等 tx_ready；
+      // 发送器自己按帧把队首发出去（顺带验 TX FIFO 的顺序）。
+      for (k = 0; k < 4; k = k + 1)
          wr(R_DATA, 32'h11 + k);
-      end
       wait_rx_n(4, 400);
       for (k = 0; k < 4; k = k + 1) begin
          rd(R_DATA);
@@ -214,11 +215,7 @@ module uart_dev_tb;
 
       //--------------------------------------------------------------------
       $display("-- TC5 一次读 = 恰好弹出一个 --");
-      tmo = 0;
-      while (!tx_ready && tmo < 200) begin @(negedge clk); tmo = tmo + 1; end
       wr(R_DATA, 32'h5A);
-      tmo = 0;
-      while (!tx_ready && tmo < 200) begin @(negedge clk); tmo = tmo + 1; end
       wr(R_DATA, 32'h5B);
       wait_rx_n(2, 400);
       rd(R_DATA);
@@ -230,24 +227,34 @@ module uart_dev_tb;
       chk("pop.rxreq0", rx_req === 1'b0, "读完 rx_req 落下");
 
       //--------------------------------------------------------------------
-      $display("-- TC6 发送中 tx_ready / tx_busy --");
+      $display("-- TC6 发送中：tx_busy=1，但 tx_ready 仍为 1（FIFO 有空间）--");
       // 位周期调大到 51 拍（DIV=50）-> 一帧 510 拍，"发送中"窗口足够长。
       // （DIV=1 时一帧只有 20 拍，一次总线读的往返就过去了，测不到 busy。）
       wr(R_DIV, 32'd50);
-      tmo = 0;
-      while (!tx_ready && tmo < 2000) begin @(negedge clk); tmo = tmo + 1; end
       wr(R_DATA, 32'h3C);
       @(negedge clk);
       rd(R_STAT);
-      chk("busy.txrdy", rdv[0] === 1'b0, "发送中 tx_ready=0");
       chk("busy.txbusy", rdv[2] === 1'b1, "发送中 tx_busy=1");
+      chk("busy.txrdy", rdv[0] === 1'b1, "发送中 tx_ready 仍为 1（FIFO 有空间，可继续写）");
+      // 发送中再写一个：进 FIFO 排队，等第一帧发完接着发
+      wr(R_DATA, 32'h3D);
+      wait_rx_n(2, 4000);
+      rd(R_DATA);
+      chk("busy.first", rdv[7:0] === 8'h3C, "发送中排队的字节：先写的先发");
+      rd(R_DATA);
+      chk("busy.second", rdv[7:0] === 8'h3D, "第二个字节按序发出");
+      // RX 在停止位**中央**就收到字节了，TX 的 busy 还要再持续半个位周期，
+      // 所以显式等 busy 落下再断言（DIV=50 时半个位 ≈ 255 拍）。
       tmo = 0;
-      while (!tx_ready && tmo < 2000) begin @(negedge clk); tmo = tmo + 1; end
       rd(R_STAT);
-      chk("busy.done", rdv[0] === 1'b1, "发完 tx_ready 回 1");
+      while ((rdv[2] !== 1'b0) && (tmo < 4000)) begin
+         rd(R_STAT);
+         tmo = tmo + 1;
+      end
+      chk("busy.done", rdv[2] === 1'b0, "发完 tx_busy 落 0");
 
       //--------------------------------------------------------------------
-      $display("-- TC7 rx_full：不回读，写满 FIFO（2047 可用）--");
+      $display("-- TC7 rx_full：不回读，写满 RX FIFO（2047 可用）--");
       wr(R_DIV, 32'd1);			// 位周期 2 拍（DIV=0 的 1 拍一位 RX 收不稳，见文件头）
       // 清空已有的
       rd(R_DATA);
@@ -256,9 +263,11 @@ module uart_dev_tb;
       tmo = 0;
       // 一直写，直到 STAT 报 rx_full（或超时）
       //
-      // ⚠ 每次写 DATA 前必须等 tx_ready：TX 忙时写 DATA 这一笔是**直接丢弃**的
-      //   （字节根本没发出去，也就不会环回进 RX FIFO）。不等的话 k 会数进两倍的
-      //   写入次数 —— 踩过，k 正好 ≈ 2×2048。
+      // ⚠ 每次写 DATA 前仍必须等 tx_ready：现在 tx_ready = TX FIFO 未满；
+      //   不等就写，会在 TX FIFO 满时丢字节（字节没发出去，也就不会环回进 RX）。
+      //
+      //   注意 k 不再是 ~2047：TX 侧也有 2047 字节缓冲，所以"已写进总线、还没
+      //   环回到 RX"的字节最多 ~2047 个，k 会到 ~4094（实测 4096）。
       while (tmo < 60000) begin
          rd(R_STAT);
          if (rdv[3] === 1'b1) begin
@@ -272,13 +281,39 @@ module uart_dev_tb;
          end
       end
       chk("full.reached", tmo === 99999, "FIFO 最终报满（rx_full=1）");
-      chk("full.count", (k > 1900) && (k < 2100),
-          $sformatf("满之前收进了 %0d 个字节（FIFO 可用 2047）", k));
+      chk("full.count", (k > 4000) && (k < 4200),
+          $sformatf("满之前收进了 %0d 个字节（RX 2047 + TX 缓冲 ~2047）", k));
 
       //--------------------------------------------------------------------
       $display("-- TC8 保留偏移读回 0 --");
       rd(BASE + 32'h0C);
       chk("rsvd.zero", rdv === 32'h0, "未实现的偏移读回 0");
+
+      //--------------------------------------------------------------------
+      $display("-- TC9 TX FIFO 满：tx_ready=0；排走一帧后恢复 1 --");
+      // TC7 结束时 TX FIFO 里还排着 ~2047 个字节（RX 已满、不再回读）。
+      // 这里把它补满，验证 tx_ready = "TX FIFO 未满" 这个语义及其恢复。
+      // 关掉环回，免得 TX 继续发时又把 RX 灌满。
+      loopback = 1'b0;
+      wr(R_DIV, 32'd1);
+      fullflag = 1'b0;
+      tmo = 0;
+      while (!fullflag && (tmo < 4000)) begin
+         rd(R_STAT);
+         if (rdv[0] === 1'b0) fullflag = 1'b1;
+         else begin
+            wr(R_DATA, 32'h00);
+            tmo = tmo + 1;
+         end
+      end
+      chk("txfull.reached", fullflag === 1'b1, "TX FIFO 写满后 tx_ready=0");
+      // 排走一个字节（一帧 20 拍）后，tx_ready 应恢复 1
+      tmo = 0;
+      while ((rdv[0] !== 1'b1) && (tmo < 2000)) begin
+         rd(R_STAT);
+         tmo = tmo + 1;
+      end
+      chk("txfull.recover", rdv[0] === 1'b1, "排走一个字节后 tx_ready 恢复 1");
 
       //--------------------------------------------------------------------
       if (nfail == 0)
