@@ -211,8 +211,12 @@ assign nb_irq_lines = {dma_irq, uc1_tx_ready,
 >    （比借线干净，代价是向量表布局要跟着改）。
 
 `own[6]`（见 `rtl-design/bus_ctrl_reg.v`）决定串口归 CPU 还是归 DMA。
-把 `own[6]` 交给 DMA 之后，DMA 就能用 `DREQ` 选 `rx_req`（收包 / 回显）或
-`tx_ready`（发包）来律速。细节和限制见 `doc/dma-design.md` §7.9 与 §7.9.1。
+⚠ 目前 `dma_ctrl` **还没有 `DREQ`/`pace` 输入**，`soc_v2` 里 `rx_req`/`tx_ready`
+只接到中断线上；所以 DMA 直接写 `DATA` 是"全速灌"，**TX FIFO 满时写入被静默丢弃**。
+板上实测（`doc/dma-design.md` §7.9.2、`tops/dbg/dma_uart_check.py`）：
+整块 ≤2047 字节能全送达；4000 字节整块只上线 2067；分块（2×2000、块间等
+`tx_empty`）可全送达，但块间要把 `own[6]` 还给 CPU 才能读 `STAT`。
+DMA 的 `DREQ` 流控、以及 `doc/dma-design.md` §7.9.1 的详细限制，见那两节。
 
 > ⚠ `tx_ready` 现在的含义是"**TX FIFO 未满**"，电平几乎恒为 1，**别**把它当
 > "发送完成"中断（中断号 6 使能了会一直挂着）。发送完成看 **irq4 / STAT[5]**。
@@ -223,6 +227,7 @@ assign nb_irq_lines = {dma_irq, uc1_tx_ready,
 
 ```bash
 bash test-instr/autotest/run_uart.sh      # uart_dev 单元测试（29 项）
+python3 tops/dbg/dma_uart_check.py        # **板上**：DMA 直接灌 TX 的三种情形（需 uart_dev/DMA 比特流）
 cd devices/fifo && iverilog -g2012 -s fifo_ctrl_tb -o /tmp/fifo_tb.vvp \
     fifo_ctrl.v dual_port_mem.v tb.v && vvp /tmp/fifo_tb.vvp   # FIFO 自身（4160 项）
 ```
