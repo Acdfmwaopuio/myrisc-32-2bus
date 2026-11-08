@@ -26,6 +26,7 @@ bash test-instr/autotest/run_owner.sh    # 北桥所有权 mux + 违规通道（
 bash test-instr/autotest/run_dma_e2e.sh  # **整机级**：CPU 程序（汇编）真的去使用 DMA
 bash test-instr/autotest/run_dma_c.sh    # 同一件事的 **C 版** —— 顺带跑通 C 工具链
 bash test-instr/autotest/run_uart.sh     # 串口设备 uart_dev（组件级，自带 FIFO）
+bash test-instr/autotest/run_uart_irq.sh # UART 发送完成中断（**整机级**：tx_empty -> irq4 -> ISR -> iret）
 bash test-instr/autotest/run_sdram.sh    # SDRAM 设备（北桥 11/12）CPU 级端到端（真颗粒模型）
 bash test-instr/autotest/run_sdram_exec.sh # **程序住在 SDRAM 里执行**的吞吐量（与住 block0 对拍）
 ```
@@ -67,6 +68,7 @@ AUTOTEST RESULT: PASS          # 或 FAIL (...)
 | `run_dma_e2e.sh` | `DMA_E2E RESULT: PASS` | `build/dma_e2e.log` | — |
 | `run_dma_c.sh` | `DMA_E2E RESULT: PASS` ※ | `build/dma_e2e_c.log` | — |
 | `run_uart.sh` | `UART RESULT: PASS` | `build/uart.log` | — |
+| `run_uart_irq.sh` | `UART_IRQ RESULT: PASS` | `build/uart_tx_irq.log` | `build/uart_tx_irq.vcd` |
 | `run_sdram.sh` | `SDRAM RESULT: PASS` | `build/sdram.log` | `build/sdram.vcd` |
 | `run_sdram_exec.sh` | `EXEC RESULT: PASS` ×2 ※2 | `build/sdram_exec_{bram,sdram}.log` | `build/sdram_exec_{bram,sdram}.vcd` |
 
@@ -93,6 +95,27 @@ AUTOTEST RESULT: PASS          # 或 FAIL (...)
 且可继续排队、写满 RX FIFO（2047 可用）、写满 TX FIFO 后 `tx_ready=0` 并恢复、
 保留偏移读回 0、`tx_empty`（STAT[5]：空闲=1 / 发送中=0 / 发完回 1，且 TX FIFO
 还有排队字节时不许提前为 1 —— 专门守着"两帧之间 tx_busy 有一拍为 0"那个坑）。
+
+**`run_uart_irq.sh` 是另一回事：它跑整颗 SoC**，只为把"发送完成"这条横跨四个
+模块的链验穿（组件测试碰不到）：
+
+```
+写 DATA -> TX FIFO 排空 -> uart_dev.tx_empty 上升沿
+        -> soc_v2 的 1 拍脉冲（与 exti[4] 线与）-> nb_irq_lines[4]
+        -> intr_ctrl 挂 irqs[4] -> CPU 进 ISR @0x100
+        -> ISR 写 0x3F4 + W1C 清挂起 -> iret 返回 -> **不重入**
+```
+
+`uart_tx_irq.asm` 连写 3 个字节，等 `STAT[5]`（tx_empty）后写证据字
+`0x3F0=0x5A5A`；ISR 写 `0x3F4=0xA5`。tb 判 8 项：向量槽 `isr_addr[4]=0x100`、
+`nb_irq_lines[4]` 上**恰好 1 个 1 拍脉冲**（不是电平，所以不会风暴）、`irqs[4]`
+被置起过、pc 到过 0x100、**只进 1 次 ISR**、两个证据字、结束时 `irqs[4]=0`。
+
+> ⚠ 程序里 `DIV=8`（一帧 90 拍）**不是随便取的**：CPU 写一个字节要 ~60 拍，
+> 取 `DIV=1`（一帧 20 拍）时 TX 会在两个字节之间排空，于是"每写一个字节就
+> drain 一次"、看到 3 个 `tx_empty` 上升沿 —— 那是**电平的正常语义**（队列空
+> 了就是空了），不是 bug。`DIV=8` 让线速慢于 CPU，FIFO 不空，整批只 drain
+> 一次，与板上 `DIV=233`（一帧 2340 拍、CPU 一字节 ~66 拍）的情形一致。
 
 设备本身的寄存器表和注意事项见 `agent/USART.md`。
 
@@ -731,6 +754,8 @@ GPIO 的 **IDR**（引脚真实电平、且已两级同步）而不是 ODR（那
 | `run_owner.sh`（北桥所有权 + 违规通道，11 个设备端口） | **36/36 PASS** |
 | `run_dma_e2e.sh`（CPU 程序真的用 DMA，整机级，汇编版） | **20/20 PASS** |
 | `run_dma_c.sh`（同上，**C 版**；结果字与汇编版逐项一致） | **20/20 PASS** |
+| `run_uart.sh`（uart_dev 组件级：FIFO/环回/tx_empty 语义） | **29/29 PASS** |
+| `run_uart_irq.sh`（整机级：tx_empty -> irq4 -> ISR -> iret，不重入） | **8/8 PASS** |
 
 > 2026-10-05：`run_intr_cpu.sh` 曾经掉到 6/7（`ret-seqn` FAIL），**不是 RTL 的错**，
 > 是测试程序自己的竞争 —— ISR0 和主程序共用日志指针 `r10`。详见本文前面
