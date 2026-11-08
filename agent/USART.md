@@ -133,7 +133,7 @@ tx: ──1──0──D0──D1──D2──D3──D4──D5──D6──
   满，故意浪费一格）
 - 一块 18Kb BSRAM 就装得下；旧的 `fifo_32B.v` 只有 32 字节
 - 读请求后 1 个时钟 `rdata` 有效
-- **满时写入被忽略**（`uart_dev` 里还额外做了一层 `rx_valid && !fifo_full` 的门）
+- **满时写入被忽略**（`uart_dev` 里还额外做了一层 `rx_valid && !rx_fifo_full` 的门）
 
 RX 用一块，**TX 也例化一块同样的 `fifo_ctrl`**（第二块 18Kb BSRAM）：
 
@@ -159,7 +159,7 @@ CPU/中断/DMA ──写 DATA──► TX FIFO ──(发送器自己取)──�
                             (tx_ready = ~tx_fifo_full)
 
 tx ──► uart_rx_std_impl ──rx_valid──► RX FIFO ──► 读 DATA = 弹出队首
-                                        (rx_req = ~fifo_empty)
+                                        (rx_req = ~rx_fifo_empty)
 ```
 
 **RX 和 TX 现在都有 2047 字节缓冲**：写 `DATA` 只是把字节塞进 TX FIFO，发送器

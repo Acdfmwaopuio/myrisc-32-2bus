@@ -109,7 +109,7 @@ module uart_dev
    // 复位值 116 = 13.5MHz 下 115200（与 dbg.v 的默认 RELOAD 同源）
    reg [15:0] div = 16'd116;
 
-   reg        fifo_rd;		// 向 RX FIFO 发一次弹出请求
+   reg        rx_fifo_rd;		// 向 RX FIFO 发一次弹出请求
    reg        tx_fifo_wr;	// 向 TX FIFO 推一个字节（一拍脉冲）
    reg [7:0]  tx_fifo_wdata;	// 与 tx_fifo_wr 同拍有效
 
@@ -118,8 +118,8 @@ module uart_dev
    wire       tx_busy, tx_done;
    wire [7:0] rx_data;
    wire       rx_valid;
-   wire [7:0] fifo_rdata;
-   wire       fifo_full, fifo_empty;
+   wire [7:0] rx_fifo_rdata;
+   wire       rx_fifo_full, rx_fifo_empty;
 
    // ---- TX FIFO（第二块 fifo_ctrl；写侧/读侧都在下面的 TX 段里）----
    wire [7:0] tx_fifo_rdata;
@@ -145,11 +145,11 @@ module uart_dev
 	 st           <= S_IDLE;
 	 rdata_lat    <= 32'h0;
 	 div          <= 16'd116;
-	 fifo_rd      <= 1'b0;
+	 rx_fifo_rd   <= 1'b0;
 	 tx_fifo_wr   <= 1'b0;
 	 tx_fifo_wdata <= 8'h0;
       end else begin
-	 fifo_rd    <= 1'b0;			// 默认都是脉冲
+	 rx_fifo_rd <= 1'b0;			// 默认都是脉冲
 	 tx_fifo_wr <= 1'b0;
 
 	 case (st)
@@ -164,13 +164,13 @@ module uart_dev
 		      //   posedge 上更新。**先弹出、下一拍再读 dout** 时，dout 已经在那个
 		      //   posedge 被刷成了 mem[新 head]（那格通常没写过），于是读出 0。
 		      //
-		      //   实测踩过：单字节环回读出来是 0，但 fifo_rdata 明明是 0xA5 ——
+		      //   实测踩过：单字节环回读出来是 0，但 rx_fifo_rdata 明明是 0xA5 ——
 		      //   正是这个竞态。
 		      //
 		      //   在这一拍收就没问题：此时的 dout 一定还是 mem[旧 head]。
 		      if (rx_req) begin
-			 rdata_lat <= {24'h0, fifo_rdata};
-			 fifo_rd   <= 1'b1;	// 下一拍 FIFO 弹一个（恰好一个）
+			 rdata_lat  <= {24'h0, rx_fifo_rdata};
+			 rx_fifo_rd <= 1'b1;	// 下一拍 FIFO 弹一个（恰好一个）
 		      end else begin
 			 rdata_lat <= 32'h0;	// 空读回 0，不弹
 		      end
@@ -189,7 +189,7 @@ module uart_dev
 
 		   {1'b1, R_DIV}:  div       <= req_wdata[15:0];
 		   {1'b0, R_DIV}:  rdata_lat <= {16'h0, div};
-		   {1'b0, R_STAT}: rdata_lat <= {27'h0, fifo_empty, fifo_full,
+		   {1'b0, R_STAT}: rdata_lat <= {27'h0, rx_fifo_empty, rx_fifo_full,
 						 tx_busy, rx_req, tx_ready};
 		   default:        rdata_lat <= 32'h0;	// 写 STAT / 保留偏移：读回 0
 		 endcase
@@ -252,20 +252,20 @@ module uart_dev
    //========================================================================
    // RX FIFO：devices/fifo/（2048 字节存储、2047 可用，一块 18Kb BSRAM）
    //========================================================================
-   wire	      fifo_wr = rx_valid && !fifo_full;	// 满时丢（上层靠 rx_req 及时读）
+   wire	      rx_fifo_wr = rx_valid && !rx_fifo_full;	// 满时丢（上层靠 rx_req 及时读）
 
-   fifo_ctrl fifo
+   fifo_ctrl rxf
      (
       .clk(clk), .rst(rst),
       .wdata(rx_data),
-      .rdata(fifo_rdata),
-      .req_wr(fifo_wr),
-      .req_rd(fifo_rd),
-      .is_full(fifo_full),
-      .is_empty(fifo_empty)
+      .rdata(rx_fifo_rdata),
+      .req_wr(rx_fifo_wr),
+      .req_rd(rx_fifo_rd),
+      .is_full(rx_fifo_full),
+      .is_empty(rx_fifo_empty)
       );
 
-   assign rx_req = ~fifo_empty;
+   assign rx_req = ~rx_fifo_empty;
 
    //========================================================================
    // TX FIFO：与 RX 共用同一份 devices/fifo/ 实现（2048 深、2047 可用）
