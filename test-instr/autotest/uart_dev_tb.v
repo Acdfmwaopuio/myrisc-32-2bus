@@ -125,7 +125,7 @@ module uart_dev_tb;
    endtask
 
    // FIFO 里的字节数（白盒：unit test 直接看 fifo_ctrl 的读写指针）
-   wire [10:0] occ = dut.fifo.queue_tail - dut.fifo.queue_head;
+   wire [10:0] occ = dut.rxf.queue_tail - dut.rxf.queue_head;
 
    // 等 RX 有数据（最多 maxc 拍）
    task wait_rx;
