@@ -33,6 +33,13 @@
  *     +0x04 DIV   [-0xBFC]  位周期 = DIV + 1 个 clk
  *     +0x08 STAT  [-0xBF8]  [0]tx_ready(TX FIFO 未满) [1]rx_req [2]tx_busy
  *                            [3]rx_full [4]rx_empty [5]tx_empty(全部发完)
+ *     +0x0C TXREM [-0xBF4]  TX FIFO 剩余可写字节数（**空=2047、满=0**）只读
+ *     +0x10 RXREM [-0xBF0]  RX FIFO 剩余可接收字节数（**空=2047、满=0**）只读
+ *     +0x14 FICAP [-0xBEC]  FIFO 可用容量常量 = 2047（不是 2048，见下） 只读
+ *
+ *   ⚠ TXREM/RXREM 是"**还能再装几个**"，不是"已经用了多少"：
+ *     已排队字节数 = UART_FIFO_CAP - UART_TXREM。容量是 2047 而不是 2048 ——
+ *     11 位指针 + 2048 深存储，满判据浪费 1 格（见 devices/fifo/fifo_ctrl.v）。
  *
  *   ⚠ `tx_ready` 现在表示 **TX FIFO 未满**，不再是"串口空闲"。TX FIFO 有
  *     2047 字节缓冲：`uart_putc` 写进去就返回，连续发送时基本不用等串口发完，
@@ -77,6 +84,13 @@
 #define UART_DATA (*(volatile unsigned int *)(-0xC00))	/* 0xFFFF_F400 */
 #define UART_DIV  (*(volatile unsigned int *)(-0xBFC))	/* 0xFFFF_F404 */
 #define UART_STAT (*(volatile unsigned int *)(-0xBF8))	/* 0xFFFF_F408 */
+#define UART_TXREM (*(volatile unsigned int *)(-0xBF4))	/* 0xFFFF_F40C 只读 */
+#define UART_RXREM (*(volatile unsigned int *)(-0xBF0))	/* 0xFFFF_F410 只读 */
+#define UART_FICAP (*(volatile unsigned int *)(-0xBEC))	/* 0xFFFF_F414 只读 */
+
+/* FIFO 可用容量。⚠ 2047 不是笔误：满判据浪费 1 格，真实可用量就是 2047，
+ *   硬件侧 +0x14 FICAP 读出来的也是这个值。 */
+#define UART_FIFO_CAP 2047u
 
 /* STAT 位 */
 #define UART_TX_READY 1u	/* bit0：TX FIFO 未满，可以写 DATA */
@@ -87,6 +101,23 @@
 #define UART_TX_EMPTY 32u	/* bit5：TX FIFO 空 **且** 发送器空闲 = 全部发完。
 				   和 tx_ready 不同：发送过程中 tx_ready 仍是 1，
 				   本位要等最后一个字节的停止位发完才置 1。 */
+
+/* FIFO 剩余容量（只读）。语义：**空 = 2047、满 = 0**（"还能再装几个"）。
+ * 已排队字节数 = UART_FIFO_CAP - uart_tx_remain()；
+ * 已收未读字节数 = UART_FIFO_CAP - uart_rx_remain()。
+ *
+ * ⚠ 与 STAT 的 `tx_ready` 不重复：tx_ready 只回答"有没有空间"（1 位），
+ *   这两个给出**具体还能装多少** —— 做批量发送的流控窗口（例如一次 DMA 灌
+ *   多少字节不被丢弃）时用它们，别用 `while (!tx_ready)` 一个字节一个字节试。 */
+static unsigned int uart_tx_remain(void)
+{
+	return UART_TXREM & 0x7FFu;
+}
+
+static unsigned int uart_rx_remain(void)
+{
+	return UART_RXREM & 0x7FFu;
+}
 
 /* 本板 27MHz 直连下的 115200。换时钟/波特率就覆盖它。 */
 #ifndef UART_DIV_DEFAULT

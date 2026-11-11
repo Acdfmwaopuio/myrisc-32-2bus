@@ -46,7 +46,15 @@
 //   +0x04  DIV    [15:0] 波特分频，位周期 = DIV+1 个 clk          复位 116
 //   +0x08  STAT   [0]tx_ready(TX FIFO 未满) [1]rx_req(有数据可读) [2]tx_busy
 //                 [3]rx_full [4]rx_empty [5]tx_empty(全发完)      只读
-//   +0x0C  保留（读回 0）
+//   +0x0C  TXREM  [10:0] TX FIFO **剩余可写字节数**（2047=空，0=满） 只读
+//   +0x10  RXREM  [10:0] RX FIFO **剩余可接收字节数**（2047=空，0=满） 只读
+//   +0x14  FICAP  [10:0] FIFO 可用容量常量 = 2047                    只读
+//
+//   TXREM/RXREM 就是 fifo_ctrl 的 buf_remain（见 devices/fifo/fifo_ctrl.v 的
+//   "指针语义"）：**空时最大、满时为 0**，不是"已经用了多少"。
+//   ⚠ 2047 而不是 2048：满判据浪费 1 格，真实可用量就是 2047，FICAP 也报这个
+//     值 —— 软件用 `FICAP - TXREM` 正好得到"已排队字节数"，不会差一。
+//   ⚠ 这三个都是只读；写它们落进 default 分支（读回 0、什么都不写）。
 //
 // ⚠ 与旧 usart 的寄存器布局**不兼容**：旧的是 "+0=data，+1=cfg(clk_sw)"、
 //   8 位宽；现在改成 32 位寄存器、DIV 在 +4、状态在 +8。软件侧（含
@@ -100,9 +108,16 @@ module uart_dev
    //========================================================================
    // 寄存器选择
    //========================================================================
-   localparam [2:0] R_DATA = 3'd0,
-		    R_DIV  = 3'd1,
-		    R_STAT = 3'd2;
+   localparam [2:0] R_DATA  = 3'd0,
+		    R_DIV   = 3'd1,
+		    R_STAT  = 3'd2,
+		    R_TXREM = 3'd3,	// TX FIFO 剩余可写字节数
+		    R_RXREM = 3'd4,	// RX FIFO 剩余可接收字节数
+		    R_FICAP = 3'd5;	// FIFO 可用容量常量
+
+   // FIFO 可用容量：11 位指针 + 2048 深存储 ⇒ 2047（满判据浪费 1 格）。
+   //   只在这一处定义，R_FICAP 与软件侧的 UART_FIFO_CAP 都指向它。
+   localparam [10:0] FIFO_CAP = 11'd2047;
 
    wire [2:0] ridx = req_addr[4:2];
 
@@ -126,10 +141,12 @@ module uart_dev
    wire       rx_valid;
    wire [7:0] rx_fifo_rdata;
    wire       rx_fifo_full, rx_fifo_empty;
+   wire [10:0] rx_fifo_remain;		// RX FIFO 剩余可接收字节数（2047..0）
 
    // ---- TX FIFO（第二块 fifo_ctrl；写侧/读侧都在下面的 TX 段里）----
    wire [7:0] tx_fifo_rdata;
    wire       tx_fifo_full, tx_fifo_empty;
+   wire [10:0] tx_fifo_remain;		// TX FIFO 剩余可写字节数（2047..0）
    wire       tx_fifo_rd;
    wire       tx_start;
    reg        tx_rdy;			// dout 已跟上队首（见 TX 段的注释）
@@ -198,7 +215,14 @@ module uart_dev
 		   {1'b0, R_STAT}: rdata_lat <= {26'h0, tx_empty,
 						 rx_fifo_empty, rx_fifo_full,
 						 tx_busy, rx_req, tx_ready};
-		   default:        rdata_lat <= 32'h0;	// 写 STAT / 保留偏移：读回 0
+		   // ---- 只读：FIFO 剩余容量 / 容量常量 ----
+		   //   三个都取组合值直接锁进 rdata_lat（单周期完成，与 STAT 同一拍）。
+		   //   语义见文件头：**空 = 2047、满 = 0**，是"还能再装几个"而不是
+		   //   "已经用了多少"；`FIFO_CAP - TXREM` 才是已排队字节数。
+		   {1'b0, R_TXREM}: rdata_lat <= {21'h0, tx_fifo_remain};
+		   {1'b0, R_RXREM}: rdata_lat <= {21'h0, rx_fifo_remain};
+		   {1'b0, R_FICAP}: rdata_lat <= {21'h0, FIFO_CAP};
+		   default:        rdata_lat <= 32'h0;	// 写只读寄存器 / 未实现偏移：读回 0
 		 endcase
 		 st <= S_DONE;
 	      end
@@ -274,7 +298,8 @@ module uart_dev
       .req_wr(rx_fifo_wr),
       .req_rd(rx_fifo_rd),
       .is_full(rx_fifo_full),
-      .is_empty(rx_fifo_empty)
+      .is_empty(rx_fifo_empty),
+      .buf_remain(rx_fifo_remain)	// 剩余可接收字节数（+0x10 RXREM）
       );
 
    assign rx_req = ~rx_fifo_empty;
@@ -290,7 +315,8 @@ module uart_dev
       .req_wr(tx_fifo_wr),
       .req_rd(tx_fifo_rd),
       .is_full(tx_fifo_full),
-      .is_empty(tx_fifo_empty)
+      .is_empty(tx_fifo_empty),
+      .buf_remain(tx_fifo_remain)	// 剩余可写字节数（+0x0C TXREM）
       );
 
    //========================================================================

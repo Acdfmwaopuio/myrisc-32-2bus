@@ -27,8 +27,13 @@
 //       发送中排队的字节按序发出
 //   TC7 rx_full：不回读，一直写，RX FIFO 会满（2047 可用）且 STAT 报出来
 //       （TX 侧也有 2047 缓冲，所以"写进总线的字节数"约 4094，不是 2047）
-//   TC8 保留偏移读回 0
-//   TC9 TX FIFO 满：tx_ready=0；排走一帧后恢复 1
+//       顺带验 +0x10 RXREM 满时为 0
+//   TC8 保留偏移读回 0；写只读寄存器（+0x0C TXREM）无效
+//   TC9 TX FIFO 满：tx_ready=0；排走一帧后恢复 1；+0x0C TXREM 满 0 → 排走 ≥1
+//   TC11 FIFO 剩余容量/常量寄存器（+0x0C/+0x10/+0x14）的复位值与边界
+//
+//   ⚠ 剩余容量的语义是 **空 = 2047、满 = 0**（"还能再装几个"），
+//     不是"已经用了多少"；已用量 = FICAP - REM。见 uart_dev.v 文件头。
 //=============================================================================
 `timescale 1ns/1ps
 module uart_dev_tb;
@@ -42,6 +47,9 @@ module uart_dev_tb;
    localparam [31:0] R_DATA = BASE + 32'h00;
    localparam [31:0] R_DIV  = BASE + 32'h04;
    localparam [31:0] R_STAT = BASE + 32'h08;
+   localparam [31:0] R_TXREM = BASE + 32'h0C;	// TX FIFO 剩余可写字节数（只读）
+   localparam [31:0] R_RXREM = BASE + 32'h10;	// RX FIFO 剩余可接收字节数（只读）
+   localparam [31:0] R_FICAP = BASE + 32'h14;	// FIFO 可用容量常量（只读）
 
    // ---- 总线主机 ----
    reg         valid = 1'b0, we = 1'b0;
@@ -190,6 +198,14 @@ module uart_dev_tb;
       chk("reset.txrdy", rdv[0] === 1'b1, "STAT.tx_ready=1");
       chk("reset.rxreq", rdv[1] === 1'b0, "STAT.rx_req=0");
       chk("reset.empty", rdv[4] === 1'b1, "STAT.rx_empty=1");
+      // 新增的三个只读寄存器：空 FIFO 时剩余容量 = 容量常量 2047
+      rd(R_TXREM);
+      chk("reset.txrem", (rdv[10:0] === 11'd2047) && (rdv[31:11] === 21'h0),
+          "TXREM 复位/空 = 2047，高位补 0");
+      rd(R_RXREM);
+      chk("reset.rxrem", rdv[10:0] === 11'd2047, "RXREM 复位/空 = 2047");
+      rd(R_FICAP);
+      chk("reset.ficap", rdv === 32'd2047, "FICAP = 2047");
 
       //--------------------------------------------------------------------
       $display("-- TC2 DIV 读写回环 --");
@@ -293,11 +309,17 @@ module uart_dev_tb;
       chk("full.reached", tmo === 99999, "FIFO 最终报满（rx_full=1）");
       chk("full.count", (k > 4000) && (k < 4200),
           $sformatf("满之前收进了 %0d 个字节（RX 2047 + TX 缓冲 ~2047）", k));
+      // RXREM 与白盒占用对拍：满 ⇒ 已用 2047 ⇒ 剩余 0
+      rd(R_RXREM);
+      chk("full.rxrem", rdv[10:0] === 11'd0, "RX 满时 RXREM = 0");
+      chk("full.rem_model", rdv[10:0] === (11'd2047 - occ),
+          $sformatf("RXREM 与白盒一致（occ=%0d, rem=%0d）", occ, rdv[10:0]));
 
       //--------------------------------------------------------------------
       $display("-- TC8 保留偏移读回 0 --");
-      rd(BASE + 32'h0C);
-      chk("rsvd.zero", rdv === 32'h0, "未实现的偏移读回 0");
+      // ⚠ +0x0C 现在是 TXREM，不再是保留偏移；保留区挪到 +0x18 / +0x1C
+      rd(BASE + 32'h18);
+      chk("rsvd.zero", rdv === 32'h0, "未实现的偏移（+0x18）读回 0");
 
       //--------------------------------------------------------------------
       $display("-- TC9 TX FIFO 满：tx_ready=0；排走一帧后恢复 1 --");
@@ -305,7 +327,11 @@ module uart_dev_tb;
       // 这里把它补满，验证 tx_ready = "TX FIFO 未满" 这个语义及其恢复。
       // 关掉环回，免得 TX 继续发时又把 RX 灌满。
       loopback = 1'b0;
-      wr(R_DIV, 32'd1);
+      // ⚠ DIV 调大（位周期 51 拍，一帧 510 拍）。DIV=1 时一帧只有 20 拍，比
+      //   "读 STAT → 读 TXREM"这两笔总线事务还短：刚判到 tx_ready=0，下一次
+      //   读 TXREM 时发送器已经排走一个字节了，满状态根本观察不到（2026-11
+      //   实测就是这个假 FAIL，不是 RTL 问题）。
+      wr(R_DIV, 32'd50);
       fullflag = 1'b0;
       tmo = 0;
       while (!fullflag && (tmo < 4000)) begin
@@ -317,6 +343,12 @@ module uart_dev_tb;
          end
       end
       chk("txfull.reached", fullflag === 1'b1, "TX FIFO 写满后 tx_ready=0");
+      rd(R_TXREM);
+      chk("txfull.txrem", rdv[10:0] === 11'd0, "TX 满时 TXREM = 0");
+      // 只读寄存器：写它不该有任何效果（若真被写进去，下一句会读回 0x7FF）
+      wr(R_TXREM, 32'h7FF);
+      rd(R_TXREM);
+      chk("ro.txrem", rdv[10:0] === 11'd0, "写 TXREM 无效，仍读回 0");
       // 排走一个字节（一帧 20 拍）后，tx_ready 应恢复 1
       tmo = 0;
       while ((rdv[0] !== 1'b1) && (tmo < 2000)) begin
@@ -324,6 +356,11 @@ module uart_dev_tb;
          tmo = tmo + 1;
       end
       chk("txfull.recover", rdv[0] === 1'b1, "排走一个字节后 tx_ready 恢复 1");
+      // DIV=50 时一帧 510 拍，而这里从"检测到 tx_ready=1"到读 TXREM 只隔
+      // 几拍 → 期间最多排走 1 个字节，所以 TXREM 恰好是 1（满=0 的基础上 +1）。
+      rd(R_TXREM);
+      chk("txfull.rem", rdv[10:0] === 11'd1,
+          $sformatf("排走一帧后 TXREM = %0d（应为 1）", rdv[10:0]));
 
       //--------------------------------------------------------------------
       $display("-- TC10 tx_empty（STAT[5]）：全部发完才为 1 --");
@@ -341,6 +378,11 @@ module uart_dev_tb;
       chk("txempty.port", tx_empty === 1'b1, "端口 tx_empty 与 STAT[5] 一致");
       chk("txempty.idle2", rdv[2] === 1'b0 && rdv[0] === 1'b1,
           "空闲时 tx_busy=0 且 tx_ready=1");
+      // 排空后：TXREM 回到容量 2047；RX FIFO 从 TC7 起一直是满的 → RXREM=0
+      rd(R_TXREM);
+      chk("txempty.txrem", rdv[10:0] === 11'd2047, "全部发完后 TXREM 回 2047");
+      rd(R_RXREM);
+      chk("txempty.rxrem", rdv[10:0] === 11'd0, "RX 仍满 → RXREM = 0");
 
       // 写一个字节：发送期间 tx_empty 必须落 0，发完再回 1。
       wr(R_DATA, 32'h5A);

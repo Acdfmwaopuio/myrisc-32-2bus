@@ -41,7 +41,10 @@ devices/fifo/tb.v                    # FIFO 自己的测试台
 | `+0x00` | `DATA` | 读 | 从 RX FIFO 取一个字节。FIFO 空时读回 `0` 且**不弹出** |
 | `+0x04` | `DIV` | R/W | 波特分频：**位周期 = `DIV+1` 个 clk**。复位值 `116` |
 | `+0x08` | `STAT` | 读 | 见下 |
-| `+0x0C` | 保留 | 读 | 恒 `0` |
+| `+0x0C` | `TXREM` | 读 | TX FIFO **剩余可写字节数**：`[10:0]`，**空 = 2047、满 = 0** |
+| `+0x10` | `RXREM` | 读 | RX FIFO **剩余可接收字节数**：`[10:0]`，**空 = 2047、满 = 0** |
+| `+0x14` | `FICAP` | 读 | FIFO 可用容量常量 = **2047**（不是 2048，满判据浪费 1 格） |
+| `+0x18`/`+0x1C` | 保留 | 读 | 恒 `0` |
 
 `STAT` 的位定义（**都是电平，不是脉冲**）：
 
@@ -226,8 +229,10 @@ DMA 的 `DREQ` 流控、以及 `doc/dma-design.md` §7.9.1 的详细限制，见
 ## 7. 测试
 
 ```bash
-bash test-instr/autotest/run_uart.sh      # uart_dev 单元测试（29 项）
+bash test-instr/autotest/run_uart.sh      # uart_dev 单元测试（39 项）
 python3 tops/dbg/dma_uart_check.py        # **板上**：DMA 直接灌 TX 的三种情形（需 uart_dev/DMA 比特流）
+python3 tops/dbg/uart_fifo_cap_check.py   # **板上**：+0x0C/+0x10/+0x14 三个 FIFO 容量寄存器
+                                          #   （用户串口必须 pin73<->pin74 回环接线）
 cd devices/fifo && iverilog -g2012 -s fifo_ctrl_tb -o /tmp/fifo_tb.vvp \
     fifo_ctrl.v dual_port_mem.v tb.v && vvp /tmp/fifo_tb.vvp   # FIFO 自身（4160 项）
 ```
@@ -236,8 +241,16 @@ cd devices/fifo && iverilog -g2012 -s fifo_ctrl_tb -o /tmp/fifo_tb.vvp \
 空->非空的首字节）、多字节先入先出（连写**不等** `tx_ready`）、"一次读 = 恰好
 弹出一个"、发送中 `tx_busy=1` 但 `tx_ready` 仍为 1 且可继续排队、写满 RX FIFO
 （`rx_full`）、写满 TX FIFO 后 `tx_ready=0` 并恢复、保留偏移读回 0、
-`tx_empty`（空闲=1 / 发送中=0 / 发完回 1，且 FIFO 还有排队字节时不许提前为 1）
-（共 29 项）。
+`tx_empty`（空闲=1 / 发送中=0 / 发完回 1，且 FIFO 还有排队字节时不许提前为 1）、
+**FIFO 剩余容量寄存器**（`+0x0C TXREM` / `+0x10 RXREM` / `+0x14 FICAP`：
+复位=2047、RX 满时 RXREM=0 且与白盒占用对拍、TX 满时 TXREM=0、排走一帧后=1、
+排空后回 2047、写只读寄存器无效）
+（共 39 项）。
+
+> ⚠ `TXREM` 的"满"只有在**位周期足够长**时才观察得到：`DIV=1` 时一帧 20 拍，
+> 比"读 STAT → 读 TXREM"两笔总线事务还短，刚判到 `tx_ready=0` 再读 `TXREM`
+> 发送器已经排走一个字节了。TC9 因此用 `DIV=50`（一帧 510 拍）。
+> 2026-11 实测踩过这个假 FAIL —— 不是 RTL 问题。
 
 > ⚠ 测试里波特率取小值（`DIV=1`）只是为了跑得快；`DIV=0` 收不稳（见 §2）。
 
