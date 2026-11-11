@@ -26,7 +26,7 @@
 | 2 | **吞吐提升约一个数量级** | SPI @ 20–25MHz ≈ 2.5–3 MB/s，对比 UART 3Mbaud ≈ 0.3 MB/s。64KB 全量 dump 从约 0.3s 降到约 0.02s，trace 缓冲导出才真正可用 |
 | 3 | **脱离 PC 工作** | MicroPython REPL 本身就是调试终端；SD 卡可存微码/程序/结果；可跑无人值守回归 |
 | 4 | **REPL 取代 FIFO** | 现在是 `cat > /tmp/debugger.fifo`（无回显、无历史、无补全）。换成 `import mrdb; m = mrdb.DM(); m.halt(); m.dump_regs()` 是体验上的代差 |
-| 5 | **能驱动外部激励** | MCU 的 GPIO 可以直接接 `soc` 的 `exti[4:0]`（`pico_top.v` 现在硬接 `5'b0`），做确定性中断测试；还能读回 `gpio`、用 `mclk` 测试点做频率计/示波器触发。⚠ 其中 `exti[4]` 现在与 UART 的"发送完成"事件**线与**（irq4，见 `agent/USART.md` §6），做确定性测试优先用 `exti[0..3]` |
+| 5 | **能驱动外部激励** | MCU 的 GPIO 可以直接接 `soc` 的 `exti[4:0]`（`pico_top.v` 现在硬接 `5'b0`），做确定性中断测试；还能读回 `gpio`、用 `mclk` 测试点做频率计/示波器触发。⚠ 2026-11 起 `irq_map.v` 一位一个源，`exti[0..4]` 都是**独占**的中断号（INT0=2、INT1=3、EXTI2..4=7/8/9），不再与定时器/UART 线与，可以随便用 |
 | 6 | **无线/远程** | ESP32 系列可 WiFi/BLE，远程跑测试、看波形、网页控制台 |
 
 ---

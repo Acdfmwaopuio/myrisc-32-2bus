@@ -36,6 +36,8 @@
  *     +0x0C TXREM [-0xBF4]  TX FIFO 剩余可写字节数（**空=2047、满=0**）只读
  *     +0x10 RXREM [-0xBF0]  RX FIFO 剩余可接收字节数（**空=2047、满=0**）只读
  *     +0x14 FICAP [-0xBEC]  FIFO 可用容量常量 = 2047（不是 2048，见下） 只读
+ *     +0x18 TXWMK [-0xBE8]  TX 中断水位：剩余可写 >= 该值时 irq_tx=1（默认 2047=排空）
+ *     +0x1C RXWMK [-0xBE4]  RX 中断水位：已收字节 >= 该值时 irq_rx=1（默认 2047=收满）
  *
  *   ⚠ TXREM/RXREM 是"**还能再装几个**"，不是"已经用了多少"：
  *     已排队字节数 = UART_FIFO_CAP - UART_TXREM。容量是 2047 而不是 2048 ——
@@ -87,6 +89,8 @@
 #define UART_TXREM (*(volatile unsigned int *)(-0xBF4))	/* 0xFFFF_F40C 只读 */
 #define UART_RXREM (*(volatile unsigned int *)(-0xBF0))	/* 0xFFFF_F410 只读 */
 #define UART_FICAP (*(volatile unsigned int *)(-0xBEC))	/* 0xFFFF_F414 只读 */
+#define UART_TXWMK (*(volatile unsigned int *)(-0xBE8))	/* 0xFFFF_F418 TX 中断水位 */
+#define UART_RXWMK (*(volatile unsigned int *)(-0xBE4))	/* 0xFFFF_F41C RX 中断水位 */
 
 /* FIFO 可用容量。⚠ 2047 不是笔误：满判据浪费 1 格，真实可用量就是 2047，
  *   硬件侧 +0x14 FICAP 读出来的也是这个值。 */
@@ -98,6 +102,8 @@
 #define UART_TX_BUSY  4u	/* bit2：正在发一帧（FIFO 里可能还有排队的） */
 #define UART_RX_FULL  8u	/* bit3：RX FIFO 满 */
 #define UART_RX_EMPTY 16u	/* bit4：RX FIFO 空 */
+#define UART_TX_WMK 64u		/* bit6：TX 水位命中（剩余可写 >= TXWMK；默认=排空） */
+#define UART_RX_WMK 128u	/* bit7：RX 水位命中（已收 >= RXWMK；默认=收满） */
 #define UART_TX_EMPTY 32u	/* bit5：TX FIFO 空 **且** 发送器空闲 = 全部发完。
 				   和 tx_ready 不同：发送过程中 tx_ready 仍是 1，
 				   本位要等最后一个字节的停止位发完才置 1。 */

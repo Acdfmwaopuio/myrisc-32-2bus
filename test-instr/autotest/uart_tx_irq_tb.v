@@ -1,22 +1,23 @@
 //=============================================================================
-// uart_tx_irq_tb.v -- irq4（UART 发送完成）的最小 SoC 级验证（配合 uart_tx_irq.asm）
+// uart_tx_irq_tb.v -- irq5（UART TX 水位：复位值 = 排空）的最小 SoC 级验证（配合 uart_tx_irq.asm）
 //
 //   为什么需要这支 tb
 //   ----------------
-//   uart_dev_tb 只验到"STAT[5] 的语义"；而"tx_empty -> 1 拍脉冲 -> exti[4]
-//   线与 -> nb_irq_lines[4] -> intr_ctrl 挂起 -> CPU 进 ISR -> iret"这条链横跨
+//   uart_dev_tb 只验到"STAT[5]/水位语义"；而"tx_empty 水位 -> irq_map[5]
+//   -> intr_ctrl 挂起 -> CPU 进 ISR -> iret"这条链横跨
 //   uart_dev / soc_v2 / intr_ctrl / CPU 四个模块，组件测试碰不到。这里用
 //   **一个存储器预装的程序 + 整颗 SoC**，把这条链端到端跑一遍。
 //
 //   判据（8 项）：
-//     1. isr_addr[4] 配成了 0x100            —— MMIO 写到了正确的向量槽
-//     2. nb_irq_lines[4] 上**恰好 1 个** 1 拍脉冲 —— 事件进了中断线且不重复
-//     3. ic.irqs[4] 被置起过                 —— intr_ctrl 采到了
+//     1. isr_addr[5] 配成了 0x100            —— MMIO 写到了正确的向量槽
+//     2. nb_irq_lines[5] 至少出现 1 拍高     —— watermark 电平进到了中断线
+//     3. ic.irqs[5] 被置起过                 —— intr_ctrl 采到了
 //     4. pc 到过 0x100                       —— isr_entry 路由正确
-//     5. **只进过 1 次 ISR**                 —— 送的是脉冲不是电平（电平会风暴）
+//     5. **只进过 1 次 ISR**                 —— asm 把它配成上跳沿触发；
+//                                               电平触发时 W1C 后会重入（特性，非 bug）
 //     6. ISR 证据字 0x3F4 == 0xA5            —— ISR 真的执行了
 //     7. 主程序证据字 0x3F0 == 0x5A5A        —— 主程序看到过 STAT[5]=1
-//     8. 结束时 ic.irqs[4] == 0              —— ISR 的 W1C 生效且没有重新触发
+//     8. 结束时 ic.irqs[5] == 0              —— ISR 的 W1C 生效且没有重新触发
 //
 //   用法：bash test-instr/autotest/run_uart_irq.sh（汇编 + 编译 + 根目录运行），
 //         别单独跑 vvp（微码是相对仓库根的 ./data/*.hex）。
@@ -39,7 +40,7 @@ module uart_tx_irq_tb;
    reg rst = 1;
    always #5 clk = ~clk;
 
-   // 本测试不用 exti（irq4 的脉冲来自 uart_dev），adc 固定 0；
+   // 本测试不用 exti（irq5 来自 uart_dev 的 TX 水位），exti 固定 0；
    // uart1_rx 空闲接高，别让 rx 悬空把 FIFO 灌成 x。
    myrisc32_soc soc
      (
@@ -54,8 +55,8 @@ module uart_tx_irq_tb;
 
    integer i, k, cyc;
    integer npass, nfail;
-   integer n_irq4_cyc;        // nb_irq_lines[4] 为高的 negedge 数（脉冲 = 1 个数）
-   integer n_pending;         // ic.irqs[4] 为高的 negedge 数（被采到过就 >0）
+   integer n_irq5_cyc;        // nb_irq_lines[5] 为高的 negedge 数（电平型：>=1 即可）
+   integer n_pending;         // ic.irqs[5] 为高的 negedge 数（被采到过就 >0）
    integer n_entry;           // 进 ISR 的次数（pc_pointing == 0x100 的上升沿）
    reg     seen_isr;
    reg     prev_pc100;
@@ -74,10 +75,10 @@ module uart_tx_irq_tb;
       end
    endfunction
 
-   // ---- 观测：全部在 negedge 采（irq4 的脉冲只宽 1 拍，posedge 采会漏）----
+   // ---- 观测：全部在 negedge 采 ----
    always @(negedge clk) begin
-      if (soc.nb_irq_lines[4]) n_irq4_cyc = n_irq4_cyc + 1;
-      if (soc.ic.irqs[4])      n_pending  = n_pending + 1;
+      if (soc.nb_irq_lines[5]) n_irq5_cyc = n_irq5_cyc + 1;
+      if (soc.ic.irqs[5])      n_pending  = n_pending + 1;
       if (soc.cu.pc_pointing === ISR_PC) begin
          seen_isr = 1'b1;
          if (!prev_pc100) n_entry = n_entry + 1;
@@ -132,10 +133,10 @@ module uart_tx_irq_tb;
    // ---- 主流程 ----
    initial begin
       npass = 0; nfail = 0; cyc = 0;
-      n_irq4_cyc = 0; n_pending = 0; n_entry = 0;
+      n_irq5_cyc = 0; n_pending = 0; n_entry = 0;
       seen_isr = 1'b0; prev_pc100 = 1'b0; timed_out = 1'b0;
 
-      $display("=== uart_tx_irq: irq4（UART 发送完成）端到端 ===");
+      $display("=== uart_tx_irq: irq5（UART TX 水位：复位值 = 排空）端到端 ===");
       $display("    镜像 %0s", hexpath);
       wait (rst == 0);
 
@@ -154,31 +155,30 @@ module uart_tx_irq_tb;
       else
         $display("    主程序证据字出现在第 %0d 拍", cyc);
 
-      $display("    状态: isr_addr[4]=0x%08X irq4 高电平拍数=%0d 挂起拍数=%0d ISR 次数=%0d",
-               soc.ic.isr_addr[4], n_irq4_cyc, n_pending, n_entry);
+      $display("    状态: isr_addr[5]=0x%08X irq5 高电平拍数=%0d 挂起拍数=%0d ISR 次数=%0d",
+               soc.ic.isr_addr[5], n_irq5_cyc, n_pending, n_entry);
       $display("          iret_addr=0x%08X isr_running=%b irqs=%b irq_lines=%b",
                soc.ic.iret_addr, soc.cu.isr_running,
                soc.ic.irqs, soc.nb_irq_lines);
       $display("          证据字: 0x3F0=0x%08X 0x3F4=0x%08X",
                memw(MAIN_FLAG), memw(ISR_FLAG));
 
-      chk("isr-vector", soc.ic.isr_addr[4] === ISR_PC,
-          "isr_addr[4] = 0x100（向量槽 0xFFFF_F030 写对了）");
-      chk("event-irq4", n_irq4_cyc == 1,
-          $sformatf("nb_irq_lines[4] 上恰好 1 个 1 拍脉冲（实测 %0d 拍高电平）",
-                    n_irq4_cyc));
+      chk("isr-vector", soc.ic.isr_addr[5] === ISR_PC,
+          "isr_addr[5] = 0x100（向量槽 0xFFFF_F034 写对了）");
+      chk("event-irq5", n_irq5_cyc >= 1,
+          $sformatf("nb_irq_lines[5] 上出现过高电平（实测 %0d 拍）", n_irq5_cyc));
       chk("irq-latched", n_pending >= 1,
-          "ic.irqs[4] 被置起过（intr_ctrl 采到了这 1 拍）");
+          "ic.irqs[5] 被置起过（intr_ctrl 采到了）");
       chk("isr-entry", seen_isr,
           "pc 到达过 0x100（isr_entry 路由正确）");
       chk("isr-once", n_entry == 1,
-          $sformatf("只进过 %0d 次 ISR（脉冲而不是电平，所以没有中断风暴）", n_entry));
+          $sformatf("只进过 %0d 次 ISR（配成上跳沿触发，所以没有中断风暴）", n_entry));
       chk("isr-ran", memw(ISR_FLAG) === ISR_VAL,
           "0x3F4 == 0xA5：ISR 执行过");
       chk("tx-empty", memw(MAIN_FLAG) === MAIN_VAL,
           "0x3F0 == 0x5A5A：主程序看到过 STAT[5]=1");
-      chk("irq-cleared", soc.ic.irqs[4] === 1'b0,
-          "结束时 irqs[4]=0（W1C 清掉且没有被重新触发）");
+      chk("irq-cleared", soc.ic.irqs[5] === 1'b0,
+          "结束时 irqs[5]=0（W1C 清掉且没有被重新触发）");
 
       if (nfail == 0)
         $display("\nUART_IRQ SUMMARY: %0d/8 PASS, 0 FAIL\nUART_IRQ RESULT: PASS", npass);

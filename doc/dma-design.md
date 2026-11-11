@@ -752,37 +752,20 @@ dma_ctrl (主机口 1) ───────────────────
 - `intr_ctrl` 的地址由北桥译码后从**每设备自己的地址线**给出，掩码是
   `{22'h0, ic_addr[9:0]}`（不再是公共 `s_addr`）。新基址 `0xFFFF_F000` 下窗口
   `0xFFFF_F000-0xFFFF_F3FF` 仍然对得上。
-- 中断线（**已落地**）：8 位本来是 `{dma_irq, uc1_tx_ready, uc1_rx_req, exti}`
-  （`exti` 是 5 位），刚好占满，所以 `irq[7]` 是唯一的空位、正好给 DMA。
-  **DMA 的中断号是 7**，ISR 入口表项在 `intr_ctrl` 偏移
-  `0x20 + 4*7 = 0x3C` → 绝对地址 **`0xFFFF_F03C`**。
-  加定时器之后（**已落地**）：
+- 中断线（**2026-11 起改为 16 位、一位一个源**）：接线唯一来源是
+  `rtl-design/irq_map.v`，软件侧见 `devices/intr_ctrl.h`。固定优先级 = 号小者高：
+  `0 T0 / 1 T1 / 2 INT0 / 3 INT1 / 4 UART_RX / 5 UART_TX / 6 DMA / 7..9 EXTI2..4`。
+  **DMA 的中断号是 6**，ISR 入口表项在 `intr_ctrl` 偏移
+  `0x20 + 4*6 = 0x38` → 绝对地址 **`0xFFFF_F038`**。
+  `DMA_ERR` 不占独立号：ISR 里读 DMA 的 `STAT`（done/err）分辨。
 
-  ```verilog
-  assign nb_irq_lines = {dma_irq, uc1_tx_ready,
-                         uc1_rx_req, exti[4:2],
-                         exti[1] | timer_irq1,   // 定时器通道 1 并到 irq1
-                         exti[0] | timer_irq0};  // 定时器通道 0 并到 irq0
-  ```
+  历史（8 位向量时代的借线做法，**已经删掉**，留作来龙去脉）：
+  向量只有 8 位、`{dma, tx_ready, rx_req, exti[4:0]}` 刚好占满，于是定时器被
+  OR 进 `exti[0]/[1]`、UART 发送完成借 `exti[4]` 并做成 1 拍上升沿脉冲
+  （`uc1_tx_done_evt = tx_empty & ~tx_empty_q`）。代价是中断号分不清来源、
+  而且 UART 完成事件与 `exti[4]` 线与。现在 16 位、所有 OR 都去掉，UART 的
+  RX/TX 各占一个号（4/5，电平水位，默认=收满/排空）。
 
-  即定时器的两个通道**借用了 exti[0]/exti[1] 这两条线**（线与，不是独占）。
-  代价：中断号 0/1 不再能区分来源，ISR 要读 `intr_ctrl` 的挂起位或定时器的
-  STATUS；好处是不占新中断号、exti 那条老路原样保留（定时器不使能时 irq 恒 0）。
-- UART **发送完成**（`tx_empty` 的上升沿）也走了同一条"借 exti"的路
-  （**已落地**）：`exti[2..4]` 在 `pico_dbg_top`/`pico_top` 里都硬接 `5'b0`，
-  所以把事件**线与**到 `exti[4]`，**irq4**（ISR 表项 `0xFFFF_F030`）：
-
-  ```verilog
-  assign nb_irq_lines = {dma_irq, uc1_tx_ready,
-                         uc1_rx_req, exti[4] | uc1_tx_done_evt,
-                         exti[3:2],
-                         exti[1] | timer_irq1,
-                         exti[0] | timer_irq0};
-  ```
-
-  `uc1_tx_done_evt = uc1_tx_empty & ~uc1_tx_empty_q`（1 拍脉冲，q 复位 1）：
-  送脉冲而不是电平，是因为 `tx_empty` 空闲时恒 1，电平中断会一清就重触发。
-  细节与两条使用约束（关中断时事件会丢、与 exti[4] 线与）见 `agent/USART.md` §6。
 - **流控请求的 mux（Q7）—— ⬜ 还没做**（属 P3）。做法是把 `soc_v2.v` 里的
   `uc1_rx_req` / `uc1_tx_ready`（`uart_dev` 已经在输出，目前只接到中断线上）
   按 `DREQ` 寄存器选一个送给 `dma_ctrl.dreq`。⚠ 但 `dma_ctrl.v` 目前**根本没有
@@ -806,13 +789,13 @@ dma_ctrl (主机口 1) ───────────────────
 DMA 寄存器就是普通内存映射寄存器，`lw` / `sw` 直接访问。启动就是一次 `sw`。
 这是刻意的设计目标：**DMA 不新增指令、不新增寻址模式、不动微码。**
 
-唯一要新增的"软件约定"是中断：DMA 完成中断走 `intr_ctrl` 的 irq7，所以：
+唯一要新增的"软件约定"是中断：DMA 完成中断走 `intr_ctrl` 的 **irq6**，所以：
 
-- 初始化时写 `isr_addr[7]`（`0xFFFF_F03C`）指向 ISR 入口；
-- 写 `isr_en`（`0xFFFF_F004`）的 bit7 使能；
-- 写 `isr_trig_type`（`0xFFFF_F008`）的 bit7 选**电平触发**（DMA 的 irq 是电平）；
+- 初始化时写 `isr_addr[6]`（`0xFFFF_F038`）指向 ISR 入口；
+- 写 `isr_en`（`0xFFFF_F004`）的 bit6 使能；
+- 写 `isr_trig_type`（`0xFFFF_F008`）的 bit6 选**电平触发**（DMA 的 irq 是电平）；
 - ISR 里必须清 `STAT.done`（W1C）**和** `intr_ctrl` 的 `irqs`（`0xFFFF_F00C` W1C，
-  `intr_ctrl.v:111` 是 `irqs <= ~req_wdata & irqs`）。
+  `intr_ctrl.v` 里是 `irqs <= ~req_wdata & irqs`）。
 
 > ⚠ 这两个清除是**两个不同的寄存器**，漏一个会让中断反复触发。
 
@@ -1079,7 +1062,7 @@ sticky 位）。**代价是节奏由消费速度决定**：`rx_req` 为高时 DM
 4. **想要真正"直通"就得补硬件**，二选一：
    * 按 §7.9 的规划实现 `DREQ`/`pace`（每笔传输前等 `tx_ready`），DMA 就能跑到
      FIFO 有空位为止 —— 这是正道；
-   * 或者用已经能用的 **irq4（发送完成）** 在 ISR 里续下一块 DMA（`DMA` 寄存器
+   * 或者用已经能用的 **irq5（UART TX 水位）** 在 ISR 里续下一块 DMA（`DMA` 寄存器
      恒归 CPU，ISR 里可写；不需要把 uart 的所有权还回去），代价是块边界有
      几十拍的 ISR 延迟。
 

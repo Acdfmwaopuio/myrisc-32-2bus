@@ -50,14 +50,14 @@
 //
 // 输出：
 //   每条: "  PASS/FAIL  <name>  <说明>"
-//   汇总: "INTRCTRL SUMMARY: <pass>/24 PASS, <fail> FAIL"
+//   汇总: "INTRCTRL SUMMARY: <pass>/33 PASS, <fail> FAIL"
 //   结论: "INTRCTRL RESULT: PASS" / "INTRCTRL RESULT: FAIL (...)"
 //=============================================================================
 `timescale 1ns/1ps
 
 module intr_ctrl_tb;
 
-   localparam integer NCHK = 28;
+   localparam integer NCHK = 33;
 
    reg clk = 0;
    reg rst = 1;
@@ -70,10 +70,10 @@ module intr_ctrl_tb;
    wire [31:0] req_rdata;
    wire        req_ready, req_done;
    wire [1:0]  status;
-   reg  [7:0]  irq_lines = 0;
+   reg  [15:0] irq_lines = 0;   // 16 源（N_IRQ=16）
 
    wire        intr;
-   wire [3:0]  intr_id;
+   wire [3:0]  intr_id;   // 4 位；无挂起 = 15（IRQ_NONE）
    wire [31:0] isr_entry;
 
    // 中断返回地址（寄存器本体在 DUT 里）：CPU 侧的两个组合输入 + 回送的寄存器值
@@ -138,7 +138,7 @@ module intr_ctrl_tb;
    // 前提：调用前线已经拉低 / 使能已经关掉，否则下一拍 irq_trig 又置回来。
    task clr_irqs;
       begin
-         bus_wr(32'h0c, 32'h000000FF);
+         bus_wr(32'h0c, 32'hFFFF);       // 16 位全清
       end
    endtask
 
@@ -500,6 +500,56 @@ module intr_ctrl_tb;
       chk("glben-default",
           (rd === 32'h0),
           $sformatf("0x3E4=0 时 iret 后 0x00 读回 0x%08X（期望仍为 0）", rd));
+
+
+      // ══ 29) 向量表扩到 16 项：最后一格 0x5C（index 15）可写 ══
+      bus_wr(32'h5c, 32'h00001111);
+      bus_rd(32'h5c, rd); r3c = rd;
+      chk("vec-hi",
+          (r3c === 32'h1111),
+          $sformatf("isr_addr[15](0x5C)=0x%08X（期望 0x00001111）", r3c));
+
+      // ══ 30) 向量表越界（index 16 → 0x60）应被忽略、读回 0 ══
+      bus_wr(32'h60, 32'hDEADBEEF);
+      bus_rd(32'h60, rd); r2c = rd;
+      bus_rd(32'h5c, rd); r20 = rd;
+      chk("vec-oob",
+          (r2c === 32'h0) && (r20 === 32'h1111),
+          $sformatf("写 0x60 后读回 0x%08X（期望 0）、0x5C 不受影响（0x%08X）", r2c, r20));
+
+      // ══ 31/32/33) 16 源优先级、4 位中断号、高位 W1C ══
+      //   选 irq3 与 irq11 两个"跨 8 位边界"的号：
+      //     * 同高时必须是 3（号小者优先）；
+      //     * 只剩 11 时 id 必须真的是 11（3 位 id 装不下 —— 这条专门守位宽）。
+      irq_lines = 16'h0;
+      clr_irqs;
+      bus_wr(32'h00, 32'h1);                              // 全局开
+      bus_wr(32'h04, (32'h1 << 11) | (32'h1 << 3));       // 使能 irq3 / irq11
+      bus_wr(32'h08, 32'h0);                              // 电平触发
+      bus_wr(32'h2c, 32'h00003000);                       // isr_addr[3]  = 0x3000
+      bus_wr(32'h4c, 32'h00007000);                       // isr_addr[11] = 0x7000
+      irq_lines = (16'h1 << 11) | (16'h1 << 3);
+      repeat (5) @(posedge clk);
+      chk("prio-wide",
+          (intr === 1'b1) && (intr_id === 4'd3) && (isr_entry === 32'h3000),
+          $sformatf("irq3+irq11 同高 → id=%0d entry=0x%08X（期望 3 / 0x3000）",
+                    intr_id, isr_entry));
+
+      irq_lines = 16'h1 << 11;                            // 先撤掉 irq3 的线
+      bus_wr(32'h0c, 32'h1 << 3);                         // 再清 irq3 挂起
+      repeat (5) @(posedge clk);
+      chk("id-wide",
+          (intr === 1'b1) && (intr_id === 4'd11) && (isr_entry === 32'h7000),
+          $sformatf("撤 irq3 后只剩 irq11 → id=%0d entry=0x%08X（期望 11 / 0x7000）",
+                    intr_id, isr_entry));
+
+      irq_lines = 16'h0;
+      bus_wr(32'h0c, 32'h1 << 11);                        // 清 irq11
+      repeat (3) @(posedge clk);
+      bus_rd(32'h0c, rd); v0c = rd;
+      chk("clr-wide",
+          (intr === 1'b0) && (v0c === 32'h0),
+          $sformatf("W1C bit11 后 intr=%b、0x0c=0x%08X（期望 0 / 0）", intr, v0c));
 
       $display("    (实测: 边沿触发 12 拍窗口内 intr 高 %0d 拍; 软件触发 %0d 拍; 到达 DUT 的写 0x10 事务 %0d 条)",
                edge_ticks, sw_ticks, mon_wr10);

@@ -40,7 +40,7 @@ module iret_branch_tb;
    localparam integer N       = 4;
    localparam integer MAXC    = 4000;
    localparam [31:0]  SELF_PC = 32'h00000200;   // beq r0,r0,@self 的地址
-   localparam [31:0]  ISR_PC  = 32'h00000300;   // 配置给 irq0 的入口
+   localparam [31:0]  ISR_PC  = 32'h00000300;   // 配置给 irq2(exti[0]=INT0) 的入口
    localparam [15:0]  EVID_A  = 16'h03F8;       // fall-through 证据字
    localparam [31:0]  DEAD    = 32'h00000BAD;   // fall-through 才会写的值
 
@@ -48,7 +48,7 @@ module iret_branch_tb;
    reg rst = 1;
    always #5 clk = ~clk;
 
-   // exti 由 tb 驱动；低 5 位直接进 intr_ctrl 的 irq_lines
+   // exti 由 tb 驱动；经 irq_map.v 直连中断线（exti[0]=INT0=irq2）
    reg [4:0] exti = 5'b00000;
 
    myrisc32_soc soc(.clk(clk), .rst(rst), .exti(exti));

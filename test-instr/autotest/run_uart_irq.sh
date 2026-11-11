@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 #=============================================================================
-# run_uart_irq.sh -- 【UART 发送完成中断】端到端一键入口
+# run_uart_irq.sh -- 【UART TX 水位中断（复位值=排空）】端到端一键入口
 #
 #   bash test-instr/autotest/run_uart_irq.sh
 #
 # 测的是横跨四个模块的一条链，而不是单个组件：
-#   写 uart DATA -> TX FIFO 排空 -> tx_empty 上升沿 -> soc_v2 里 1 拍脉冲
-#   -> nb_irq_lines[4]（与 exti[4] 线与）-> intr_ctrl 挂 irqs[4]
+#   写 uart DATA -> TX FIFO 排空（TXWMK 复位值 = 2047 = 排空）
+#   -> uart_dev.irq_tx（电平）-> irq_map[5] -> intr_ctrl 挂 irqs[5]
 #   -> CPU 进 ISR @0x100 -> ISR 写 0x3F4 + W1C 清挂起 -> iret 返回 -> 不重入
+#   （程序把这一源配成上跳沿触发，否则电平在"FIFO 仍空"时会重入）
 #
 # 与 run_uart.sh 的分工：
 #   * run_uart.sh      = uart_dev 组件级（总线从机 + FIFO + 环回），**不含 SoC**；
@@ -16,8 +17,8 @@
 #
 # 与 run_intr_cpu.sh 的差别：
 #   * 那个 tb 用 exti[0]/[1] 手工注入中断、关注 iret 返回地址；
-#   * 这个 tb **不驱动 exti**：中断来自 UART 自己的 tx_empty，关注"事件→向量→ISR"
-#     以及"送脉冲不送电平，所以 W1C 之后不重入"。
+#   * 这个 tb **不驱动 exti**：中断来自 UART 自己的 TX 水位，关注"水位电平→向量
+#     →ISR"，以及"配成上跳沿后 W1C 不重入"。
 #
 # 退出码：0 = 8 项全过；1 = 有失败/超时/编译错误
 # 产物都在 test-instr/autotest/build/（已被根 .gitignore 忽略）

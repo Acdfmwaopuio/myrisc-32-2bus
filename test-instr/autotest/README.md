@@ -18,7 +18,7 @@ bash test-instr/autotest/run_iret_branch.sh # 中断返回地址：**分支生�
 bash test-instr/autotest/run_auipc.sh    # auipc：立即数取址 + PC 相对配对（auipc+addi），单独跑
 bash test-instr/autotest/run_pic.sh      # C 工具链生成的是位置无关代码（纯编译/链接，不用仿真）
 bash test-instr/autotest/run_c_ops.sh    # 后端新增操作：16 位读写 / 算术右移（整机仿真核对数值）
-bash test-instr/autotest/run_timer_cpu.sh # 定时器（CPU 级：MMIO 地址 + irq0/irq1 接线）
+bash test-instr/autotest/run_timer_cpu.sh # 定时器（CPU 级：MMIO 地址 + irq0(T0)/irq1(T1) 接线）
 bash test-instr/autotest/run_ramwin.sh   # 宽 RAM + 窗口适配器对拍旧 hsb_ram
 bash test-instr/autotest/run_dma.sh      # DMA 控制器（组件级，自带内存+虚拟 GPIO）
 bash test-instr/autotest/run_dma_vs_cpu.sh # CPU 搬 RAM->GPIO 的拍数基线（DMA 对照组）
@@ -26,7 +26,7 @@ bash test-instr/autotest/run_owner.sh    # 北桥所有权 mux + 违规通道（
 bash test-instr/autotest/run_dma_e2e.sh  # **整机级**：CPU 程序（汇编）真的去使用 DMA
 bash test-instr/autotest/run_dma_c.sh    # 同一件事的 **C 版** —— 顺带跑通 C 工具链
 bash test-instr/autotest/run_uart.sh     # 串口设备 uart_dev（组件级，自带 FIFO）
-bash test-instr/autotest/run_uart_irq.sh # UART 发送完成中断（**整机级**：tx_empty -> irq4 -> ISR -> iret）
+bash test-instr/autotest/run_uart_irq.sh # UART TX 水位中断（**整机级**：TXWMK 复位=排空 -> irq5 -> ISR -> iret）
 bash test-instr/autotest/run_sdram.sh    # SDRAM 设备（北桥 11/12）CPU 级端到端（真颗粒模型）
 bash test-instr/autotest/run_sdram_exec.sh # **程序住在 SDRAM 里执行**的吞吐量（与住 block0 对拍）
 ```
@@ -89,27 +89,34 @@ AUTOTEST RESULT: PASS          # 或 FAIL (...)
 | `uart_dev.v`（`devices/std-uart/`）| 总线从机 + `std-uart` 收发 + RX/TX 两块大 FIFO，**不跑 CPU / 北桥**，tb 直接当总线主机；`rx` 接 `tx` 做环回 | `UART RESULT` |
 | `run_uart.sh` | 编译 `uart_dev_tb.v` + 设备 + FIFO + 两个 std-uart 实现 | — |
 
-29 项：复位值（`DIV=116` / `tx_ready=1` / `rx_empty=1`）、`DIV` 读写回环、
+49 项：复位值（`DIV=116` / `tx_ready=1` / `rx_empty=1`）、`DIV` 读写回环、
 单字节环回（顺带验 TX FIFO 空->非空的首字节）、多字节先入先出（连写不等
 `tx_ready`）、"一次读 = 恰好弹出一个"、发送中 `tx_busy=1` 但 `tx_ready` 仍为 1
 且可继续排队、写满 RX FIFO（2047 可用）、写满 TX FIFO 后 `tx_ready=0` 并恢复、
-保留偏移读回 0、`tx_empty`（STAT[5]：空闲=1 / 发送中=0 / 发完回 1，且 TX FIFO
-还有排队字节时不许提前为 1 —— 专门守着"两帧之间 tx_busy 有一拍为 0"那个坑）。
+`tx_empty`（STAT[5]：空闲=1 / 发送中=0 / 发完回 1，且 TX FIFO
+还有排队字节时不许提前为 1 —— 专门守着"两帧之间 tx_busy 有一拍为 0"那个坑）、
+FIFO 容量/剩余容量寄存器（`TXREM`/`RXREM`/`FICAP`：复位 2047、满 0、与白盒占用
+对拍、写只读无效）、**中断水位寄存器**（`TXWMK`/`RXWMK` 复位 2047 = 排空/收满、
+可读写、`irq_rx`/`irq_tx` 两条电平线随之变化）。
 
-**`run_uart_irq.sh` 是另一回事：它跑整颗 SoC**，只为把"发送完成"这条横跨四个
-模块的链验穿（组件测试碰不到）：
+**`run_uart_irq.sh` 是另一回事：它跑整颗 SoC**，只为把"发送水位中断"这条横跨
+四个模块的链验穿（组件测试碰不到）：
 
 ```
-写 DATA -> TX FIFO 排空 -> uart_dev.tx_empty 上升沿
-        -> soc_v2 的 1 拍脉冲（与 exti[4] 线与）-> nb_irq_lines[4]
-        -> intr_ctrl 挂 irqs[4] -> CPU 进 ISR @0x100
+写 DATA -> TX FIFO 排空（TXWMK 复位值 = 2047 = 排空）
+        -> uart_dev.irq_tx（电平）-> irq_map[5] -> nb_irq_lines[5]
+        -> intr_ctrl 挂 irqs[5] -> CPU 进 ISR @0x100
         -> ISR 写 0x3F4 + W1C 清挂起 -> iret 返回 -> **不重入**
 ```
 
+⚠ irq5 是**电平**（FIFO 空时一直为 1）。程序把 `isr_trig_type` 的 bit5 配成
+**上跳沿**，把它当"一次发送完成事件"用，所以 W1C 之后不会风暴；电平模式下的
+规矩是 ISR 必须让条件消失（关使能 / 继续写数据）。
+
 `uart_tx_irq.asm` 连写 3 个字节，等 `STAT[5]`（tx_empty）后写证据字
-`0x3F0=0x5A5A`；ISR 写 `0x3F4=0xA5`。tb 判 8 项：向量槽 `isr_addr[4]=0x100`、
-`nb_irq_lines[4]` 上**恰好 1 个 1 拍脉冲**（不是电平，所以不会风暴）、`irqs[4]`
-被置起过、pc 到过 0x100、**只进 1 次 ISR**、两个证据字、结束时 `irqs[4]=0`。
+`0x3F0=0x5A5A`；ISR 写 `0x3F4=0xA5`。tb 判 8 项：向量槽 `isr_addr[5]=0x100`、
+`nb_irq_lines[5]` 出现过高电平、`irqs[5]` 被置起过、pc 到过 0x100、
+**只进 1 次 ISR**、两个证据字、结束时 `irqs[5]=0`。
 
 > ⚠ 程序里 `DIV=8`（一帧 90 拍）**不是随便取的**：CPU 写一个字节要 ~60 拍，
 > 取 `DIV=1`（一帧 20 拍）时 TX 会在两个字节之间排空，于是"每写一个字节就
@@ -566,8 +573,8 @@ SoC 的 `exti[4:0]`，tb 直接驱动 `exti` 即可，不走"软件触发中断"
 
 | 内存字 | 含义 |
 |--------|------|
-| `mem[0x3F0] = 1` | 主程序已配好 intr_ctrl → tb 拉高 `exti[0]`，制造第一次中断（irq0 → ISR0 @0x280） |
-| `mem[0x3F4] = 1` | 主程序已跑完编号序列 → tb 拉高 `exti[1]`，制造第二次中断（irq1 → ISR1 @0x2B0） |
+| `mem[0x3F0] = 1` | 主程序已配好 intr_ctrl → tb 拉高 `exti[0]`，制造第一次中断（exti[0]=INT0=**irq2** → ISR0 @0x280） |
+| `mem[0x3F4] = 1` | 主程序已跑完编号序列 → tb 拉高 `exti[1]`，制造第二次中断（exti[1]=INT1=**irq3** → ISR1 @0x2B0） |
 | `mem[0x3F8]` | ISR1 写的独立证据字 0xBB |
 | `mem[0x3FC]` | ISR0 写的独立证据字 0xAA（**不占日志**，见下） |
 
@@ -697,9 +704,9 @@ ISR 期间根本不会再捕获。优先级仍写死为"捕获优先"（`intr_ct
   撤下去），再清 `intr_ctrl` 的挂起位（写 `0x0C`）。少第二步就会 `iret` 之后立刻
   重入同一个中断 —— 第一次写这个用例就是这么红的（现象是 `ic.irqs` 一直挂着、
   CPU 在 ISR 里打转）。
-- tb **故意不驱动 `exti`（恒 0）**：`irq0/irq1` 在 `soc_v2.v` 里是
-  `exti[0] | timer_irq0` 那样**或**上去的，不驱动 `exti` 还能收到中断，才说明
-  定时器那一侧真的接上了（否则可能只是 exti 那条老路在起作用）。
+- tb **故意不驱动 `exti`（恒 0）**：2026-11 起 `irq_map.v` 一位一个源
+  （`irq0 = timer0_irq`、`irq1 = timer1_irq`，不再与 exti 线或），不驱动 `exti`
+  还能收到中断，才说明定时器那一侧真的接上了。
 - 中断阶段 8 项判据：两个通道的 `LOAD` 读回（证明 `0xFFFF_EC04` / `0xFFFF_EC14`
   分别落到通道 0/1，即 `addr[4]` 的通道选择位对）、两个 ISR 的证据字、
   `nb_irq_lines[0]` / `[1]` 曾经拉高、单次到期后 `EN` 自动清零且 W1C 生效、
@@ -755,7 +762,7 @@ GPIO 的 **IDR**（引脚真实电平、且已两级同步）而不是 ODR（那
 | `run_dma_e2e.sh`（CPU 程序真的用 DMA，整机级，汇编版） | **20/20 PASS** |
 | `run_dma_c.sh`（同上，**C 版**；结果字与汇编版逐项一致） | **20/20 PASS** |
 | `run_uart.sh`（uart_dev 组件级：FIFO/环回/tx_empty 语义） | **29/29 PASS** |
-| `run_uart_irq.sh`（整机级：tx_empty -> irq4 -> ISR -> iret，不重入） | **8/8 PASS** |
+| `run_uart_irq.sh`（整机级：TX 水位 -> irq5 -> ISR -> iret，不重入） | **8/8 PASS** |
 
 > 2026-10-05：`run_intr_cpu.sh` 曾经掉到 6/7（`ret-seqn` FAIL），**不是 RTL 的错**，
 > 是测试程序自己的竞争 —— ISR0 和主程序共用日志指针 `r10`。详见本文前面

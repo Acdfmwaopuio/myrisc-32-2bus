@@ -28,7 +28,8 @@
 //   TC7 rx_full：不回读，一直写，RX FIFO 会满（2047 可用）且 STAT 报出来
 //       （TX 侧也有 2047 缓冲，所以"写进总线的字节数"约 4094，不是 2047）
 //       顺带验 +0x10 RXREM 满时为 0
-//   TC8 保留偏移读回 0；写只读寄存器（+0x0C TXREM）无效
+//   TC8 只读寄存器写无效；TXWMK/RXWMK 可读写（+0x18/+0x1C）
+//   TC11 中断水位寄存器：复位值 = 排空/收满，irq_tx/irq_rx 电平随之变化
 //   TC9 TX FIFO 满：tx_ready=0；排走一帧后恢复 1；+0x0C TXREM 满 0 → 排走 ≥1
 //   TC11 FIFO 剩余容量/常量寄存器（+0x0C/+0x10/+0x14）的复位值与边界
 //
@@ -50,6 +51,8 @@ module uart_dev_tb;
    localparam [31:0] R_TXREM = BASE + 32'h0C;	// TX FIFO 剩余可写字节数（只读）
    localparam [31:0] R_RXREM = BASE + 32'h10;	// RX FIFO 剩余可接收字节数（只读）
    localparam [31:0] R_FICAP = BASE + 32'h14;	// FIFO 可用容量常量（只读）
+   localparam [31:0] R_TXWMK = BASE + 32'h18;	// TX 中断水位（复位 2047 = 排空）
+   localparam [31:0] R_RXWMK = BASE + 32'h1C;	// RX 中断水位（复位 2047 = 收满）
 
    // ---- 总线主机 ----
    reg         valid = 1'b0, we = 1'b0;
@@ -63,6 +66,7 @@ module uart_dev_tb;
    wire        rx = loopback ? tx : 1'b1;
 
    wire        rx_req, tx_ready, tx_empty, baud_clk;
+   wire        irq_rx, irq_tx;   // 两条独立的水位中断线（2026-11）
 
    uart_dev dut
      (
@@ -73,6 +77,7 @@ module uart_dev_tb;
       .tx(tx), .rx(rx),
       .rx_req(rx_req), .tx_ready(tx_ready),
       .tx_empty(tx_empty),
+      .irq_rx(irq_rx), .irq_tx(irq_tx),
       .baud_clk(baud_clk)
       );
 
@@ -206,6 +211,14 @@ module uart_dev_tb;
       chk("reset.rxrem", rdv[10:0] === 11'd2047, "RXREM 复位/空 = 2047");
       rd(R_FICAP);
       chk("reset.ficap", rdv === 32'd2047, "FICAP = 2047");
+      // 中断水位：复位 2047 = "排空 / 收满"（8051 TI/RI 语义）
+      rd(R_TXWMK);
+      chk("reset.txwmk", rdv === 32'd2047, "TXWMK 复位 = 2047（排空才中断）");
+      rd(R_RXWMK);
+      chk("reset.rxwmk", rdv === 32'd2047, "RXWMK 复位 = 2047（收满才中断）");
+      // 两条中断线是**电平**：空闲（FIFO 全空）时 TX 条件成立、RX 不成立
+      chk("reset.irqtx", irq_tx === 1'b1, "空闲 irq_tx=1（FIFO 空 = 排空条件成立）");
+      chk("reset.irqrx", irq_rx === 1'b0, "空闲 irq_rx=0（没满）");
 
       //--------------------------------------------------------------------
       $display("-- TC2 DIV 读写回环 --");
@@ -314,12 +327,32 @@ module uart_dev_tb;
       chk("full.rxrem", rdv[10:0] === 11'd0, "RX 满时 RXREM = 0");
       chk("full.rem_model", rdv[10:0] === (11'd2047 - occ),
           $sformatf("RXREM 与白盒一致（occ=%0d, rem=%0d）", occ, rdv[10:0]));
+      chk("full.irqrx", irq_rx === 1'b1, "RX 满 => irq_rx=1（收满水位电平）");
 
       //--------------------------------------------------------------------
-      $display("-- TC8 保留偏移读回 0 --");
-      // ⚠ +0x0C 现在是 TXREM，不再是保留偏移；保留区挪到 +0x18 / +0x1C
-      rd(BASE + 32'h18);
-      chk("rsvd.zero", rdv === 32'h0, "未实现的偏移（+0x18）读回 0");
+      $display("-- TC8 只读寄存器写无效 / 中断水位可配 --");
+      // ⚠ +0x18/+0x1C 现在是 TXWMK/RXWMK，窗口里 8 个槽已经全用满，
+      //   "保留偏移"这条用例不再成立；改成验只读寄存器和水位寄存器。
+      // 此刻 RX 是满的（TC7 灌满、之后没读过）→ 往 RXREM 写 0x7FF 应被忽略
+      wr(R_RXREM, 32'h7FF);
+      rd(R_RXREM);
+      chk("ro.rxrem", rdv[10:0] === 11'd0, "写 RXREM 无效（RX 满，仍读回 0）");
+      // 水位寄存器可读可写
+      wr(R_TXWMK, 32'd1535);
+      rd(R_TXWMK);
+      chk("wmk.tx", rdv === 32'd1535, "TXWMK 写 1535 读回 1535");
+      wr(R_RXWMK, 32'd1);
+      rd(R_RXWMK);
+      chk("wmk.rx", rdv === 32'd1, "RXWMK 写 1 读回 1");
+      // 改完水位后条件跟着移动：RX 已收 2047 >= 1 => irq_rx 必然为 1。
+      // ⚠ 这里**不判 irq_tx**：TC7 之后 TX 还在排空（DIV=1、一帧 20 拍），
+      //   队列和 tx_busy 每几拍都在变，单拍断言必然是 flaky。TX 水位的动态
+      //   行为由 run_uart_irq.sh 的端到端用例覆盖。
+      chk("wmk.cond", irq_rx === 1'b1,
+          "改 RXWMK=1 后 irq_rx 条件成立（RX 已满）");
+      // 还原默认水位，后面的用例按"排空/收满"断言
+      wr(R_TXWMK, 32'd2047);
+      wr(R_RXWMK, 32'd2047);
 
       //--------------------------------------------------------------------
       $display("-- TC9 TX FIFO 满：tx_ready=0；排走一帧后恢复 1 --");
@@ -383,6 +416,8 @@ module uart_dev_tb;
       chk("txempty.txrem", rdv[10:0] === 11'd2047, "全部发完后 TXREM 回 2047");
       rd(R_RXREM);
       chk("txempty.rxrem", rdv[10:0] === 11'd0, "RX 仍满 → RXREM = 0");
+      chk("txempty.irqtx", irq_tx === 1'b1, "TX 排空 => irq_tx=1");
+      chk("txempty.irqrx", irq_rx === 1'b1, "RX 仍满 => irq_rx=1");
 
       // 写一个字节：发送期间 tx_empty 必须落 0，发完再回 1。
       wr(R_DATA, 32'h5A);

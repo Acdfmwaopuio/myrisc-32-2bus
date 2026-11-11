@@ -11,7 +11,8 @@
 //     `tx_ready` 因此从 `~tx_busy` 变成 `~tx_fifo_full`（语义仍是"可以写 DATA"）；
 //   * 保留 `rx_req` / `tx_ready`：中断聚合与 DMA 流控（doc/dma-design.md §7.9）
 //     都指着它们；另外输出 `tx_empty`（TX FIFO 空 **且** 发送器空闲），
-//     给"发送完成"事件用（STAT[5] 同源；soc_v2 把它做成 irq4 的上跳沿脉冲）。
+//     给"发送完成"事件用（STAT[5] 同源）。2026-11 起中断不再是 SoC 里做的
+//     上升沿脉冲，而是本模块的 irq_tx/irq_rx 两根本地电平线（水位可配）。
 //
 //=============================================================================
 // 为什么波特率做成**寄存器**而不是 parameter
@@ -45,10 +46,19 @@
 //                        读 = 从 RX FIFO 取一个字节（空则读回 0）
 //   +0x04  DIV    [15:0] 波特分频，位周期 = DIV+1 个 clk          复位 116
 //   +0x08  STAT   [0]tx_ready(TX FIFO 未满) [1]rx_req(有数据可读) [2]tx_busy
-//                 [3]rx_full [4]rx_empty [5]tx_empty(全发完)      只读
+//                 [3]rx_full [4]rx_empty [5]tx_empty(全发完)
+//                 [6]tx_wmk(irq_tx 条件成立) [7]rx_wmk(irq_rx 条件成立) 只读
 //   +0x0C  TXREM  [10:0] TX FIFO **剩余可写字节数**（2047=空，0=满） 只读
 //   +0x10  RXREM  [10:0] RX FIFO **剩余可接收字节数**（2047=空，0=满） 只读
 //   +0x14  FICAP  [10:0] FIFO 可用容量常量 = 2047                    只读
+//   +0x18  TXWMK  [10:0] TX 中断水位：**剩余可写 >= TXWMK** 时 irq_tx=1
+//                        复位 2047（= 排空才中断，8051 TI 语义）
+//   +0x1C  RXWMK  [10:0] RX 中断水位：**已收字节 >= RXWMK** 时 irq_rx=1
+//                        复位 2047（= 收满才中断）
+//
+//   ⚠ 两个水位是"字节数"，不是百分比：TXWMK 越大表示越晚中断（2047=完全排空，
+//     1535=队列里剩 ≤512 个时就中断）；RXWMK 越大表示越晚中断（2047=收满，
+//     1=收到第一个字节就中断，即 8051 RI 的行为）。
 //
 //   TXREM/RXREM 就是 fifo_ctrl 的 buf_remain（见 devices/fifo/fifo_ctrl.v 的
 //   "指针语义"）：**空时最大、满时为 0**，不是"已经用了多少"。
@@ -98,6 +108,16 @@ module uart_dev
    //   tx_empty 要等最后一个字节的停止位发完才变 1。
    output wire	     tx_empty,
 
+   // ---- 中断（两根**独立**电平线，各自可配缓冲区水位；见 +0x18 / +0x1C）----
+   //   默认复位值 = "排空 / 收满"（8051 的 TI / RI 语义），也能改成任意水位：
+   //     irq_tx = (FIFO 剩余可写 >= TXWMK) && !tx_busy   —— 复位 2047 => 排空
+   //     irq_rx = (FIFO 已收字节  >= RXWMK)              —— 复位 2047 => 收满
+   //   ⚠ 都是**电平**：ISR 必须让条件消失（写数据/读走数据/关 isr_en），
+   //     否则挂起位清了还会立刻重新挂起。想要"一次完成事件"就把 intr_ctrl
+   //     这一源配成上跳沿触发（intr_ctrl 每源都有 trig_type 位）。
+   output wire	     irq_rx,
+   output wire	     irq_tx,
+
    // ---- 位时钟输出（周期 = 位周期）----
    //   给"一个时钟一位"那种串口模型当位时钟用，比如
    //   devices/virt-usart-term/virt_term_rx.v。DIV=0 时就是 ~clk
@@ -113,7 +133,9 @@ module uart_dev
 		    R_STAT  = 3'd2,
 		    R_TXREM = 3'd3,	// TX FIFO 剩余可写字节数
 		    R_RXREM = 3'd4,	// RX FIFO 剩余可接收字节数
-		    R_FICAP = 3'd5;	// FIFO 可用容量常量
+		    R_FICAP = 3'd5,	// FIFO 可用容量常量
+		    R_TXWMK = 3'd6,	// TX 中断水位
+		    R_RXWMK = 3'd7;	// RX 中断水位
 
    // FIFO 可用容量：11 位指针 + 2048 深存储 ⇒ 2047（满判据浪费 1 格）。
    //   只在这一处定义，R_FICAP 与软件侧的 UART_FIFO_CAP 都指向它。
@@ -151,6 +173,19 @@ module uart_dev
    wire       tx_start;
    reg        tx_rdy;			// dout 已跟上队首（见 TX 段的注释）
 
+   // ---- 中断水位（+0x18 / +0x1C）：复位值 = 排空 / 收满 ----
+   //   ⚠ 语义是"字节数"，不是百分比；见文件头寄存器表。
+   reg [10:0] tx_wmk = 11'd2047;	// 复位值 = FIFO_CAP（下面 always 里也写一遍）
+   reg [10:0] rx_wmk = 11'd2047;
+
+   // 两条中断都是**电平**，各自独立一根线（不用 `|` 合并 —— 中断号 4/5 分开）。
+   //   tx_wmk_hit：剩余可写 >= 阈值 且 发送器空闲（排空语义要求 !tx_busy）
+   //   rx_wmk_hit：已收字节 >= 阈值（= FIFO_CAP - 剩余可写）
+   wire tx_wmk_hit = (tx_fifo_remain >= tx_wmk) && !tx_busy;
+   wire rx_wmk_hit = ((FIFO_CAP - rx_fifo_remain) >= rx_wmk);
+   assign irq_rx = rx_wmk_hit;
+   assign irq_tx = tx_wmk_hit;
+
    //========================================================================
    // 状态机：S_IDLE -> S_DONE（读 DATA 也是两拍：本拍收 dout + 发弹出请求）
    //========================================================================
@@ -171,6 +206,8 @@ module uart_dev
 	 rx_fifo_rd   <= 1'b0;
 	 tx_fifo_wr   <= 1'b0;
 	 tx_fifo_wdata <= 8'h0;
+	 tx_wmk       <= FIFO_CAP;
+	 rx_wmk       <= FIFO_CAP;
       end else begin
 	 rx_fifo_rd <= 1'b0;			// 默认都是脉冲
 	 tx_fifo_wr <= 1'b0;
@@ -212,7 +249,8 @@ module uart_dev
 
 		   {1'b1, R_DIV}:  div       <= req_wdata[15:0];
 		   {1'b0, R_DIV}:  rdata_lat <= {16'h0, div};
-		   {1'b0, R_STAT}: rdata_lat <= {26'h0, tx_empty,
+		   {1'b0, R_STAT}: rdata_lat <= {24'h0, rx_wmk_hit, tx_wmk_hit,
+						 tx_empty,
 						 rx_fifo_empty, rx_fifo_full,
 						 tx_busy, rx_req, tx_ready};
 		   // ---- 只读：FIFO 剩余容量 / 容量常量 ----
@@ -222,6 +260,12 @@ module uart_dev
 		   {1'b0, R_TXREM}: rdata_lat <= {21'h0, tx_fifo_remain};
 		   {1'b0, R_RXREM}: rdata_lat <= {21'h0, rx_fifo_remain};
 		   {1'b0, R_FICAP}: rdata_lat <= {21'h0, FIFO_CAP};
+		   // ---- 中断水位：可读可写（写 = 改中断触发点）----
+		   //   写只保留低 11 位；超过容量没有意义（条件永远不成立是软件的事）。
+		   {1'b1, R_TXWMK}: tx_wmk <= req_wdata[10:0];
+		   {1'b0, R_TXWMK}: rdata_lat <= {21'h0, tx_wmk};
+		   {1'b1, R_RXWMK}: rx_wmk <= req_wdata[10:0];
+		   {1'b0, R_RXWMK}: rdata_lat <= {21'h0, rx_wmk};
 		   default:        rdata_lat <= 32'h0;	// 写只读寄存器 / 未实现偏移：读回 0
 		 endcase
 		 st <= S_DONE;

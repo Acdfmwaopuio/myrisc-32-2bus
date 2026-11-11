@@ -44,7 +44,8 @@ devices/fifo/tb.v                    # FIFO 自己的测试台
 | `+0x0C` | `TXREM` | 读 | TX FIFO **剩余可写字节数**：`[10:0]`，**空 = 2047、满 = 0** |
 | `+0x10` | `RXREM` | 读 | RX FIFO **剩余可接收字节数**：`[10:0]`，**空 = 2047、满 = 0** |
 | `+0x14` | `FICAP` | 读 | FIFO 可用容量常量 = **2047**（不是 2048，满判据浪费 1 格） |
-| `+0x18`/`+0x1C` | 保留 | 读 | 恒 `0` |
+| `+0x18` | `TXWMK` | R/W | TX 中断水位：**剩余可写 >= 该值** 时 `irq_tx=1`。复位 `2047`（= 排空） |
+| `+0x1C` | `RXWMK` | R/W | RX 中断水位：**已收字节 >= 该值** 时 `irq_rx=1`。复位 `2047`（= 收满） |
 
 `STAT` 的位定义（**都是电平，不是脉冲**）：
 
@@ -56,11 +57,13 @@ devices/fifo/tb.v                    # FIFO 自己的测试台
 | 3 | `rx_full` | FIFO 已满；**此时再收到的字节会被丢弃** |
 | 4 | `rx_empty` | FIFO 为空 |
 | 5 | `tx_empty` | **TX FIFO 空 且 发送器空闲** = 全部发完（发送中 `tx_ready` 仍是 1，本位要等停止位发完） |
-| 31:6 | 保留 | 0 |
+| 6 | `tx_wmk` | `irq_tx` 的条件成立（剩余可写 >= `TXWMK` 且 `!tx_busy`） |
+| 7 | `rx_wmk` | `irq_rx` 的条件成立（已收字节 >= `RXWMK`） |
+| 31:8 | 保留 | 0 |
 
-**`rx_req` / `tx_ready` / `tx_empty` 同时输出成端口**，给中断聚合与 DMA 流控用
-（`doc/dma-design.md` §7.9）。它们在 `soc_v2.v` 里被并进 `nb_irq_lines`；
-`tx_empty` 在 SoC 里被做成"发送排空"事件（irq4），见 §6。
+**`rx_req` / `tx_ready` / `tx_empty` 同时输出成端口**，给 DMA 流控用
+（`doc/dma-design.md` §7.9）。中断则走两条**独立的电平线** `irq_rx` / `irq_tx`
+（水位见 `TXWMK`/`RXWMK`），接 `rtl-design/irq_map.v` 的 bit4/bit5，见 §6。
 
 ### 总线时序
 
@@ -184,34 +187,37 @@ tx ──► uart_rx_std_impl ──rx_valid──► RX FIFO ──► 读 DATA
 
 ## 6. 中断与 DMA
 
-`rx_req` / `tx_ready` / `tx_empty` 在 `soc_v2.v` 里并进中断线：
+UART 有两根**独立**的中断线（电平），接线在 `rtl-design/irq_map.v`：
 
-```verilog
-// irq[7]=dma  irq[6]=tx_ready  irq[5]=rx_req
-// irq[4]=exti[4] | UART 发送排空事件（tx_empty 的上跳沿脉冲）<- "发送完成"
-// irq[3:2]=exti[3:2]  irq[1]=exti[1]|timer1  irq[0]=exti[0]|timer0
-assign nb_irq_lines = {dma_irq, uc1_tx_ready,
-                       uc1_rx_req, exti[4] | uc1_tx_done_evt,
-                       exti[3:2],
-                       exti[1] | timer_irq1,
-                       exti[0] | timer_irq0};
+| 中断号 | 源 | 条件 | 复位水位 |
+|---:|---|---|---|
+| **4** | `IRQ_UART1_RX` | `(FICAP - RXREM) >= RXWMK` | `RXWMK=2047` → **收满**才中断 |
+| **5** | `IRQ_UART1_TX` | `(TXREM >= TXWMK) && !tx_busy` | `TXWMK=2047` → **排空**才中断 |
+
+这就是 8051 的 RI / TI 语义，只是**分成两个中断号**（不再共用一个向量，ISR 不用
+再读 STAT 分辨方向）。两者都是**电平**：ISR 必须让条件消失（读走数据 / 继续写
+数据 / 关掉对应 `isr_en`），否则 W1C 之后挂起位会立刻重新置起。
+
+```c
+/* 例子：想"发完一帧再拿下一帧" —— 用默认值即可（排空中断） */
+INTR_ISR_VEC(IRQ_UART1_TX) = (uint32_t)uart_tx_isr;
+INTR_ISR_EN |= IRQ_BIT(IRQ_UART1_TX);
+/* 想流式发送、队列剩 ≤512 就来要数据： */
+UART_TXWMK = 2047 - 512;          /* = 1535：剩余空间 >= 1535 时中断 */
+/* 想 8051 RI 那样收到第一个字节就中断： */
+UART_RXWMK = 1;
 ```
 
-**发送完成中断 = irq4**（ISR 入口表项 `0xFFFF_F000 + 0x20 + 4*4 = 0xFFFF_F030`）。
-`exti[2..4]` 在本板（`pico_dbg_top` / `pico_top`）都硬接 `5'b0`、此前没人用，
-于是把 UART 的"发送排空"事件**线与**到 `exti[4]` 那条线上，不占新中断号。
-
-`uc1_tx_done_evt` 是 `tx_empty` 的**一拍上升沿脉冲**（`soc_v2.v` 里
-`tx_empty & ~tx_empty_q`，且 `uc1_tx_empty_q` 复位取 1，防止上电白送一个假事件）；
-**不是电平**——tx_empty 空闲时恒 1，直接当电平中断会一清就重触发（当年
-`tx_ready` 当 irq 就踩过这个）。
-
-> ⚠ 两条使用约束：
-> ① `intr_ctrl` 只在 `isr_global_en & isr_en[4]` 都开着时采 `irq_lines`，
->    所以**关着中断时发完的那一次会丢**；要可靠判定就用 STAT[5] 轮询。
-> ② 该事件与 `exti[4]` 是**线与**：ISR 里要读 STAT[5]（或先看挂起位）才能分清来源。
->    以后若要用 `exti[4]` 做纯外部中断，正解是把 `N_IRQ` 扩到 9 给 UART 单独一条线
->    （比借线干净，代价是向量表布局要跟着改）。
+> ⚠ **电平**的两条使用约束：
+> ① 条件成立就一直挂着 —— ISR 里没有事情可做（比如 TX 空了但也没数据要发）
+>    就必须关掉这一源的 `isr_en`，否则一 W1C 就重新挂起（和当年 `tx_ready`
+>    当 irq 是同一个坑）。
+> ② 想要"一次完成事件"（发完一帧只进一次），把 `intr_ctrl` 的
+>    `isr_trig_type` **bit5 配成 1（上跳沿）**；`test-instr/autotest/uart_tx_irq.asm`
+>    就是这么配的。
+>
+> 以前那套 "`tx_empty` 上升沿脉冲 + 与 `exti[4]` 线与" 已经在 2026-11 删掉：
+> 那是 8 位向量不够用时的借线做法，现在 16 位、一位一个源。
 
 `own[6]`（见 `rtl-design/bus_ctrl_reg.v`）决定串口归 CPU 还是归 DMA。
 ⚠ 目前 `dma_ctrl` **还没有 `DREQ`/`pace` 输入**，`soc_v2` 里 `rx_req`/`tx_ready`
@@ -222,17 +228,20 @@ assign nb_irq_lines = {dma_irq, uc1_tx_ready,
 DMA 的 `DREQ` 流控、以及 `doc/dma-design.md` §7.9.1 的详细限制，见那两节。
 
 > ⚠ `tx_ready` 现在的含义是"**TX FIFO 未满**"，电平几乎恒为 1，**别**把它当
-> "发送完成"中断（中断号 6 使能了会一直挂着）。发送完成看 **irq4 / STAT[5]**。
+> "发送完成"中断（它已经**不再**接中断线了）。发送完成看 **irq5 / STAT[5]**；
+> 需要"还能写多少"就看 `TXREM`，需要"一次灌多少不被丢"就用 `TXREM` 做流控窗口。
 
 ---
 
 ## 7. 测试
 
 ```bash
-bash test-instr/autotest/run_uart.sh      # uart_dev 单元测试（39 项）
+bash test-instr/autotest/run_uart.sh      # uart_dev 单元测试（49 项）
 python3 tops/dbg/dma_uart_check.py        # **板上**：DMA 直接灌 TX 的三种情形（需 uart_dev/DMA 比特流）
 python3 tops/dbg/uart_fifo_cap_check.py   # **板上**：+0x0C/+0x10/+0x14 三个 FIFO 容量寄存器
                                           #   （用户串口必须 pin73<->pin74 回环接线）
+python3 tops/dbg/intr16_check.py          # **板上**：16 源 intr_ctrl + TXWMK/RXWMK +
+                                          #   优先级 + TX 排空中断整条链（21 项，同样需回环）
 cd devices/fifo && iverilog -g2012 -s fifo_ctrl_tb -o /tmp/fifo_tb.vvp \
     fifo_ctrl.v dual_port_mem.v tb.v && vvp /tmp/fifo_tb.vvp   # FIFO 自身（4160 项）
 ```
@@ -245,7 +254,7 @@ cd devices/fifo && iverilog -g2012 -s fifo_ctrl_tb -o /tmp/fifo_tb.vvp \
 **FIFO 剩余容量寄存器**（`+0x0C TXREM` / `+0x10 RXREM` / `+0x14 FICAP`：
 复位=2047、RX 满时 RXREM=0 且与白盒占用对拍、TX 满时 TXREM=0、排走一帧后=1、
 排空后回 2047、写只读寄存器无效）
-（共 39 项）。
+（共 49 项）。
 
 > ⚠ `TXREM` 的"满"只有在**位周期足够长**时才观察得到：`DIV=1` 时一帧 20 拍，
 > 比"读 STAT → 读 TXREM"两笔总线事务还短，刚判到 `tx_ready=0` 再读 `TXREM`

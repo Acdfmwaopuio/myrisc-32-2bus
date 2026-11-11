@@ -7,11 +7,12 @@
 // 用法：用同目录 run_intr_cpu.sh（汇编 + 编译 + 从仓库根运行），别单独跑 vvp。
 //
 // 与其它 tb 最大的不同：这里 tb 要**主动制造中断**。
-//   intr_ctrl 的 irq_lines 低位就是 SoC 的 exti[4:0]，所以：
+//   exti[] 经 irq_map.v 直连中断线（一位一个源）：exti[0]=INT0=irq2、
+//   exti[1]=INT1=irq3，所以：
 //     * 见到 mem[0x3F0] == 1（主程序配好中断控制器、设好日志指针后写的握手字）
-//       -> 拉高 exti[0]，制造第一次中断（irq0 -> ISR0 @0x280）
+//       -> 拉高 exti[0]，制造第一次中断（irq2 -> ISR0 @0x280）
 //     * 见到 mem[0x3F4] == 1（主程序跑完 9 组编号、写完日志结束符后写的）
-//       -> 拉高 exti[1]，制造第二次中断（irq1 -> ISR1 @0x2B0）
+//       -> 拉高 exti[1]，制造第二次中断（irq3 -> ISR1 @0x2B0）
 //   用内存握手字而不是"猜 PC 数值"，程序一改布局 tb 也不用跟着改。
 //
 // 判据（核心是 iret 返回地址对不对）：
@@ -54,7 +55,7 @@ module intr_cpu_tb;
    localparam [15:0]  LOG_BASE = 16'h0300;
    localparam integer LOGMAX   = 64;
    localparam [31:0]  LOG_END  = 32'h000007FF;   // intr_cpu.asm 写的日志结束符
-   localparam [31:0]  ISR0_PC  = 32'h00000280;   // 配置给 irq0 的入口
+   localparam [31:0]  ISR0_PC  = 32'h00000280;   // 配置给 irq2(exti[0]) 的入口
    localparam [31:0]  FLAG0    = 32'h000003F0;   // 握手字：请求第一次中断
    localparam [31:0]  FLAG1    = 32'h000003F4;   // 握手字：请求第二次中断
    localparam [31:0]  WIT0     = 32'h000003FC;   // ISR0 的独立证据字（不占日志）

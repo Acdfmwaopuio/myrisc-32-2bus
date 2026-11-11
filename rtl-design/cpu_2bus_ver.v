@@ -34,7 +34,6 @@ module cpu #
      input			    clk,rst,
 
      input			    intr,
-     input [7:0]		    irq_lines,	  //中断接口
      input [data_digits - 1:0]	    isr_entry,	  // 中断入口
 
      //中断返回地址：寄存器本体在 intr_ctrl（见 intr_ctrl.v 文件头「iret_addr 的归属」）

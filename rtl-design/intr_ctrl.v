@@ -27,8 +27,11 @@
 //     0x000 - 0x01F   中断控制器控制/状态寄存器（8 槽）
 //                     0x00 global_en / 0x04 isr_en / 0x08 trig_type
 //                     0x0c irqs(W1C,R) / 0x10 sw-trigger(W),intr_id(R)
+//                       ⚠ 0x10 的写是**直接置挂起**，绕过 isr_en/global_en：
+//                         intr 立刻变高，CPU 下一个指令边界就进中断。用之前必须
+//                         先配好该号的向量表项，否则 isr_entry=0 -> 跳 PC=0。
 //                     0x14 isr_entry(R) / 0x18,0x1C **留空**
-//     0x020 - 0x3DF   ISR 向量表 4*N_IRQ（现在 N_IRQ=8 -> 0x20..0x3F）
+//     0x020 - 0x3DF   ISR 向量表 4*N_IRQ（现在 N_IRQ=16 -> 0x20..0x5F）
 //     0x3E0 - 0x3FF   附属寄存器区（本模块里"不是控制器配置"的状态）
 //                     0x3E0 iret_addr (R/W)      <- 第一个占用者
 //                     0x3E4 iret_glb_en (R/W)    <- 第二个：下一次 iret 后的中断使能
@@ -37,8 +40,11 @@
 //   ∝ N_IRQ、紧跟其后向上长；附属寄存器固定但会陆续增补，**贴窗口顶部**，
 //   这样加中断源和加附属寄存器都不会互相侵占。
 //
-//   ⚠ 控制块那 8 槽是**稀缺资源**（N_IRQ>32 时 isr_en/isr_trig_type/irqs 各要
-//     加一个"高位字"），所以 iret_addr 这种不属于控制器配置的东西不放那儿。
+//   ⚠ 控制块那 8 槽里，isr_en/isr_trig_type/irqs 各占**一个字**：N_IRQ<=32 时
+//     一个 32 位字就装得下，超过 32 才需要加"高位字"。
+//   ⚠ 本版取 **N_IRQ=16** 不是随手定的：向量表留在寄存器里时读 mux 成本随
+//     N_IRQ 增长 —— 32 源在 20K 上会顶到 96% LUT4（实测 +4121 LUT4）。
+//     16 源已覆盖现有全部 10 个源，并留 5 个空号。
 //   ⚠ N_IRQ 上限受向量表与附属区不重叠的约束：N_IRQ <= (0x3E0-0x20)/4 = 240。
 //
 // iret_addr 的归属（2026-10-05 从 cpu_2bus_ver.v 搬过来）
@@ -96,7 +102,8 @@
 //=============================================================================
 module intr_ctrl#(
     parameter 
-        N_IRQ = 8,               // 支持的中断源数量
+        N_IRQ = 16,              // 支持的中断源数量（16 = 半个 32 位字；32 会把向量表读 mux
+                                 // 涨到 96% LUT4，见 irq_map.v 文件头）
         data_digits = 32,        // 总线数据宽度
         addr_bits = 8            // 寄存器地址宽度
 )(
@@ -118,7 +125,9 @@ module intr_ctrl#(
     
     // 中断输出到 CPU
     output wire			 intr,	    // 中断信号
-    output reg [3:0]		 intr_id,   // 当前中断源 ID
+    // 当前中断源 ID（4 位 = 16 源）。无挂起时 = 4'hF（15）：irq_map 把 bit15
+    // 保留不分配，所以 15 不会与任何真实源冲突（= IRQ_NONE）。
+    output reg [3:0]		 intr_id,
     output wire [31:0]		 isr_entry, // ISR 入口地址
 
     // 中断返回地址（寄存器本体在本模块，见文件头「iret_addr 的归属」）
@@ -138,6 +147,7 @@ module intr_ctrl#(
    reg		   iret_glb_en;   //0x3E4：**下一次 iret 之后**的中断使能（复位 **1**，见文件头）
    
    assign intr = irqs != 0; //中断请求
+   wire   any_irq = |irqs;  //有挂起（优先级编码/向量选择共用；见下面的编码器注释）
    // ⚠ `intr` 必须保持**组合**：它同时驱动 CPU 的 interrupt_pending 和
    //   iret_capture，而 iret_capture 必须与 interrupt_pending **同拍**
    //   （那一拍 pc_next 才是被打断指令的返回地址）。打一拍会把返回地址
@@ -164,7 +174,8 @@ module intr_ctrl#(
    //   intr_id 外部没有消费者（soc_v2/cpu_2bus_ver 里零引用），
    //   而且它正是 isr_entry 的上游 —— 让寄存器去切断 intr_id → isr_entry 这条边。
    //========================================================================
-   wire [31:0] isr_entry_comb = (intr_id[3] == 0) ? isr_addr[intr_id] : 32'h0;
+   // 无挂起时给 0（原来是 `intr_id[3]==0` 的 8 源 hack —— id=0xF 表示无效）。
+   wire [31:0] isr_entry_comb = any_irq ? isr_addr[intr_id] : 32'h0;
    reg  [31:0] isr_entry_r;
    always @(posedge clk)
      if (rst) isr_entry_r <= 32'h0;
@@ -172,18 +183,30 @@ module intr_ctrl#(
    assign isr_entry = isr_entry_r;
 
    integer i;
-`define assign_irqid(n) if(irqs[n])intr_id = n
-   always@(*)begin //irq 优先级编码，得到中断号      
-      `assign_irqid(0);
-else `assign_irqid(1);
-else `assign_irqid(2);
-else `assign_irqid(3);
-else `assign_irqid(4);
-else `assign_irqid(5);
-else `assign_irqid(6);
-else `assign_irqid(7);
-      else intr_id = 4'hF;//无效
-   end // always@ (*)
+
+   //========================================================================
+   // 优先级编码：**最低置位优先**（号小者优先级高，与 8051 的固定优先级同构）
+   //
+   //   16 源不用 16 级 if-else 链（那会成一条 16 级组合锥）。这里用"逐级
+   //   缩半"的树：每一级先看低半有没有置位，没有就选高半 —— 共 4 级，比原来
+   //   8 源的 8 级 if-else 链**更浅**。
+   //
+   //   无挂起时自然编码出 4'hF（15）—— 所以 irq_map.v 把 bit15 保留、不分配
+   //   给任何源，15 就是"无中断"的返回码（读 0x10 拿到它 = IRQ_NONE）。
+   //
+   //   ⚠ `intr` 只由 `|irqs` 决定，**不要**让它依赖这里的编码结果：intr 要
+   //     组合直达 CPU 的 interrupt_pending（iret 返回地址那一拍的正确性靠它），
+   //     而编码结果只进向量表选择，后面已有 isr_entry_r 打一拍把锥切断。
+   //========================================================================
+   wire [3:0] prio_id;
+   assign prio_id[3] = ~(|irqs[7:0]);
+   wire [7:0] p8 = prio_id[3] ? irqs[15:8] : irqs[7:0];
+   assign prio_id[2] = ~(|p8[3:0]);
+   wire [3:0] p4 = prio_id[2] ? p8[7:4] : p8[3:0];
+   assign prio_id[1] = ~(|p4[1:0]);
+   wire [1:0] p2 = prio_id[1] ? p4[3:2] : p4[1:0];
+   assign prio_id[0] = ~p2[0];
+   always @(*) intr_id = prio_id;
    
    localparam st_ready = 0, st_done = 1;
 
@@ -198,10 +221,15 @@ else `assign_irqid(7);
 	      (req_addr >= isr_addr_start) &&
 	      req_addr < (isr_addr_start + N_IRQ * 4) &&
 	      req_addr[1:0] == 2'b00;
-   wire [2:0] isr_index = (req_addr - isr_addr_start) >> 2;  
+   wire [3:0] isr_index = (req_addr - isr_addr_start) >> 2;  // 4 位：N_IRQ=16
    
-   // 宏定义 - 简化零扩展语法
-`define ZEXT(val)  {{(32-N_IRQ){1'b0}}, (val)}
+   // 零扩展：N_IRQ 位的使能/触发类型 → 32 位总线数据。
+   //   ⚠ 不用 `{{(32-N_IRQ){1'b0}}, val}`：N_IRQ=32 时复制次数为 0，部分工具
+   //     直接报错。函数赋值左边就是 32 位，窄值会自动零扩展。
+   function [31:0] zext32;
+      input [31:0] v;
+      begin zext32 = v; end
+   endfunction
 
    //状态更新逻辑 posedge clk（复位也在这里做 —— status 只能有一个驱动者，
    //单沿化后如果还让数据块写 status 就会变成同拍竞争）
@@ -271,11 +299,12 @@ else `assign_irqid(7);
 		     endcase
 		   else //读取逻辑
 		     case(req_addr)
-		       8'h00: req_rdata <= `ZEXT(isr_global_en);
-		       8'h04: req_rdata <= `ZEXT(isr_en);
-		       8'h08: req_rdata <= `ZEXT(isr_trig_type);
-		       8'h0c: req_rdata <= `ZEXT(irqs);
-		       8'h10: req_rdata <= {{(32-3){1'b0}}, (intr_id)}; //当前中断号，只读
+		       8'h00: req_rdata <= zext32(isr_global_en);
+		       8'h04: req_rdata <= zext32(isr_en);
+		       8'h08: req_rdata <= zext32(isr_trig_type);
+		       8'h0c: req_rdata <= zext32(irqs);
+		       // 当前中断号，只读；**无挂起时 = 31**（bit31 在 irq_map 里保留）
+		       8'h10: req_rdata <= zext32(intr_id);
 		       // ⚠ 用**组合值**而不是已寄存的 isr_entry：req_rdata 本身已经是
 		       //    寄存器，若再串一级，软件读 0x14 会比改动前晚一拍。
 		       //    保持软件可见时序一字不变。
@@ -283,7 +312,7 @@ else `assign_irqid(7);
 		       // 避免在ISR中花费时间通过中断号查找
 		       
 		       16'h03E0: req_rdata <= iret_addr; //中断返回地址，可读可写
-		       16'h03E4: req_rdata <= `ZEXT(iret_glb_en); //下一次 iret 后的中断使能
+		       16'h03E4: req_rdata <= zext32(iret_glb_en); //下一次 iret 后的中断使能
 		       default:
 			 if(is_access_isr_vec_table)
 			   req_rdata <= isr_addr[isr_index];

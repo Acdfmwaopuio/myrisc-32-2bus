@@ -39,6 +39,8 @@ RTL_SRCS=(
   "$ROOT/rtl-design/mcode_ctrl_v2.v"
   "$ROOT/rtl-design/soc_v2.v"
   "$ROOT/rtl-design/intr_ctrl.v"
+  # 中断源 -> 16 位中断线的接线表（2026-11：16 源、一位一个源、无 OR）
+  "$ROOT/rtl-design/irq_map.v"
   "$ROOT/rtl-design/north_bridge_v2.v"
   "$ROOT/rtl-design/bus_ctrl_reg.v"
   "$ROOT/rtl-design/dma_ctrl.v"
