@@ -1,41 +1,3 @@
-//=============================================================================
-// uart_dev_tb.v -- uart_dev（新串口设备）的组件级测试
-//
-//   bash test-instr/autotest/run_uart.sh
-//
-// 怎么测
-// ------
-//   **把 tx 接回 rx（环回）**，然后用总线当主机：写一个字节进去，等它从串口上
-//   绕一圈回来，再从 DATA 读出来。这一条同时压到了：
-//     TX 帧格式 → tx 引脚 → rx 引脚 → RX 采样/移位 → RX FIFO → 总线读
-//   比"分别看 tx 波形、单独测 RX"更能说明问题，也不用在 tb 里写一个串口解码器。
-//
-//   波特率取小值（DIV=1，位周期 2 拍）让仿真快；DIV 的**值**本身另有专门用例。
-//   ⚠ 不要图快用 DIV=0：uart_rx_std_impl 的 rx 有两级同步触发器，那 1 拍相位
-//     偏差正好等于一个位周期，采样点压在跳变沿上，只有约一半的帧能收对。
-//     这是器件的固有限制（真实链路 DIV 要远大于 2），不是设备 bug。
-//
-// 覆盖
-// ----
-//   TC1 复位：DIV 读回 116；STAT 的 tx_ready=1、rx_req=0、rx_empty=1
-//   TC2 DIV 读写回环（1 / 233）
-//   TC3 单字节环回：写 0xA5，等到 rx_req，读回来还是 0xA5
-//        （同时也验 TX FIFO 空->非空后的**第一个字节**没发成旧值）
-//   TC4 多字节顺序：连写 4 个不同字节（**不轮询 tx_ready**），读回顺序一致
-//   TC5 「一次读 = 恰好弹出一个」：写 2 个读 3 次，第 3 次得 0 且 rx_req=0
-//   TC6 TX FIFO：发送中 tx_busy=1，但 tx_ready 仍为 1（可继续写）；
-//       发送中排队的字节按序发出
-//   TC7 rx_full：不回读，一直写，RX FIFO 会满（2047 可用）且 STAT 报出来
-//       （TX 侧也有 2047 缓冲，所以"写进总线的字节数"约 4094，不是 2047）
-//       顺带验 +0x10 RXREM 满时为 0
-//   TC8 只读寄存器写无效；TXWMK/RXWMK 可读写（+0x18/+0x1C）
-//   TC11 中断水位寄存器：复位值 = 排空/收满，irq_tx/irq_rx 电平随之变化
-//   TC9 TX FIFO 满：tx_ready=0；排走一帧后恢复 1；+0x0C TXREM 满 0 → 排走 ≥1
-//   TC11 FIFO 剩余容量/常量寄存器（+0x0C/+0x10/+0x14）的复位值与边界
-//
-//   ⚠ 剩余容量的语义是 **空 = 2047、满 = 0**（"还能再装几个"），
-//     不是"已经用了多少"；已用量 = FICAP - REM。见 uart_dev.v 文件头。
-//=============================================================================
 `timescale 1ns/1ps
 module uart_dev_tb;
 
@@ -54,13 +16,13 @@ module uart_dev_tb;
    localparam [31:0] R_TXWMK = BASE + 32'h18;	// TX 中断水位（复位 2047 = 排空）
    localparam [31:0] R_RXWMK = BASE + 32'h1C;	// RX 中断水位（复位 2047 = 收满）
 
-   // ---- 总线主机 ----
+   // 总线主机
    reg         valid = 1'b0, we = 1'b0;
    reg  [31:0] addr = 32'h0, wdata = 32'h0;
    wire [31:0] rdata;
    wire        ready, done;
 
-   // ---- 环回 ----
+   // 环回
    reg         loopback = 1'b1;
    wire        tx;
    wire        rx = loopback ? tx : 1'b1;
@@ -81,9 +43,7 @@ module uart_dev_tb;
       .baud_clk(baud_clk)
       );
 
-   //========================================================================
-   // 记分
-   //========================================================================
+   /* 记分 */
    integer npass = 0, nfail = 0;
    task chk;
       input string nm;
@@ -97,9 +57,7 @@ module uart_dev_tb;
       end
    endtask
 
-   //========================================================================
-   // 总线事务（等 ready → 抬 valid → 等 done → 撤 valid）
-   //========================================================================
+   /* 总线事务（等 ready → 抬 valid → 等 done → 撤 valid） */
    reg [31:0] rdv;
    integer    tmo;
 
@@ -173,7 +131,6 @@ module uart_dev_tb;
       end
    endtask
 
-   //========================================================================
    // TC10 用的监视器：TX FIFO 非空（还有排队字节）时 tx_empty 必须为 0。
    // 白盒看 dut.tx_fifo_empty —— 这是"两帧之间 busy 会有一拍为 0"那条坑的守门人。
    reg watch_txempty = 1'b0;
@@ -182,7 +139,6 @@ module uart_dev_tb;
      if (watch_txempty && !dut.tx_fifo_empty && tx_empty)
        early_txempty <= 1'b1;
 
-   //========================================================================
    integer k, w;
    reg     fullflag;
    reg [7:0] got [0:3];
@@ -194,7 +150,6 @@ module uart_dev_tb;
       rst = 1'b0;
       repeat (2) @(negedge clk);
 
-      //--------------------------------------------------------------------
       $display("-- TC1 复位值 --");
       rd(R_DIV);
       chk("reset.div", rdv[15:0] === 16'd116,
@@ -220,7 +175,6 @@ module uart_dev_tb;
       chk("reset.irqtx", irq_tx === 1'b1, "空闲 irq_tx=1（FIFO 空 = 排空条件成立）");
       chk("reset.irqrx", irq_rx === 1'b0, "空闲 irq_rx=0（没满）");
 
-      //--------------------------------------------------------------------
       $display("-- TC2 DIV 读写回环 --");
       wr(R_DIV, 32'd1);
       rd(R_DIV);
@@ -229,7 +183,6 @@ module uart_dev_tb;
       rd(R_DIV);
       chk("div.w233", rdv[15:0] === 16'd233, "写 233 读回 233（27MHz 下 115200）");
 
-      //--------------------------------------------------------------------
       $display("-- TC3 单字节环回（DIV=1，位周期 2 拍）--");
       wr(R_DIV, 32'd1);
       send_and_wait(8'hA5, 200);
@@ -237,7 +190,6 @@ module uart_dev_tb;
       rd(R_DATA);
       chk("loop.data", rdv[7:0] === 8'hA5, "读回来还是 0xA5");
 
-      //--------------------------------------------------------------------
       $display("-- TC4 多字节顺序（先入先出，不轮询 tx_ready）--");
       // 写 DATA 现在只是塞进 TX FIFO，连写不用等 tx_ready；
       // 发送器自己按帧把队首发出去（顺带验 TX FIFO 的顺序）。
@@ -252,7 +204,6 @@ module uart_dev_tb;
                         (got[2] === 8'h13) && (got[3] === 8'h14),
           "4 个字节按写入顺序读出");
 
-      //--------------------------------------------------------------------
       $display("-- TC5 一次读 = 恰好弹出一个 --");
       wr(R_DATA, 32'h5A);
       wr(R_DATA, 32'h5B);
@@ -265,7 +216,6 @@ module uart_dev_tb;
       chk("pop.empty", rdv === 32'h0, "第 3 次读（已空）读回 0");
       chk("pop.rxreq0", rx_req === 1'b0, "读完 rx_req 落下");
 
-      //--------------------------------------------------------------------
       $display("-- TC6 发送中：tx_busy=1，但 tx_ready 仍为 1（FIFO 有空间）--");
       // 位周期调大到 51 拍（DIV=50）-> 一帧 510 拍，"发送中"窗口足够长。
       // （DIV=1 时一帧只有 20 拍，一次总线读的往返就过去了，测不到 busy。）
@@ -292,7 +242,6 @@ module uart_dev_tb;
       end
       chk("busy.done", rdv[2] === 1'b0, "发完 tx_busy 落 0");
 
-      //--------------------------------------------------------------------
       $display("-- TC7 rx_full：不回读，写满 RX FIFO（2047 可用）--");
       wr(R_DIV, 32'd1);			// 位周期 2 拍（DIV=0 的 1 拍一位 RX 收不稳，见文件头）
       // 清空已有的
@@ -300,13 +249,6 @@ module uart_dev_tb;
       rd(R_DATA);
       k = 0;
       tmo = 0;
-      // 一直写，直到 STAT 报 rx_full（或超时）
-      //
-      // ⚠ 每次写 DATA 前仍必须等 tx_ready：现在 tx_ready = TX FIFO 未满；
-      //   不等就写，会在 TX FIFO 满时丢字节（字节没发出去，也就不会环回进 RX）。
-      //
-      //   注意 k 不再是 ~2047：TX 侧也有 2047 字节缓冲，所以"已写进总线、还没
-      //   环回到 RX"的字节最多 ~2047 个，k 会到 ~4094（实测 4096）。
       while (tmo < 60000) begin
          rd(R_STAT);
          if (rdv[3] === 1'b1) begin
@@ -329,7 +271,6 @@ module uart_dev_tb;
           $sformatf("RXREM 与白盒一致（occ=%0d, rem=%0d）", occ, rdv[10:0]));
       chk("full.irqrx", irq_rx === 1'b1, "RX 满 => irq_rx=1（收满水位电平）");
 
-      //--------------------------------------------------------------------
       $display("-- TC8 只读寄存器写无效 / 中断水位可配 --");
       // ⚠ +0x18/+0x1C 现在是 TXWMK/RXWMK，窗口里 8 个槽已经全用满，
       //   "保留偏移"这条用例不再成立；改成验只读寄存器和水位寄存器。
@@ -344,26 +285,17 @@ module uart_dev_tb;
       wr(R_RXWMK, 32'd1);
       rd(R_RXWMK);
       chk("wmk.rx", rdv === 32'd1, "RXWMK 写 1 读回 1");
-      // 改完水位后条件跟着移动：RX 已收 2047 >= 1 => irq_rx 必然为 1。
-      // ⚠ 这里**不判 irq_tx**：TC7 之后 TX 还在排空（DIV=1、一帧 20 拍），
-      //   队列和 tx_busy 每几拍都在变，单拍断言必然是 flaky。TX 水位的动态
-      //   行为由 run_uart_irq.sh 的端到端用例覆盖。
       chk("wmk.cond", irq_rx === 1'b1,
           "改 RXWMK=1 后 irq_rx 条件成立（RX 已满）");
       // 还原默认水位，后面的用例按"排空/收满"断言
       wr(R_TXWMK, 32'd2047);
       wr(R_RXWMK, 32'd2047);
 
-      //--------------------------------------------------------------------
       $display("-- TC9 TX FIFO 满：tx_ready=0；排走一帧后恢复 1 --");
       // TC7 结束时 TX FIFO 里还排着 ~2047 个字节（RX 已满、不再回读）。
       // 这里把它补满，验证 tx_ready = "TX FIFO 未满" 这个语义及其恢复。
       // 关掉环回，免得 TX 继续发时又把 RX 灌满。
       loopback = 1'b0;
-      // ⚠ DIV 调大（位周期 51 拍，一帧 510 拍）。DIV=1 时一帧只有 20 拍，比
-      //   "读 STAT → 读 TXREM"这两笔总线事务还短：刚判到 tx_ready=0，下一次
-      //   读 TXREM 时发送器已经排走一个字节了，满状态根本观察不到（2026-11
-      //   实测就是这个假 FAIL，不是 RTL 问题）。
       wr(R_DIV, 32'd50);
       fullflag = 1'b0;
       tmo = 0;
@@ -395,7 +327,6 @@ module uart_dev_tb;
       chk("txfull.rem", rdv[10:0] === 11'd1,
           $sformatf("排走一帧后 TXREM = %0d（应为 1）", rdv[10:0]));
 
-      //--------------------------------------------------------------------
       $display("-- TC10 tx_empty（STAT[5]）：全部发完才为 1 --");
       // TC7/TC9 结束时 TX FIFO 里还排着上千个字节。先等它排空（DIV=1，一帧 20 拍）。
       // ⚠ 这一条正是"不能只看 tx_busy"的证据：FIFO 里还有排队字节时，tx_busy
@@ -443,7 +374,6 @@ module uart_dev_tb;
       chk("txempty.noearly", early_txempty === 1'b0 && rdv[5] === 1'b1,
           "FIFO 有排队字节时 tx_empty 不会提前为 1");
 
-      //--------------------------------------------------------------------
       if (nfail == 0)
         $display("\nUART SUMMARY: %0d PASS, 0 FAIL\nUART RESULT: PASS", npass);
       else

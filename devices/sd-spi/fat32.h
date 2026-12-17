@@ -1,38 +1,3 @@
-/*=============================================================================
- * fat32.h -- FAT32 **只读**：挂载 + 按短名找文件 + 跟簇链顺序读
- *
- *   #include "../soft-spi/soft_spi.h"
- *   #include "sd_spi.h"        // 提供 sd_read_block()
- *   #include "fat32.h"
- *
- *   if (!fat32_mount()) ...
- *   if (!fat32_open("MAIN.EXE")) ...
- *   while ((n = fat32_read(buf, sizeof buf)) > 0) ...
- *
- * 只做三件事，别的都不做
- * ----------------------
- *   挂载（找卷 + 解析 BPB）、在**根目录**里按 8.3 短名找一个文件、跟着簇链
- *   把它从头读到尾。没有写、没有子目录、没有 LFN、没有碎片整理、没有长文件名。
- *   够 bootloader 用了 —— 这也是"不要 FatFs"的理由：整份 FatFs 有 6800 行，
- *   而 block0 只有 16KB，光放代码就放不下。
- *
- * 怎么做到能脱离硬件单测
- * ----------------------
- *   本文件**只依赖一个原语**：
- *
- *       int sd_read_block(unsigned int blk, unsigned char *buf)
- *
- *   它在 sd_spi.h 里（真机），也可以在宿主机测试里换成"从镜像文件读"
- *   （见 test_fat32_host.c）。所以 BPB 偏移、簇号换算、目录项匹配这些最容易
- *   写错的地方，可以拿一张真卡的镜像在 PC 上一次跑完，不用上板。
- *
- * ⚠ 只有一个扇区缓冲 fs_sec
- * -------------------------
- *   RAM 金贵，所以数据扇区和 FAT 扇区共用 fs_sec。**fat32_next() 会覆盖
- *   fs_sec** —— 只能在一段数据扇区已经用完（拷出去/打完）之后调。
- *   fat32_read() 和 fat32_find_root() 里的时序都是按这个前提排的，
- *   改它们的时候务必保持。
- *===========================================================================*/
 
 #ifndef FAT32_H
 #define FAT32_H
@@ -53,12 +18,6 @@ static int sd_read_block(unsigned int blk, unsigned char *buf);
 #define FAT32_A_DIR     0x10u
 #define FAT32_A_LFN     0x0Fu	/* attr & 0x3F == 0x0F */
 
-/*----------------------------------------------------------------------------
- * 状态：几何 + 打开的文件。
- *
- * 用全局而不是结构体，和 soft_spi.h / uart.h 一个风格：C 工具链一次只编一个
- * 源文件，单 TU 里静态全局最省事，也没有 accessor 的调用开销。
- *--------------------------------------------------------------------------*/
 static unsigned char fs_sec[FAT32_SEC];	/* 唯一的扇区缓冲（见文件头） */
 
 static unsigned int fs_found  = 0;	/* mount 过了 */
@@ -131,18 +90,6 @@ static int fs_load_clu(unsigned int clu, unsigned int sub)
 	return sd_read_block(fs_data + (clu - 2u) * fs_spc + sub, fs_sec);
 }
 
-/*----------------------------------------------------------------------------
- * 挂载
- *
- * 卷在哪，三种可能（按顺序试）：
- *   1. LBA 0 本身就是 VBR —— 整卡一个文件系统，没有分区表；
- *   2. LBA 0 是 MBR，四个分区项里挑一个 FAT 类型的（0x0B/0x0C/0x06/0x0E）；
- *   3. 分区表是**空的**（本仓库那张卡就是：0x55AA 在，四项全 0），
- *      那就退回 2048 —— 这是实际烧录工具留下的样子。
- *
- * ⚠ 第 3 条不是"兜底一下图省事"：那张卡的 MBR 确实是空的，只写死 0 或只写死
- *   2048 都会在换一张卡的那天翻车，所以三条都留着。
- *--------------------------------------------------------------------------*/
 static int fat32_mount(void)
 {
 	unsigned int i, lba = 0;
@@ -150,7 +97,7 @@ static int fat32_mount(void)
 	fs_found = 0;
 	fs_how = 0;
 
-	/* ---- LBA 0 ---- */
+	/* LBA 0 */
 	if (!fs_load(0u))
 		return 0;
 
@@ -186,7 +133,7 @@ static int fat32_mount(void)
 		}
 	}
 
-	/* ---- 读 VBR 并解析 BPB ---- */
+	/* 读 VBR 并解析 BPB */
 	if (lba != 0u) {
 		if (!fs_load(lba))
 			return 0;
@@ -215,11 +162,6 @@ static int fat32_mount(void)
 	return 1;
 }
 
-/*----------------------------------------------------------------------------
- * FAT 表：第 clu 簇的下一簇
- *
- * ⚠ **会覆盖 fs_sec**，只能在一段数据扇区用完后再调（见文件头）。
- *--------------------------------------------------------------------------*/
 static unsigned int fat32_next(unsigned int clu)
 {
 	unsigned int byteoff = clu * 4u;
@@ -233,11 +175,6 @@ static unsigned int fat32_next(unsigned int clu)
 	return fs32(fs_sec, off) & 0x0FFFFFFFu;
 }
 
-/*----------------------------------------------------------------------------
- * "MAIN.EXE" -> 目录项里的 11 字节（空格填充、全大写）
- *
- * 目录项里名字是定长的，不转就得让调用者自己数空格，太容易错。
- *--------------------------------------------------------------------------*/
 static void fs_name11(const char *s, unsigned char *out)
 {
 	int i;
@@ -335,24 +272,6 @@ static int fat32_find_root(const char *name, unsigned int *clu, unsigned int *si
 	return 0;
 }
 
-/*----------------------------------------------------------------------------
- * 根目录遍历（诊断/将来做启动菜单用）
- *
- *   fat32_root_reset();
- *   while (fat32_root_next(&e)) { ... 看 e[0..31] ... }
- *
- * 返回的是**原始 32 字节目录项**，LFN 项也会给出来（调用方自己按 attr 过滤）——
- * 排查"文件明明在卡上，为什么找不到"时，能看到 LFN 项本身很有用。
- * e 指向 fs_sec，**下次调用就失效**。
- *
- * ⚠ 和 fat32_next() 一样受"只有一个扇区缓冲"的约束：遍历中别去调
- *   fat32_read()/fat32_open()，它们会把 fs_sec 抢走。
- *
- * ⚠ 定义 FAT32_NO_ROOTLIST 可以**整块去掉**它。这不是洁癖：头文件里的
- *   static 函数**没有死代码消除** —— cproc 会把没调用到的函数也发出来，
- *   于是这一小段（遍历 + 名字格式化）无论谁 include 都要付 1.3KB 的代价。
- *   bootloader 在 16KB 的 block0 里，付不起。
- *--------------------------------------------------------------------------*/
 #ifndef FAT32_NO_ROOTLIST
 
 static unsigned int fr_clu = 0, fr_sub = 0, fr_idx = 0, fr_done = 1, fr_live = 0;
@@ -438,9 +357,7 @@ static void fat32_ent_name(unsigned char *e, char *out)
 
 #endif /* FAT32_NO_ROOTLIST */
 
-/*----------------------------------------------------------------------------
- * 顺序读
- *--------------------------------------------------------------------------*/
+/* 顺序读 */
 static int fat32_open(const char *name)
 {
 	unsigned int c = 0, sz = 0;

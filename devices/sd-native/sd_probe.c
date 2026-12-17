@@ -1,15 +1,3 @@
-/*=============================================================================
- * sd_probe.c -- SD **原生模式**（4-bit）探针：初始化 + 读块 + 量吞吐
- *
- *   cd tops/dbg
- *   python3 dbg_host.py --port /dev/ttyUSB1 --prog devices/sd-native/sd_probe.c \
- *       --no-run --no-verify
- *   然后看用户串口（CH340）@115200
- *
- * 它比 sd-spi/sd_probe.c 小得多：那支是 SPI 模式的"全科诊断"，这一支只够
- * 回答"原生模式这条路通没通、快多少"。每走一步打一行，卡住时能直接看出是
- * 卡在哪一步。
- *===========================================================================*/
 
 #include "sd_native.h"
 #include "../std-uart/uart.h"
@@ -23,18 +11,6 @@ static unsigned char blk[512];
 static unsigned int g_ticks;
 static unsigned int g_blocks;
 
-/*----------------------------------------------------------------------------
- * 诊断：SD 模式初始化失败时，用 **SPI 模式**敲一下卡，确认它还在不在。
- *
- * 为什么需要这一步：SD 卡一旦在 CS(DAT3) 拉低时收到过 CMD0，就**进入 SPI 模式
- * 并一直待在里面，直到断电（POR）** —— 之后 DAT3 拉高它就完全不搭理任何命令，
- * 表现出来正是"CMD8 无响应、ACMD41 转满都不回"。所以要先分清是
- *   (a) 卡被之前的 SPI 程序卡在 SPI 模式了（拔插一次卡就好），还是
- *   (b) 这个原生模式驱动本身有 bug。
- *
- * ⚠ 这个函数会把卡按进 SPI 模式，所以**只能在失败路径上调**，成功路径上
- *    碰都不能碰。
- *--------------------------------------------------------------------------*/
 #ifdef SD_PROBE_SPI_DIAG
 static unsigned int diag_odr;
 
@@ -118,7 +94,7 @@ int main(void)
 	uart_puts("\r\n\r\n=== sd_probe: SD 原生模式 / 4-bit ===\r\n");
 	uart_puts("引脚 P1: CLK=pin83 CMD=pin82 D0=pin84 D3=pin81 D1=pin85 D2=pin80\r\n");
 
-	/* ---- [0] 线电平自检：全释放后读回，应该全是 1（六根都有上拉）---- */
+	/* [0] 线电平自检：全释放后读回，应该全是 1（六根都有上拉） */
 	SDN_ODR = SD_ODR_REL;
 	for (i = 0; i < 400u; i = i + 1) {
 	}
@@ -131,7 +107,7 @@ int main(void)
 	if ((m & 0x3Fu) != 0x3Fu)
 		uart_puts("    ⚠ 低 6 位不是全 1，先查上拉/卡槽触点再往下走\r\n");
 
-	/* ---- [1] 初始化 ---- */
+	/* [1] 初始化 */
 	sd_t_cmd0_r1 = 0;
 	uart_puts("[1] sd_init() ...\r\n");
 	if (!sd_init()) {
@@ -176,12 +152,6 @@ int main(void)
 		uart_puts("      ACMD6 前的 CMD55: "); uart_dec(sd_t_c55);
 		uart_puts("（1=有响应）\r\n");
 #ifdef SD_PROBE_SPI_DIAG
-		/* ⚠⚠ 这一步**会把卡按进 SPI 模式**（拉低 DAT3 发 CMD0），之后
-		 * 不拔插卡就再也回不到 SD 模式。所以默认不编进来 —— 只有明确
-		 * 怀疑"卡卡在 SPI 模式"时才开：
-		 *     cproc -D SD_PROBE_SPI_DIAG ...
-		 * （这个坑踩过一次：诊断自己把卡弄进 SPI 模式，害得下一轮
-		 *   CMD8 也没响应，看起来像驱动坏了。） */
 		uart_puts("    -> 用 SPI 模式反查这张卡还在不在：R1=0x");
 		uart_hex(diag_spi_alive(), 2);
 		uart_puts("\r\n");
@@ -204,7 +174,7 @@ int main(void)
 	uart_puts("[3] RCA=0x"); uart_hex(sd_t_rca, 4);
 	uart_puts("  总线=4bit\r\n");
 
-	/* ---- [4] 读 LBA0，看 MBR 的 55AA 签名 ---- */
+	/* [4] 读 LBA0，看 MBR 的 55AA 签名 */
 	uart_puts("[4] 读 LBA0 ...\r\n");
 	if (!sd_read_block(0u, blk)) {
 		uart_puts("    FAIL 读 0 号块失败，r1=0x"); uart_hex(sd_t_r1, 2);
@@ -219,10 +189,6 @@ int main(void)
 	uart_puts(blk[510] == 0x55u && blk[511] == 0xAAu ?
 		  "  <- 55AA，像分区表\r\n" : "  <- 不是 55AA（裸卷/超软盘也正常）\r\n");
 
-	/* ---- [4b] 读卷起始块 2048（SPI 版读出过它的 BPB），核对内容 ----
-	 * 这一段是**数据正确性**的判据：LBA0 那张卡上没有正经 MBR，光看它说明不了
-	 * 问题；而 2048 应该是 FAT32 引导扇区，偏移 82 处有 "FAT32" 字样、
-	 * 510-511 是 55 AA。读对了这一段，就说明 4-bit 通路搬的字节是准的。 */
 	uart_puts("[4b] 读 LBA2048（FAT32 引导扇区）...\r\n");
 	if (!sd_read_block(2048u, blk)) {
 		uart_puts("     FAIL 读不到，r1=0x"); uart_hex(sd_t_r1, 2); uart_puts("\r\n");
@@ -235,7 +201,7 @@ int main(void)
 								: "  ⚠ 不是 55AA\r\n");
 	}
 
-	/* ---- [5] 连读 32 块量吞吐（和 SPI 版同一把尺）---- */
+	/* [5] 连读 32 块量吞吐（和 SPI 版同一把尺） */
 	TMR_LOAD  = 0xFFFFFFFFu;
 	TMR_COUNT = 0xFFFFFFFFu;
 	TMR_CTRL  = 1u;

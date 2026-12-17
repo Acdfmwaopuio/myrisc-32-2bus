@@ -66,7 +66,7 @@ class Fat32:
         self.used = set()
         self.img = bytearray()
 
-    # ---- 布局 ----
+    # 布局
     def off(self, lba):
         return lba * SEC
 
@@ -91,7 +91,7 @@ class Fat32:
         self.fat[out[-1]] = 0x0FFFFFFF
         return out
 
-    # ---- 内容 ----
+    # 内容
     def name11(self, name):
         base, _, ext = name.partition(".")
         return base.upper().ljust(8)[:8].encode() + ext.upper().ljust(3)[:3].encode()
@@ -114,7 +114,7 @@ class Fat32:
             self.img.extend(b"\x00" * (need - len(self.img)))
         self.img[off:off + len(b)] = b
 
-    # ---- 写出 ----
+    # 写出
     def build(self):
         self.put(0, b"\x00" * SEC)
         if self.mbr == "part":
@@ -180,10 +180,6 @@ class Fat32:
         if self.root_clu not in self.fat:
             self.fat[self.root_clu] = 0x0FFFFFFF
 
-        # FAT
-        # ⚠ 只写**用到的**那几个表项，不要 materialize 整张 FAT：一张
-        #   3749 扇区的 FAT 是 1.9MB，两份就是 3.8MB，而实际用到的簇不到
-        #   十个。镜像落在 tmpfs 上，白写就是白占 RAM。
         for k in range(self.nfat):
             base = self.off(self.vol + self.reserved + k * self.fatsz)
             for c, v in self.fat.items():

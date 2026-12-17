@@ -1,12 +1,3 @@
-/* board-tests/board_dma_cnt.c -- 板上验证 dma_ctrl 的 +0x1C CNT（已完成传输次数）
- *
- * 自包含：不 include 任何东西、不往用户串口打（判定只认结果块）。
- * 结果块 0x9F00 起 24 个字，DM 停机后用 rd32 读回。
- *
- * 源/目标用 data1(0x4000) / data2(0x6000)：这两台的 own 位可写，才能交给 DMA
- * （block0 的 own 是硬连 0，DMA 永远不能碰）。
- * 结果块放 data3(0x9F00)：T3 采样期间 data1/data2 都归 DMA，CPU 只有 data3 能写。
- */
 #define RES      ((volatile unsigned int *)0x9F00u)
 
 #define D_SRC    (*(volatile unsigned int *)0xFFFFFC00u)
@@ -77,7 +68,7 @@ int main(void)
 	while ((D_STAT & ST_BUSY) && (i < 100000u)) i = i + 1u;
 	D_STAT = 6u;
 
-	/* ---- T1: LEN=8 完整搬完 -> CNT 应为 7（末笔不自增）----
+	/* T1: LEN=8 完整搬完 -> CNT 应为 7（末笔不自增）
 	 * 先跑这一笔还有个副作用：启动时会把 cur_cnt 清零，把上一轮遗留的进度洗掉。 */
 	for (i = 0u; i < 8u; i = i + 1u) {
 		SRCW[i] = 0xA0000000u + i;
@@ -96,7 +87,7 @@ int main(void)
 	B_OWN = 0u;
 	for (i = 0u; i < 8u; i = i + 1u) chk(DSTW[i], 0xA0000000u + i);
 
-	/* ---- T2: LEN=0 空搬运 —— 观察 CNT 是否被清零 ----
+	/* T2: LEN=0 空搬运 —— 观察 CNT 是否被清零
 	 * RTL 里 r_len==0 的分支只置 done，**没有**清 cur_cnt（dma_ctrl.v:255-258），
 	 * 所以这里期望读回上一步的 7。这是当前实现的边界，只记录不判错。 */
 	D_LEN = 0u;
@@ -107,7 +98,7 @@ int main(void)
 	D_STAT = 6u;
 	D_CTL = 0u;
 
-	/* ---- T3: 1000 字长搬 + 运行期采样 8 次 + 中止 ---- */
+	/* T3: 1000 字长搬 + 运行期采样 8 次 + 中止 */
 	for (i = 0u; i < N200; i = i + 1u) {
 		SRCW[i] = 0xC0000000u + i;
 		DSTW[i] = 0xBAD00000u + i;
@@ -129,7 +120,7 @@ int main(void)
 	cnt_abort = D_CNT;
 	RES[15] = cnt_abort;
 
-	/* ---- T4: 从 cnt_abort 续跑，校验全部 1000 字 ---- */
+	/* T4: 从 cnt_abort 续跑，校验全部 1000 字 */
 	if (cnt_abort > N200) cnt_abort = 0u;
 	D_SRC = 0x4000u + (cnt_abort << 2);
 	D_DST = 0x6000u + (cnt_abort << 2);
@@ -147,7 +138,7 @@ int main(void)
 	RES[17] = derr;
 	chk(derr, 0u);
 
-	/* ---- T5: 写 +0x1C 必须被忽略 ---- */
+	/* T5: 写 +0x1C 必须被忽略 */
 	t5b = D_CNT;
 	D_CNT = 0x12345678u;
 	t5a = D_CNT;
@@ -155,7 +146,7 @@ int main(void)
 	RES[19] = t5a;
 	chk(t5a, t5b);
 
-	/* ---- 收尾 ---- */
+	/* 收尾 */
 	D_CTL = 0u;
 	B_OWN = 0u;
 	RES[20] = perr0;

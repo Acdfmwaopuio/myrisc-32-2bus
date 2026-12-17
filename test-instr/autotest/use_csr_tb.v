@@ -1,31 +1,3 @@
-//=============================================================================
-// use_csr_tb.v -- 端到端：用**寄存器组**做上下文的抢占式多线程
-//
-//   bash test-instr/autotest/run_use_csr.sh        <- 用这个，别单独跑 vvp
-//
-// 它验的是整条链：cproc -> qbe -> 汇编器 -> ld -> 微码 CPU -> 定时器中断
-//                -> **swctx 切组** -> 用户串口 uart1_tx
-//
-// 判据（都看物证，不信程序自报）
-// --------------------------------------------
-//   1. ctx 真的在两个线程组之间来回切（soc.cu.ctx_r 的轨迹里 1 和 2 都出现，
-//      而且切换次数够多）。
-//   2. 两条线程**都在**打印：th0 出 B/A，th1 出 D/C。
-//      只出一条线程的字母就说明"没被抢占"，那是最常见的假绿。
-//   3. 每条线程自己的字母**严格交替**。这一条是核心：
-//      use_csr 的 ISR **一条寄存器都不存**（见 threads/use_csr/tm_arch.asm 的
-//      `swctx r0`），现场全靠"切组"保住 —— 字母一旦乱掉，就是现场丢了。
-//      （handwr/ 那份要存 15 个寄存器才敢这么断言。）
-//   4. 两个线程的输出在时间上**交错**，不是先跑完一个再跑另一个。
-//   5. 全程 0 次总线违规。
-//
-// ⚠ 一条与本案无关的旧噪声（uart_dev 加了 TX FIFO 之后**基本消失**）：
-//   uart_putc 是"查 tx_ready -> 写 DATA"两步，中间被抢占就可能把一行写到
-//   一半。现在 uart_dev 有 2047 字节的 TX FIFO（`tx_ready = ~tx_fifo_full`），
-//   一次写 DATA 只是入队、不会因为"正在发帧"而丢字节；两条线程仍可能在**行**
-//   级别交错（一行是多次 uart_putc），但那属于"输出交错"，不再是丢字符。
-//   下面的断言仍按"容忍丢字符"的写法保留：只是不再需要真的容忍。
-//=============================================================================
 `timescale 1ns/1ps
 
 module use_csr_tb;
@@ -47,7 +19,7 @@ module use_csr_tb;
                     .exti(5'b0),
                     .gpio());
 
-   //---- 总线违规计数：写错地址是"静默成功"，必须显式盯 ----
+   // 总线违规计数：写错地址是"静默成功"，必须显式盯
    integer nviol = 0;
    reg     perr_d = 1'b0;
    always @(posedge clk) begin
@@ -55,7 +27,7 @@ module use_csr_tb;
       if (soc.nb.perr_set && !perr_d) nviol = nviol + 1;
    end
 
-   //---- ctx 轨迹 ----
+   // ctx 轨迹
    integer   nctx = 0;
    reg [4:0] ctx_last = 5'h1f;
    reg [4:0] ctx_hit1 = 5'h00, ctx_hit2 = 5'h00;
@@ -67,7 +39,7 @@ module use_csr_tb;
         ctx_last = soc.cu.ctx_r;
      end
 
-   //---- 记分 ----
+   // 记分
    integer npass = 0, nfail = 0;
    task chk;
       input string nm;
@@ -81,7 +53,7 @@ module use_csr_tb;
       end
    endtask
 
-   //---- UART 位解码 + 逐字节的账 ----
+   // UART 位解码 + 逐字节的账
    reg [15:0] cnt = 16'd0;
    reg [3:0]  bi  = 4'd0;
    reg [7:0]  sh  = 8'd0;
@@ -137,7 +109,7 @@ module use_csr_tb;
       end
    end
 
-   //---- 预装程序 ----
+   // 预装程序
    reg [8*256-1:0] hexpath;
    integer         k;
    initial begin
@@ -149,7 +121,7 @@ module use_csr_tb;
       #100 rst = 1'b0;
    end
 
-   //---- 诊断：每个组拿到多少拍 ----
+   // 诊断：每个组拿到多少拍
    integer cyc0 = 0, cyc1 = 0, cyc2 = 0;
    always @(posedge clk) begin
       case (soc.cu.ctx_r)
@@ -159,7 +131,7 @@ module use_csr_tb;
       endcase
    end
 
-   //---- 诊断：定时器 IRQ 线上跳了几次 + 进内核几次 ----
+   // 诊断：定时器 IRQ 线上跳了几次 + 进内核几次
    integer nirq = 0;
    reg irq_d = 1'b0;
    always @(posedge clk) begin
@@ -167,7 +139,7 @@ module use_csr_tb;
       if (soc.timer_irq0 && !irq_d) nirq = nirq + 1;
    end
 
-   //---- 主流程 ----
+   // 主流程
    integer cyc, i;
    initial begin
       $display("=== use_csr: 用寄存器组做上下文的抢占式多线程 ===");

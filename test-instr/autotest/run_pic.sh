@@ -1,34 +1,4 @@
 #!/usr/bin/env bash
-#=============================================================================
-# run_pic.sh -- 【C 工具链生成的是位置无关代码（PIC）】一键入口
-#
-#   bash test-instr/autotest/run_pic.sh
-#
-# 不需要仿真、不需要板子 —— 这是**工具链属性**的测试，纯编译/链接：
-#
-#   1. cproc + qbe 把 pic_probe.c 编成汇编
-#   2. 汇编里**不许有**绝对取址（`lla`，或展开后的 `lui rd, <符号>`）；
-#      符号取址必须走 PC 相对：源码里通常写 `la`（汇编器展开成 auipc+addi），
-#      也接受直接写 `auipc`。判据在**用 --pp 展开伪指令之后**的汇编上做，
-#      否则 `la` 会被误判成"没有 auipc"（2026-11-08 修）。
-#   3. 同一份 .mo 用 --text-base 0x4000 和 0x6000 各链一次
-#   4. 两个镜像**逐字节相同**  <- 这就是 PIC 的定义
-#
-# 为什么判据是"两个基址的镜像逐字节相同"而不是"跑通了"：
-#   跑通只能说明在**链接的那个基址**上算对了；绝对取址的代码换个加载地址
-#   照样能编译、能链接，只是运行期悄悄指到老地方（而北桥对未译码地址是
-#   "静默成功"，所以症状往往不是崩，是数据不对）。逐字节比对是**直接**
-#   验证"与基址无关"，不需要真去换个地址跑。
-#
-# 背景：`loadaddr()` 原来发的是 `lui rd, sym` + `addi rd, rd, sym`（绝对），
-#   2026-10-06 先改成 auipc+addi；2026-10-18（c1183a0）起后端改发 **`la`**
-#   伪指令（PIC），绝对版叫 `lla`（lui+addi）。所以本脚本先 `--pp` 展开再查。
-#   crt0 跳 main 也从 lui+addi+jalr 改成一条 PC 相对的 `jal zero, zero, @main`。
-#
-# 退出码：0 = 4 项检查全过；1 = 有失败
-# 产物都在 test-instr/autotest/build/
-#   build/pic.asm / build/pic_pp.asm / pic_0x4000.bin / pic_0x6000.bin
-#=============================================================================
 set -u
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -69,11 +39,6 @@ if ! "$QBE" -o "$BUILD/pic.asm" "$BUILD/pic.ssa" 2>/dev/null; then
 fi
 
 echo "== [2/4] 检查有没有绝对符号取址 =="
-# 先把伪指令展开（这一步就是汇编器真正会做的事）：
-#     la  -> auipc @sym + addi @sym    （PC 相对，PIC）
-#     lla -> lui sym   + addi sym      （绝对，PIC 里不许有）
-# ⚠ 2026-10-18（c1183a0）起 qbe 后端取符号地址改发 `la`，所以原始 asm 里
-#   看不到 auipc；必须展开后再查，否则会把正确的 PIC 代码误判成失败。
 if ! "$AS" --pp -i "$BUILD/pic.asm" -o "$BUILD/pic_pp.asm" >/dev/null 2>&1; then
     echo "PIC RESULT: FAIL (伪指令展开失败)"; exit 1
 fi

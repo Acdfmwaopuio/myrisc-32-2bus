@@ -25,12 +25,6 @@ module mcode_ctrl_v2 //采用可压缩的索引驱动的微程序控制器
    always@(posedge clk) 
      if (ce)      entry <= opcode_entries_map[din][11:0];
      
-   //见取指令公操作的微码源代码
-   //  ⚠ 2026-11 取指预取把取指公操作压到 **2 个字**（mpc 0..1，理论下限）：
-   //      mpc0 等缓冲 + 写 IR / mpc1 pc+=4
-   //    这个常量就是"最后一字"的下标 —— 它和 dbg.v 的停机点（mc_mpc==1）、
-   //    cpu 的 past_pc 锁存点（mc_mpc==0）是同一组字序，改一处必须全改。
-   //    （"弹出缓冲"硬布线在 ir_we 那一拍，不占控制字位，见 cpu_2bus_ver.v。）
    reg	       get_instr_opcode;
    always@(posedge clk)
      if(rst) get_instr_opcode <= 0;
@@ -75,12 +69,6 @@ module mcode_ctrl_v2 //采用可压缩的索引驱动的微程序控制器
      if(rst)
        opcode = 0;
      else if (ce) begin
-       // ⚠ 2026-11 起复位条件去掉了 `!get_instr_opcode` 这个限定：
-       //   "nrst=0" 就是"这条微指令序列结束、回取指公操作"，不管当前是不是
-       //   取指公操作的最后一字。原来加那个限定是为了让最后一字捕获来的
-       //   opcode 不被同拍的 nrst=0 冲掉；压到 2 字之后，**中断的强制字
-       //   （0x2003，nrst=0）正好落在最后一字上**，若还保留限定就会把上一条
-       //   指令的 opcode 留下来（is_ifetch 变 0，data_temp 不再按取指清零）。
        if(dbg_mcrst || !nrst)
          opcode = 0;
        else if(get_instr_opcode)
@@ -91,25 +79,6 @@ module mcode_ctrl_v2 //采用可压缩的索引驱动的微程序控制器
    wire [11:0] step = mpc - opcode_entries_map[opcode];
    integer     i;
 `endif
-   // 控制信号生成逻辑
-   //
-   //   ⚠ 这里刻意**不写**成 `ctrl_signal <= mcode[mpc]` 那种形式。
-   //
-   //   原来写的是"组合读 ROM + posedge 寄存器"（异步读）。综合器为了在 posedge
-   //   之前把数据准备好，会把 mcode 映射成"用 **~clk** 采样的 BSRAM"；而 mpc 本身是
-   //   `negedge clk` 更新的 —— ROM 采样沿和地址变化沿重合。nextpnr 把这条路径当
-   //   跨时钟 hold 检查，2026-11-08 实测报 3 条 mcode.AD* 的 hold 违约；换个工具/
-   //   布局，采样到的是新地址还是上一拍地址就不确定了。
-   //
-   //   改成**标准同步读**：mpc 在 negedge 更新，到 posedge 时已稳定半个周期，
-   //   BSRAM 直接用 posedge clk 采样地址（CE = ce），既没有跨时钟域也没有同沿竞争。
-   //   逐拍语义与原来一致：posedge 采到的仍是"posedge 时刻的 mpc"对应的微码字。
-   //
-   //   注意两处细节：
-   //   * ctrl_signal 从寄存器变成了组合输出（那 32 个 FF 由 BSRAM 的输出寄存器取代）；
-   //   * interrupt_pending 也打一拍（且只在 ce=1 时更新）再进 mux —— 保持原来
-   //     "posedge 采样、整拍保持不变"的语义，避免中断在拍中间改变控制字。
-   //   * rst 是长保持电平（顶层由 rst_cnt 在时钟沿上撤销），组合清零不改行为。
    reg [31:0] mcode_q;		// BSRAM 输出寄存器（地址在 posedge 采样）
    reg	       intr_q;
 

@@ -64,14 +64,14 @@ def main():
     args = ap.parse_args()
     d = B.open_dbg(args.port)
     try:
-        # ---- 1. 汇编 ----
+        # 1. 汇编
         print("\n[1] 汇编 board_intr.asm")
         hexp = H.assemble(SRC, WORK)
         mem = H.load_hex(hexp)
         lo, img = H.image_bytes(mem)
         print("      镜像 %d 字节 @%08x（含 .org 空洞）" % (len(img), lo))
 
-        # ---- 2. 停机 + 清结果区 + 下载 ----
+        # 2. 停机 + 清结果区 + 下载
         print("\n[2] 停机 + 下载")
         st, _, _ = d.halt()
         chk(st == H.ST_OK, "HALT -> %s" % H.st_name(st))
@@ -84,13 +84,13 @@ def main():
             "BURST_W 下载 count=%s status=%s 重传=%d"
             % (cnt, H.st_name(st), tries - 1))
 
-        # ---- 3. 跑 ----
+        # 3. 跑
         print("\n[3] RESET 跑")
         d.reset()
         time.sleep(0.5)
         d.halt()
 
-        # ---- 4. 读结果 ----
+        # 4. 读结果
         print("\n[4] 结果区")
         done = B.rd32(d, DONE_ADDR)
         ncnt = B.rd32(d, CNT_ADDR)
@@ -104,7 +104,7 @@ def main():
               % ([v for v in logw[:N]], " + 结束符" if logw[N] == 0x7FF else "",
                  "0x%03x" % logw[N]))
 
-        # ---- 5. 判定 ----
+        # 5. 判定
         print("\n[5] 判定")
         if not chk(done == DONE_VAL,
                    "程序跑到结束（完成标记 0x%04x）" % DONE_VAL,

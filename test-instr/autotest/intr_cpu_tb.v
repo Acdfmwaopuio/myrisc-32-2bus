@@ -1,50 +1,3 @@
-//=============================================================================
-// intr_cpu_tb.v -- 【CPU 带中断测试】中断进入 + 中断返回(iret)（配合 intr_cpu.asm）
-//                  跑整个 SoC + 微码，tb 主动驱动 exti 制造中断；
-//                  重点是 CPU 侧：中断入口、iret_addr 返回地址、isr_running。
-//                  （只测中断控制器本身的是另一套：intr_ctrl_tb.v + make intr_ctrl_tb）
-//
-// 用法：用同目录 run_intr_cpu.sh（汇编 + 编译 + 从仓库根运行），别单独跑 vvp。
-//
-// 与其它 tb 最大的不同：这里 tb 要**主动制造中断**。
-//   exti[] 经 irq_map.v 直连中断线（一位一个源）：exti[0]=INT0=irq2、
-//   exti[1]=INT1=irq3，所以：
-//     * 见到 mem[0x3F0] == 1（主程序配好中断控制器、设好日志指针后写的握手字）
-//       -> 拉高 exti[0]，制造第一次中断（irq2 -> ISR0 @0x280）
-//     * 见到 mem[0x3F4] == 1（主程序跑完 9 组编号、写完日志结束符后写的）
-//       -> 拉高 exti[1]，制造第二次中断（irq3 -> ISR1 @0x2B0）
-//   用内存握手字而不是"猜 PC 数值"，程序一改布局 tb 也不用跟着改。
-//
-// 判据（核心是 iret 返回地址对不对）：
-//   主程序做 9 组 "sw 编号到日志 / 指针 +4"，编号 1..9 预置在寄存器里；
-//   ISR0 把 0xAA 写到固定地址 0x3FC，ISR1 把 0xBB 写到固定地址 0x3F8。
-//   正确结果 = "日志有结束符 0x7FF，且恰好是 1,2,...,9，每个一次"。
-//   组内两条指令（sw / addi）任何一条被跳过或重跑，都会让编号缺一个或重一个：
-//       少编号 -> iret 返回 +4（中间那条被跳过）
-//       多编号 -> iret 返回 -4（某条被重跑）
-//       编号乱 -> 返回地址算错
-//   另外还数"数据区写事务"条数（ret-wr-cnt）：sw 是幂等的（写同一个值到同
-//   一个地址看不出区别），但**重跑一次就会在总线上多出一次写事务**，所以这条
-//   判据专门兜住"iret 返回 -4 且被重跑的是 sw"这种情况。
-//
-// ⚠ ISR0 的 marker **不在日志里**（2026-10-05 修）：原先 ISR0 是继续用主程序的
-//   r10 往日志里插 0xAA 的，那是个竞争 —— 一组是 `sw`/`addi` 两条，中断却可能
-//   落在这一组的两条**之间**；此时 r10 还指着主程序刚写过的格子，ISR0 就把它
-//   覆盖掉、再推进指针，于是主程序的编号永久丢失、日志里多出一个空洞。
-//   （实测：主程序 0x58 的 `sw r1` 已把 1 写进 0x300，中断在随后的边界被接受、
-//     iret_addr=0x5C 完全正确，但 ISR0 把 0x300 改成了 0xAA。）
-//   现在 ISR0 写独立的 0x3FC，日志**只有主程序写**，不再有竞争。
-//
-// 工程上要提醒的一点：00-0-interrupted-ifetch 被 mcode_packer.py 排除在打包之外，
-//   真正生效的是 mcode_ctrl_v2.v 里硬布线的 `ctrl_signal = 32'h00002003`。
-//   所以中断进入阶段出问题时，先看那一句，而不是微码源文件。
-//
-// 输出：
-//   每条: "  PASS/FAIL  <name>  <说明>"
-//   汇总: "INTR_CPU SUMMARY: <pass>/7 PASS, <fail> FAIL"
-//   结论: "INTR_CPU RESULT: PASS" / "INTR_CPU RESULT: FAIL (...)"
-//   run_intr_cpu.sh 以退出码 0/1 反映结论。
-//=============================================================================
 `timescale 1ns/1ps
 
 module intr_cpu_tb;
@@ -63,13 +16,6 @@ module intr_cpu_tb;
    localparam [31:0]  WIT_PC   = 32'h000003E4;   // ISR0 通过 MMIO 0x3E0 读到的"被中断的 PC"
    localparam [31:0]  WIT_REDIR= 32'h000003DC;   // "iret 被重定向"证据（landing 写 0xCC）
    localparam integer NID      = 9;              // 日志里的编号个数 1..NID
-   // 数据区(0x300..0x3FF)期望的"写事务"条数。
-   // ⚠ tb 只数**低位 RAM** 的被写（req_addr[31:8] == 0x000003）：ISR1 那条
-   //   `sw 0x3E0(r11)` 走的是 MMIO（r11 = 0xFFFF_F000 → 0xFFFF_F3E0），
-   //   **不算**在数据区里。所以这里比条目数少 1。
-   //   NID 个编号 + 日志结束符 + flag0 + flag1
-   //   + ISR0 证据字 + ISR0 读到的 iret_addr 备份 + ISR1 证据字
-   //   + landing 的重定向证据字
    localparam integer EXP_WR   = NID + 7;
 
    reg clk = 0;
@@ -111,7 +57,7 @@ module intr_cpu_tb;
       end
    endfunction
 
-   // ---- tb 侧的"中断注入器" ----
+   // tb 侧的"中断注入器"
    // 用内存握手字触发 exti；顺带记录 pc 是否真的到过配置的 ISR 入口。
    // 同时数"数据区写事务"：iret 返回到前一条时，那条若是 sw 就会多出一次写。
    always @(posedge clk) begin
@@ -124,11 +70,6 @@ module intr_cpu_tb;
       end else
          wr_seen = 1'b0;
 
-      // "被中断的 PC"的**独立观测**：走 CPU 的 PC 总线，不碰 iret_addr 寄存器。
-      // 用来和 ISR0 通过 MMIO 0x3E0 读到的值对拍（iret-read），这样就不必
-      // 把某个 PC 数值写死进 tb。只记第一次（ISR0 那次）；interrupt_pending
-      // 是被接受那一拍的单周期脉冲，且它组合依赖的 isr_running 现在是非阻塞
-      // 赋值，所以这一拍读 pc_pointing 没有同沿竞争。
       if (soc.cu.interrupt_pending && !pc_at_intr_seen) begin
          pc_at_intr      <= soc.cu.pc_pointing;
          pc_at_intr_seen <= 1'b1;
@@ -150,7 +91,7 @@ module intr_cpu_tb;
       end
    endtask
 
-   // ---- 波形导出（只导关键信号；不含 64KB SRAM / 微码 BRAM）----
+   // 波形导出（只导关键信号；不含 64KB SRAM / 微码 BRAM）
    initial begin
       if (!$value$plusargs("vcd=%s", vcdpath))
         vcdpath = "intr_cpu.vcd";
@@ -182,7 +123,7 @@ module intr_cpu_tb;
          intr_cpu_tb.soc.cu.rf.wd);
    end
 
-   // ---- 预装程序：清零整块 RAM，再读入 hex ----
+   // 预装程序：清零整块 RAM，再读入 hex
    initial begin
       if (!$value$plusargs("hex=%s", hexpath))
         hexpath = "intr_cpu.hex";
@@ -195,7 +136,7 @@ module intr_cpu_tb;
       rst = 0;
    end
 
-   // ---- 主流程 ----
+   // 主流程
    initial begin
       npass = 0;
       nfail = 0;
@@ -219,7 +160,7 @@ module intr_cpu_tb;
       else
         $display("    marker (r15=0x%08X) 出现在第 %0d 拍", soc.cu.rf.u_ram.mem[15], cyc);
 
-      // ---- 采集日志 ----
+      // 采集日志
       for (i = 0; i < LOGMAX; i = i + 1)
         logv[i] = memw(LOG_BASE + 4*i);
 
@@ -250,7 +191,7 @@ module intr_cpu_tb;
         for (j = i + 1; j < nids; j = j + 1)
           if (ids[i] === ids[j]) dup = dup + 1;
 
-      // ---- 日志速查（诊断用）----
+      // 日志速查（诊断用）
       $display("    日志(0x300 起, 结束符%s):", (term_at < 0) ? "缺失!" : "0x7FF");
       $write("      ");
       for (i = 0; i < nlog && i < 24; i = i + 1)
@@ -264,7 +205,7 @@ module intr_cpu_tb;
                exti, soc.nb_irq_lines, soc.ic.irqs, soc.ic.isr_global_en);
       $display("    数据区写事务: %0d 次（期望 %0d）", nwr, EXP_WR);
 
-      // ---- 6 项判定 ----
+      // 6 项判定
       chk("intr-taken",
           have_aa,
           have_aa ? "mem[0x3FC] == 0xAA：中断被进入、ISR0 执行了"
@@ -301,7 +242,7 @@ module intr_cpu_tb;
           have_bb ? "mem[0x3F8] == 0xBB：iret 之后还能再次进入中断"
                   : "mem[0x3F8] != 0xBB：iret 之后再也没进中断（看 isr_running 有没有清零）");
 
-      // ---- 中断返回地址（intr_ctrl 的 MMIO 0x3E0）：软件读 + 软件改 ----
+      // 中断返回地址（intr_ctrl 的 MMIO 0x3E0）：软件读 + 软件改
       v_pc    = memw(WIT_PC[15:0]);
       v_redir = memw(WIT_REDIR[15:0]);
 

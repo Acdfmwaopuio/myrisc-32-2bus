@@ -1,24 +1,4 @@
 #!/usr/bin/env bash
-#=============================================================================
-# run_sdram_exec.sh -- "程序住 block0" vs "程序住 SDRAM" 吞吐量对拍
-#
-#   bash test-instr/autotest/run_sdram_exec.sh
-#
-# 做四件事：
-#   1. 汇编 sdram_exec.asm（+ 跳板 sdram_exec_stub.asm）
-#   2. **证明这份程序位置无关**：--text-base 0 与 --text-base 0x00800000 链接
-#      出来的指令字节必须一模一样（hex 里的 `@地址` 指令行不算）——
-#      不证这一条，"同一份二进制放两个地方"就只是口头假设。
-#   3. 用 iverilog 编译 sdram_exec_tb.v + rtl-design/*.v + sdr_model.v
-#   4. 同一个 vvp 跑两次：+case=bram / +case=sdram，抽出 METRIC 行做表
-#
-# 退出码：0 = 两个 case 都 PASS；1 = 有失败/超时/编译错误
-# 产物都在 test-instr/autotest/build/（已被根 .gitignore 忽略）
-#
-# 开关：
-#   EXTRA_DEFS="-D ..."        透传额外 -D（sim_defs.sh 已默认加 -D BUS_PIPE，与板一致）
-#   BUS_PIPE_DEF=              去掉 -D BUS_PIPE，跑"不带总线片"的对照
-#=============================================================================
 set -u
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

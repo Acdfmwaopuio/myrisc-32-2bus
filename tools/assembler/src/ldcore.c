@@ -1,8 +1,3 @@
-// 链接核心：段排布 → 符号解析 → 重定位回填 → 拼镜像。
-//
-// 旧路径（as 不带 -c）拿到刚编译出来的 ObjFile 就直接调 ldcore_link()，所以
-// 现有全部测试从第一天起就在覆盖这段代码 —— 这正是把旧路径重实现成
-// 「编译 → 内存对象 → 链接」而不是维护两条代码路径的目的。
 #include "object.h"
 #include "instruct_def.h"
 #include <stdio.h>
@@ -13,23 +8,7 @@ static uint32_t align_up(uint32_t v, uint32_t a) {
     return a ? ((v + a - 1) & ~(a - 1)) : v;
 }
 
-// ========== 段排布 ==========
-// 段间固定顺序 .text → .rodata → .data；段内按命令行给的 .o 顺序。
-//
-// 每个 .o 的段被**整体平移**：base = cursor − 段内最小偏移（不足则 0）。这样
-// .o 内部由 .org 造成的相对布局原样保留，而且"段基址"仍是每段一个数 ——
-// 符号地址 = base + offset、回填位置 P = base + 段内偏移，都能统一算。
-//
-// 单段程序（现有全部程序都是）cursor 从 0 起、段内最小偏移也是 0，于是
-// base = 0 —— 与引入段之前的行为完全一致。
 static void assign_bases(ObjFile **objs, size_t nobj, const LdOpts *opts) {
-    // ⚠ cursor **必须跨段保留**：段间是 .text → .rodata → .data 连续排布。
-    //   原来 `uint32_t cursor = 0;` 在 for(si) 里面，于是每个段都从 0 开始
-    //   —— 只要程序同时有代码和 .data/.rodata（**任何用字符串字面量或全局
-    //   变量的 C 程序**），两个段就都落在地址 0，build_image 按顺序追加之后
-    //   后者把前者的字节覆盖掉，镜像里 0 处是字符串数据而不是 _start，
-    //   一复位就执行数据。单段程序（现有手写汇编都是）cursor 仍从 0 起、
-    //   base 仍是 0，行为一字不变。
     uint32_t cursor = 0;
     for (int si = 0; si < SEC_COUNT; si++) {
         if (opts && opts->base_set[si]) cursor = opts->base[si];
@@ -57,7 +36,7 @@ static void assign_bases(ObjFile **objs, size_t nobj, const LdOpts *opts) {
     }
 }
 
-// ========== 符号解析 ==========
+// 符号解析
 // 本 .o 的符号全部可见（局部的只在本 .o 内可见）；其他 .o 只看 global。
 static bool find_symbol(ObjFile **objs, size_t nobj, size_t self,
                         const char *name, uint32_t *addr) {
@@ -99,7 +78,7 @@ static void symtab_resolve(SymbolTable *st, const Section *secs) {
     }
 }
 
-// ========== 重定位 ==========
+// 重定位
 // 把指定位域换成 val。位域布局直接来自 instruct_def.h 里的联合体 —— 那是编码
 // 知识的唯一事实源，链接器不自己数 bit。
 static bool patch_field(Section *s, const Reloc *rel, int32_t val,
@@ -231,11 +210,6 @@ static bool apply_relocations(ObjFile **objs, size_t nobj, size_t self) {
                     break;
                 }
                 case REL_PCREL_LO12: {
-                    // addi rd, rd, @sym —— 配对 auipc 的低位那一半。
-                    // ⚠ 基址是**上一条**指令（配对的那条 auipc）的地址，
-                    //   不是本条自己的 —— 所以这对指令必须相邻。
-                    //   在这里硬校验而不是信任书写顺序：错了就报错，
-                    //   绝不静默算出一个偏 4 字节（甚至完全错）的地址。
                     if (rel->bidx < 4) {
                         fprintf(stderr,
                                 "错误：%s:%u PC 相对低位前面没有指令"
@@ -251,10 +225,6 @@ static bool apply_relocations(ObjFile **objs, size_t nobj, size_t self) {
                                 diag, rel->line, s->bytes[hbidx], OPCODE_AUIPC);
                         return false;
                     }
-                    // 配对校验：那一条 auipc 上必须挂着一个 PCREL_HI20，而且
-                    // **符号与 addend 要和本条完全一致**。不一致的话高 20 位和
-                    // 低 12 位就是从两个不同的地址算出来的，拼起来是错的 ——
-                    // 而链接器本来完全看不出来（会静默跑飞）。
                     const Reloc *hi_rel = NULL;
                     for (size_t k = 0; k < s->nreloc; k++) {
                         if (s->relocs[k].bidx == hbidx &&
@@ -303,7 +273,7 @@ static void rebase_addrs(ObjFile *obj) {
     }
 }
 
-// ========== 镜像 ==========
+// 镜像
 // 段间按 .text → .rodata → .data，段内按 .o 顺序。排布是地址单增的，所以直接
 // 依序追加即可。
 static bool build_image(ObjFile **objs, size_t nobj, Image *img) {

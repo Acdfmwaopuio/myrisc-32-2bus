@@ -1,23 +1,3 @@
-//=============================================================================
-// csr_tb.v -- CSR 指令（csrr / csrrw）功能回归
-//
-// 判据三条，都不看总线、不看控制字：
-//
-//   1. 直接读寄存器堆本体 `soc.cu.rf.u_ram.mem[组号*16 + 寄存器号]`。
-//      CTX 是 BSRAM 地址的高位，所以这些值能同时成立，才说明 CSR 真的接到了
-//      地址高位上 —— 任何"写了个寂寞"的实现都会在这里露馅。
-//
-//   2. 记录 `soc.cu.ctx_r` 每一次实际变化，和期望的跳转序列比对：
-//          0 -> 1 -> 3 -> 0
-//      `csrr` 不该改 ctx，所以那几条不出现。
-//
-//   3. 未实现的 CSR 号必须读 0（不能是 x）—— 由 r13 那一项钉住。
-//
-// 采样点用 negedge：ctx_r 在 posedge 更新，negedge 采到的已经是新值，
-// 不跟 DUT 的 always 块抢同一个沿。
-//
-// 运行：bash test-instr/autotest/run_csr.sh
-//=============================================================================
 `timescale 1ns/1ps
 
 module csr_tb;
@@ -35,7 +15,7 @@ module csr_tb;
 
    reg [8*256-1:0] hexpath;
 
-   // ---- ctx 变化轨迹 ----
+   // ctx 变化轨迹
    reg [4:0] ctx_seen = 5'd0;
    reg [4:0] trace    [0:63];
    integer   ntrace   = 0;
@@ -46,7 +26,7 @@ module csr_tb;
         ctx_seen = soc.cu.ctx_r;
      end
 
-   // ---- 期望表：(组号, 寄存器号, 期望值, 说明) ----
+   // 期望表：(组号, 寄存器号, 期望值, 说明)
    //   ⚠ 名字用纯 ASCII：iverilog 的 %s 打印超过 64 位的宽向量时，多字节
    //     字符会按字节被截成乱码（e_nam 是 8*32 位）。注释里仍可写中文。
    integer         e_ctx [0:NCHK-1];
@@ -81,7 +61,7 @@ module csr_tb;
         hexpath = "test_csr.hex";
    end
 
-   // ---- 预装程序 ----
+   // 预装程序
    integer k;
    initial begin
       #1;
@@ -92,7 +72,7 @@ module csr_tb;
       rst = 0;
    end
 
-   // ---- 主流程 ----
+   // 主流程
    initial begin
       npass = 0;
       nfail = 0;
@@ -115,7 +95,7 @@ module csr_tb;
       $display("    marker 出现在第 %0d 拍", cyc);
       #1;
 
-      // ---- ctx 变化轨迹 ----
+      // ctx 变化轨迹
       $write("    ctx 轨迹: 0");
       for (i = 0; i < ntrace; i = i + 1)
         $write(" -> %0d", trace[i]);
@@ -134,7 +114,7 @@ module csr_tb;
          end
       end
 
-      // ---- 逐项比对寄存器堆 ----
+      // 逐项比对寄存器堆
       for (i = 0; i < NCHK; i = i + 1) begin
          got = soc.cu.rf.u_ram.mem[e_ctx[i]*16 + e_reg[i]];
          if (got === e_val[i]) begin

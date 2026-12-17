@@ -18,21 +18,6 @@ uint32_t stradd(char* dest, char* src)
      return p - dest;//返回新的长度
 }
 
-/* void __sprintf(char* buf, char* fmt, uint32_t* args) */
-/* { */
-/*     char *p = buf, t; */
-/*     int *ap = (int*)args; */
-
-/*     while(1) */
-/*     { */
-/* 	 t = *fmt; */
-/* 	 if(!t)break; */
-/* 	 fmt++; */
-/* 	 *p = t; */
-/* 	 p++; */
-/*     } */
-/* } */
-
 void __sprintf(char* buf, char* fmt, ...)
 {
     __builtin_va_list ap;

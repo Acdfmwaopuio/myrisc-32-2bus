@@ -1,22 +1,3 @@
-//=============================================================================
-// muldiv_tb.v -- 乘除法单独测试台（配合 muldiv.asm）
-//
-// 用法：用同目录 run_muldiv.sh（汇编 + 编译 + 从仓库根运行），别单独跑 vvp。
-//
-// 工作方式：
-//   1. 上电前把 muldiv.asm 的 hex 预装进 SoC 的 virt_sram（先整块清零）。
-//   2. 释放复位，固定跑 CYCLES 拍（默认 3000，可 +cycles= 覆盖）。
-//   3. 直接读寄存器堆 soc.cu.rf.u_ram.mem[3..8]，与 expected[] 比对。
-//      —— 不走内存/不依赖 sw，也不依赖程序能自旋，尽量少引入干扰。
-//
-// 波形：+vcd= 指定路径（run_muldiv.sh 传 build/muldiv.vcd），只导关键信号。
-//
-// 输出：
-//   每条:  "  PASS  <name>  r<N> got=0x... [exp=0x...]"
-//   汇总:  "MULDIV SUMMARY: <pass>/6 PASS, <fail> FAIL"
-//   结论:  "MULDIV RESULT: PASS" 或 "MULDIV RESULT: FAIL (...)"
-//   run_muldiv.sh 以退出码 0/1 反映结论。
-//=============================================================================
 `timescale 1ns/1ps
 
 module muldiv_tb;
@@ -39,7 +20,7 @@ module muldiv_tb;
    reg [3:0]       regno    [0:N-1];
    reg [31:0]      got;
 
-   // ---- 期望值（必须与 muldiv.asm 一致）----
+   // 期望值（必须与 muldiv.asm 一致）
    initial begin
       names[0]="muliu"; regno[0]=4'd3; expected[0]=32'd120;  // 20 * 6
       names[1]="diviu"; regno[1]=4'd4; expected[1]=32'd3;    // 20 / 6
@@ -49,7 +30,7 @@ module muldiv_tb;
       names[5]="remu";  regno[5]=4'd8; expected[5]=32'd2;    // 20 % 6
    end
 
-   // ---- 波形导出（只导关键信号；不含 64KB SRAM / 微码 BRAM）----
+   // 波形导出（只导关键信号；不含 64KB SRAM / 微码 BRAM）
    initial begin
       if (!$value$plusargs("vcd=%s", vcdpath))
         vcdpath = "muldiv.vcd";
@@ -57,7 +38,7 @@ module muldiv_tb;
       $dumpvars(0);
    end
 
-   // ---- 预装程序：清零整块 RAM，再读入 hex ----
+   // 预装程序：清零整块 RAM，再读入 hex
    initial begin
       if (!$value$plusargs("hex=%s", hexpath))
         hexpath = "muldiv.hex";
@@ -70,7 +51,7 @@ module muldiv_tb;
       rst = 0;
    end
 
-   // ---- 主流程 ----
+   // 主流程
    initial begin
       npass = 0;
       nfail = 0;

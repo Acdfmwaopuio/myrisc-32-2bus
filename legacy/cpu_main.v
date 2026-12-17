@@ -37,13 +37,6 @@ module cpu #
    reg [31:0] iret_addr;
    reg	      isr_running;
       
-   /*
-    正常运行：isr_running = 0;intr = 0;
-    发生中断：isr_running = 0;intr = 1;
-    陷入中断：isr_running = 1;intr = 1;
-    当前ISR执行完毕：opcode = iret,isr_running = 1; 
-    然后返回正常运行状态或者执行下一个ISR
-    */
 wire interrupt_pending = //取指令时进行中断检测
      mc.opcode == 0 && mc.step == 0 && 
      intr && (!isr_running);

@@ -1,58 +1,16 @@
-//=============================================================================
-// devices/timers/hsbus_timer-tb.v —— 【组件测试】hsbus_timer 的单元测试
-//
-//   只例化 hsbus_timer（**单个通道**），不跑 CPU / 微码 / 汇编 / 北桥；
-//   直接打它的 req_* 握手口。两个通道共用端口的验证在 hsbus_timer_pair-tb.v。
-//
-// ── 被测语义（以 hsbus_timer.v 的文件头为准）─────────────────────────────
-//   +0x00 CTRL [0]EN [1]MODE(0=单次,1=周期) [2]IE [3]SRC(1=外部边沿) [4]EDGE
-//   +0x04 LOAD   +0x08 COUNT（可读可写）   +0x0C STATUS [0]EXPIRED，W1C
-//   * EN=1 才"走一步"：定时器模式每 clk 一步，计数器模式每个输入边沿一步
-//   * 写 CTRL 让 EN 0→1 且 COUNT==0 时自动装载 LOAD
-//   * 到期（COUNT 归零/重载那个 posedge）：置 EXPIRED、出 1 拍 tick；
-//     周期模式重载 LOAD，单次模式停在 0 且 EN 自动清零
-//   * irq = IE && EXPIRED（电平、粘滞到 W1C）；输入边沿本身**不出** tick
-//
-// ── 时序约定（本 tb 的全部测量都建立在这两条上）──────────────────────────
-//   1) 单周期设备：req_ready 恒 1、req_done = req_valid，写在该 posedge 落地、
-//      回读是组合的。所以"一次总线访问"= 从 negedge 驱动到下一个 negedge 撤销。
-//   2) tick 是**寄存器输出**，在"COUNT 归零/重载"那个 posedge 拉高、下一拍落。
-//      由此：定时器模式下写 CTRL 使能后第 LOAD 拍出 tick；写 COUNT=N 后第 N 拍
-//      出 tick。tb 用 negedge 采 tick（此时该拍的非阻塞赋值都已稳定）并记拍号
-//      cyc，于是"到期发生在第几拍"可以直接相减比较 —— 周期是不是 LOAD 拍，
-//      是算出来的，不是靠眼睛看波形。
-//
-// ── 计数器模式的驱动约定 ─────────────────────────────────────────────────
-//   cnt_in 由 tb 在 negedge 驱动，一个"边沿"= 低 2 拍 + 高 2 拍（send_rise），
-//   边沿间隔 4 拍，远大于同步器需要的 2~3 拍。cnt-basic/cnt-accum/cnt-polarity/
-//   cnt-gated 用它；cnt-fast-clk2 反过来**故意**每拍翻转（clk/2），用来钉住
-//   这个结构的速度极限（见文件头限制 b）。
-//
-// ── 用法 ──────────────────────────────────────────────────────────────────
-//   make timer_tb          # 编译 + 跑 + 判 PASS/FAIL，退出码 0/1
-// 或手动（不依赖微码/汇编，任何目录都能跑）：
-//   iverilog -g 2012 -s hsbus_timer_tb -o /tmp/hsbus_timer_tb.vvp \
-//            devices/timers/hsbus_timer.v devices/timers/hsbus_timer-tb.v
-//   vvp /tmp/hsbus_timer_tb.vvp +vcd=/tmp/hsbus_timer.vcd
-//
-// 输出：
-//   每条: "  PASS/FAIL  <name>  <说明>"
-//   汇总: "TIMER SUMMARY: <pass>/24 PASS, <fail> FAIL"
-//   结论: "TIMER RESULT: PASS" / "TIMER RESULT: FAIL (...)"
-//=============================================================================
 `timescale 1ns/1ps
 
 module hsbus_timer_tb;
 
    localparam integer NCHK = 24;
 
-   // ---- 寄存器偏移 ----
+   // 寄存器偏移
    localparam [31:0] A_CTRL  = 32'h00,
                      A_LOAD  = 32'h04,
                      A_COUNT = 32'h08,
                      A_STAT  = 32'h0C;
 
-   // ---- CTRL 常用组合（bit4=EDGE, bit3=SRC, bit2=IE, bit1=MODE, bit0=EN）----
+   // CTRL 常用组合（bit4=EDGE, bit3=SRC, bit2=IE, bit1=MODE, bit0=EN）
    localparam [4:0]  CTL_STOP_ONE = 5'b00000,	// 停 / 单次 / 无中断 / 内部时钟
                      CTL_RUN_ONE  = 5'b00001,	// 跑 / 单次 / 定时器
                      CTL_STOP_PER = 5'b00010,	// 停 / 周期
@@ -82,9 +40,7 @@ module hsbus_timer_tb;
                    .cnt_in(cnt_in),
                    .irq(irq), .tick(tick));
 
-   //========================================================================
-   // 监视器：自由拍号 + tick 事件（都在 negedge 采样，见文件头时序约定 2）
-   //========================================================================
+   /* 监视器：自由拍号 + tick 事件（都在 negedge 采样，见文件头时序约定 2） */
    integer cyc = 0;
    always @(posedge clk) cyc = cyc + 1;
 
@@ -97,7 +53,7 @@ module hsbus_timer_tb;
 
    integer npass = 0, nfail = 0, nerr = 0;
 
-   // ---- 一次总线写：negedge 驱动，posedge 落地，下一个 negedge 撤销 ----
+   // 一次总线写：negedge 驱动，posedge 落地，下一个 negedge 撤销
    // 返回时 cyc == 落地那拍的拍号（调用方可以拿它当"第 0 拍"）
    task bus_wr;
       input [31:0] a;
@@ -115,7 +71,7 @@ module hsbus_timer_tb;
       end
    endtask
 
-   // ---- 一次总线读：negedge 驱动，组合回读，下一个 negedge 撤销 ----
+   // 一次总线读：negedge 驱动，组合回读，下一个 negedge 撤销
    task bus_rd;
       input  [31:0] a;
       output [31:0] d;
@@ -133,7 +89,7 @@ module hsbus_timer_tb;
       end
    endtask
 
-   // ---- 等第 target 次 tick（停在"事件已计入监视器"的那个 negedge 之后）----
+   // 等第 target 次 tick（停在"事件已计入监视器"的那个 negedge 之后）
    task wait_ntick;
       input integer target;
       begin
@@ -144,7 +100,7 @@ module hsbus_timer_tb;
       end
    endtask
 
-   // ---- 计数器模式：送 n 个上升沿（低 2 拍 → 高 2 拍），结束时把线放回低 ----
+   // 计数器模式：送 n 个上升沿（低 2 拍 → 高 2 拍），结束时把线放回低
    // 收尾那一下是下降沿，cnt-* 用例都在上升沿模式，不受影响。
    task send_rise;
       input integer n;
@@ -176,7 +132,7 @@ module hsbus_timer_tb;
       end
    endtask
 
-   // ---- 看门狗：卡住就别让 vvp 挂死 ----
+   // 看门狗：卡住就别让 vvp 挂死
    initial begin
       #400000;
       $display("TIMER SUMMARY: %0d/%0d PASS, %0d FAIL", npass, NCHK, nfail + 1);
@@ -419,9 +375,7 @@ module hsbus_timer_tb;
           $sformatf("valid=1 → done=%b/ready=%b；valid=0 → done=%b（期望 1/1 → 0）",
                     hs_d1, hs_rdy, hs_d0));
 
-      //====================================================================
-      // 以下是**计数器模式**（CTRL.SRC=1）：输入边沿代替时钟当计数源
-      //====================================================================
+      /* 以下是**计数器模式**（CTRL.SRC=1）：输入边沿代替时钟当计数源 */
 
       // ── 20) 数 N 个脉冲：LOAD=3，第 3 个上升沿后到期、出一次 tick、自动停 ──
       bus_wr(A_CTRL,  CTL_STOP_ONE);

@@ -138,7 +138,7 @@ class DbgError(Exception):
     """命令失败。交互模式打印后继续，脚本模式据此置退出码。"""
 
 
-# ---------------------------------------------------------------- 小工具
+# 小工具
 def parse_num(s):
     """接受十进制 / 0x 十六进制 / 负数"""
     s = s.strip()
@@ -156,12 +156,6 @@ def fmt_eta(n):
     return "%.1f 秒" % s if s < 60 else "%.1f 分钟" % (s / 60.0)
 
 
-# ------------------------------------------------------------------ MMIO 提示
-# ⚠ 这张表**只用于打印提醒**，**不参与任何"能不能访问"的判断** —— 判权自始至终
-#   在北桥的译码表（DM 回 BAD_ADDR / OWN）。所以它跟 RTL 漂移的最坏后果是"提示
-#   写得不准"，不会造成功能错误。正因为如此才敢在这里放一份：没有它，"确认要写
-#   吗"只是一句空话，用户根本不知道自己在写什么。
-#   刻意写得粗（只到"设备 + 需要注意的那个寄存器"），不逐位解释 —— 越细越容易漂。
 MMIO_SLOTS = [
     (0xFFFF_F000, 0xFFFF_F3FF, "intr_ctrl 中断控制器",
      "写 +0x10 会**软件触发中断**；+0x0C 写 1 清挂起位"),
@@ -183,7 +177,7 @@ def mmio_desc(addr):
     return "**没有译码**的 MMIO 地址（会回 BAD_ADDR；具体由北桥判）"
 
 
-# ---------------------------------------------------------------- 目标
+# 目标
 class OfflineDbg:
     """没有板子时的替身（--no-connect）：让 REPL / Tab 补全 / help 能跑起来。
 
@@ -232,14 +226,9 @@ class Target:
         #    `con off` 关、`con on` 开；`con` 单独敲仍是原来的阻塞式查看。
         self.con_auto = True
         self.con_prompt = "(dbg) "   # run_repl 换成实际的提示符
-        # 串口是**一条共享链路**：后台控制台线程的每笔 0x04 CON 不能和主线程的
-        # 命令帧交错（BURST_W 是"请求+载荷一口气写"，插进去就废了）。这把锁把
-        # "一笔完整事务"框住：线程只拿它做一次 CON 查询，主线程拿它跑整条命令
-        # —— 长命令（`c wait` / 阻塞式 `con`）期间线程自然让路，那两种场合本来
-        # 就由命令自己刷控制台。
         self.io_lock = threading.RLock()
 
-    # ------------------------------------------------------------ 状态
+    # 状态
     def probe_halt(self):
         """用 LB(0) 探活，不改任何状态。
 
@@ -289,7 +278,7 @@ class Target:
         """
         self.cache.clear()
 
-    # ------------------------------------------------- 调试控制台（P3.5）
+    # 调试控制台（P3.5）
     def _emit_bytes(self, b):
         """把控制台字节原样写到 stdout。
 
@@ -393,10 +382,6 @@ class Target:
             if data:
                 pending += data
                 last_rx = time.time()
-                # 行尾 `\r` / `\n` 都算，而且**成对的 CRLF / LFCR 要一起吃掉**。
-                #   只看 `\n` 会出事：程序若按 `"\n\r"`（先 LF 后 CR）发，
-                #   拆走 `\n` 后剩一个孤零零的 `\r`，100ms 后当成残行补一个换行
-                #   —— 屏幕上就多一个空行（实测踩到）。
                 while pending:
                     pos = -1
                     for ch in (b"\r", b"\n"):
@@ -419,7 +404,7 @@ class Target:
             if not data:
                 stop.wait(0.01)
 
-    # ------------------------------------------------------------ 读写
+    # 读写
     def read(self, addr, n, progress=True):
         """逐字节 LB 读。RAM 走缓存，**MMIO 一律现读**（这里是全部慢的来源）。"""
         if addr < 0 or addr + n > 0x1_0000_0000:
@@ -433,26 +418,12 @@ class Target:
                      % MMIO_BASE)
         self.ensure_halt()
 
-        # MMIO **不进缓存、也不从缓存取**。两个理由：
-        #   1) 同一个寄存器在它的**字节偏移上是别名**的 —— 读 0xFFFF_F801 和读
-        #      0xFFFF_F800 拿到的是同一个 8 位 ODR。所以"写一个字节只失效那一个
-        #      地址"根本不够，别的偏移会留旧值。
-        #      （实测踩过：写 ODR=0 之后 `d m 0xFFFF_F800 4` 回 `00 0f 0f 0f`，
-        #        后三个 0f 就是上一条 d m 的残留；新进程里同一读是 00 00 00 00。）
-        #   2) 更根本的是 MMIO **本来就不可重复读**：状态位自己会变（uart 的
-        #      rx_req、IDR 反映引脚电平、中断挂起位），有些读还有副作用
-        #      （uart DATA 会弹 RX FIFO）。缓存等于把一份陈旧快照当现状给用户。
-        # RAM 照旧缓存 —— 那才是真正可重复读的。
         def cacheable(a):
             return a < MMIO_BASE
 
         todo = [a for a in range(addr, addr + n)
                 if (not cacheable(a)) or a not in self.cache]
 
-        # 快路：整段都在 RAM 里、缺口又够大时，一条流式读拿回来。
-        #   ⚠ 只对**内存**开这条路。MMIO 不可重复读、还有副作用，绝不能被流式抓走
-        #     （`cacheable()` 已经把 MMIO 排除了，这里再加一条上界判断做双保险）。
-        #   实测意义很大：16K 镜像的逐字节回读从 ~24s 降到 ~1s。
         if n >= 64 and addr + n <= MMIO_BASE and len(todo) >= 64:
             if progress:
                 self.out("  流式读 %d 字节…" % n)
@@ -521,7 +492,7 @@ class Target:
         self.cache.pop(addr, None)     # 缓存里的旧值立刻失效
         self.out("0x%08X <- 0x%02X" % (addr, val & 0xFF))
 
-    # ------------------------------------------------------------ 命令
+    # 命令
     def cmd_ping(self, args):
         self._no_args(args, "")
         st, dat, n = self.d.ping()
@@ -726,17 +697,6 @@ class Target:
         if not os.path.exists(src):
             raise DbgError("找不到 %s" % src)
 
-        # ⚠ 用**唯一**临时路径，并且**必须取 build_program 的返回值**。
-        #
-        #   build_program() 对 .hex/.mem 输入是"原样当镜像用"——直接 return src，
-        #   **不会往 out_hex 里写任何东西**。（dbg_host.py 自己是
-        #   `hex_path = build_program(src, out)` 再用返回值的，它没这个问题。）
-        #
-        #   忽略返回值就会去读一个固定路径的旧文件，现象极其难查：
-        #   下载"成功"、count 和 sum16 全对上、逐字节回读也全等 —— 因为板上下载的
-        #   和拿来比对的基准都是那份陈旧镜像。校验链路完好，错的是"要下载什么"。
-        #   实测踩过：`l build/gpio_blink.hex`（44 字节 / sum16 0x0C21）实际下载了
-        #   上一次 load 留下的 led_flow（64 字节 / sum16 0x0F42）。
         fd, hexpath = tempfile.mkstemp(suffix=".hex", prefix="mrdb_load_")
         os.close(fd)
         try:
@@ -808,7 +768,7 @@ class Target:
             raise DbgError("这条命令不接受参数（多的：%s）。%s"
                            % (" ".join(args), usage))
 
-    # ---- P3 新增命令 ----
+    # P3 新增命令
     def cmd_id(self, args):
         """ID：能力位 + 版本。
 
@@ -1138,7 +1098,7 @@ class Target:
             "w": self.cmd_wmem, "write": self.cmd_wmem,
             "quit": None, "q": None,
 
-            # ---- P3 新增 ----
+            # P3 新增
             "reg": self.cmd_reg, "r": self.cmd_reg,
             "stepi": self.cmd_stepi, "si": self.cmd_stepi,
             "stepm": self.cmd_stepm, "smi": self.cmd_stepm,
@@ -1159,7 +1119,7 @@ class Target:
         }
 
 
-# ---------------------------------------------------------------- 命令解析
+# 命令解析
 def split_cmd(line):
     """把一行切成 (命令名, 参数)，并处理 `dump mem` / `d m` 这种两级写法。
 
@@ -1185,7 +1145,7 @@ def split_cmd(line):
     return name, rest, sub
 
 
-# ---------------------------------------------------------------- REPL
+# REPL
 def exec_command(fn, args):
     """跑一条命令，把各种失败统一成 DbgError，并且**只打印一遍**。
 
@@ -1229,16 +1189,6 @@ def run_repl(tgt):
             pass
         readline.set_history_length(500)
 
-        # ⚠ readline 默认把 '/' 也算词边界（实测 delims =
-        #   ' \t\n`~!@#$%^&*()-=+[{]}\\|;:\'",<>/?'，斜杠确实在里面）。
-        #   不改的话，在 `l build/` 上按 Tab，它交给补全器的 text 只有斜杠
-        #   **后面**那截（这里是空串），于是 glob('*') 变成列当前目录 ——
-        #   现象就是"Tab 完全无视我敲的路径"。
-        #
-        #   而且这**不能**靠在补全器里自己重算词首来绕：readline 会拿它自己
-        #   的 begidx/endidx 去替换文本，我返回的 `build/gpio_blink.hex`
-        #   会被插到斜杠**后面**，变成 `l build/build/gpio_blink.hex`。
-        #   必须让它的词边界和我的一致，所以这里从 delims 里拿掉 '/'。
         readline.set_completer_delims(
             readline.get_completer_delims().replace("/", ""))
 
@@ -1260,12 +1210,6 @@ def run_repl(tgt):
 
         readline.set_completer(completer)
 
-        # 候选列表只打**文件名**，不打目录前缀（对齐 bash / gdb 的观感）。
-        #
-        # readline 默认把补全器返回的字符串**原样回显**，所以 `l /tmp/<Tab><Tab>`
-        # 会打成 /tmp/a.vvp、/tmp/b.vvp ……；而 bash 打的是 a.vvp、b.vvp。
-        # 差别只在**显示**上 —— 返回给 readline 用于插入的必须仍是带路径的完整串，
-        # 否则补完变成 `l a.vvp`，命令直接错。所以这里用显示钩子单独排版。
         def display_matches(substitution, matches, longest):
             names = [os.path.basename(m.rstrip("/")) or m for m in matches]
             width = shutil.get_terminal_size((80, 24)).columns
@@ -1387,7 +1331,7 @@ def run_script(tgt, src, echo):
     return 1 if bad else 0
 
 
-# ---------------------------------------------------------------- 连接
+# 连接
 def connect(port, baud, tries, verbose):
     """连上并 PING 通过。没给 --port 就自己找。
 

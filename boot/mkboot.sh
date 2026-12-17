@@ -1,19 +1,4 @@
 #!/usr/bin/env bash
-#=============================================================================
-# mkboot.sh -- 把 boot/bootloader.c 编成能下载/能烧进 ROM 的镜像
-#
-#   bash boot/mkboot.sh                 # -> boot/build/bootloader.hex
-#   bash boot/mkboot.sh foo.c out.hex   # 换源文件 / 换产物
-#
-# 产物是**逐字节的 $readmemh hex**，给两个用途：
-#   1. 开发期：`python3 tops/dbg/dbg_host.py --prog boot/build/bootloader.hex`
-#      或者直接 `--prog boot/bootloader.c`（dbg_host 自己会走这条工具链）；
-#   2. 出厂：把这份 hex 换成 `data/ram_init.hex` 再重出比特流，就变成上电
-#      直接跑的 bootloader —— 那一步要人来做（涉及综合，见 AGENTS.md §1）。
-#
-# 为什么不是 `-f bin`：0x0000 起步的镜像要烧进 ROM/下载器，而两者的入口都是
-# top/dbg 的 `$readmemh`。载荷（main.exe）反过来要裸二进制，那是 mkexe.sh 的事。
-#=============================================================================
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -35,21 +20,12 @@ BUILD="$ROOT/boot/build"
 mkdir -p "$BUILD"
 
 echo "== 1/3 cproc : $(basename "$SRC") -> .ssa =="
-# MKBOOT_DEFS 用来加编译期开关，眼下主要一条是 `-D UART_NO_TX` ——
-# 板上比特流没带 `-D USE_USART` 时 uart_dev 整块不在设计里，uart_putc 会死在
-# "等 tx_ready"（STAT 恒 0）上，这时得编一份哑串口的镜像。
-# 见 devices/std-uart/uart.h 顶部与 boot/README.md。
-# shellcheck disable=SC2086
 "$CPROC" ${MKBOOT_DEFS:-} -emit-qbe "$SRC" -o "$BUILD/_boot.ssa"
 
 echo "== 2/3 qbe   : .ssa -> .asm =="
 "$QBE" -o "$BUILD/_boot.asm" "$BUILD/_boot.ssa"
 
 echo "== 3/3 as    : crt0.s + .asm -> $OUT（栈顶=0x4000）=="
-# crt0（设栈顶 + 跳 main）是一份**普通汇编**，当第一个输入传进去。
-# ⚠ 排第一：复位向量硬连线到 0，段基址按命令行顺序分配。
-# dbg_con.s 排最后：它只提供调试控制台（P3.5）的 dbg_putc；谁 include
-#   devices/dbg-con/dbg_con.h 谁就用得上，不调用也只是多几十字节。
 "$AS" -i "$CRT0" -i "$BUILD/_boot.asm" -i "$ROOT/devices/dbg-con/dbg_con.s" \
       -o "$OUT" -f hex | tail -3
 

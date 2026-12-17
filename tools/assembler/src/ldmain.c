@@ -1,7 +1,3 @@
-// myrisc32-none-abi-ld：把若干 .mo 目标文件链接成 hex/bin。
-//
-// 段间顺序固定 .text → .rodata → .data；段内按命令行给的顺序 —— 这就是
-// "指定顺序"的全部语义，不引入 linker script。
 #include "object.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -143,10 +139,6 @@ int main(int argc, char **argv) {
         }
     }
 
-    // 入口校验必须在 ldcore_link() 之后：符号的 address 由链接里面的
-    // symtab_resolve() 按「段基址 + 段内偏移」算出，链接前恒为 0。
-    // 原先放在链接之前，于是 (addr != 0) 永远不成立 —— 校验形同虚设，
-    // --text-base 把 _start 推离 0 时也不报错，正好漏掉它唯一要拦的情况。
     Image img = {0};
     if (ok && !ldcore_link(objs, nobj, &img, &opts)) ok = false;
     if (ok && !ldcore_check_entry(objs, nobj, entry, payload, &entry_addr))

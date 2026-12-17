@@ -1,36 +1,3 @@
-/*=============================================================================
- * sd_spi.h -- SD 卡 SPI 模式：命令帧 + 读块
- *
- *   #include "../soft-spi/soft_spi.h"
- *   #include "sd_spi.h"
- *
- *   if (!sd_init()) ...                       // CMD0 -> CMD8 -> ACMD41 -> CMD58
- *   if (!sd_read_block(2048, buf)) ...
- *
- * 定位
- * ----
- *   这一层只管"把一块 512 字节从卡上搬进内存"，**不认识文件系统**。
- *   FAT32 在 fat32.h 里，它只依赖下面这个原语：
- *
- *       int sd_read_block(unsigned int blk, unsigned char *buf)
- *
- *   所以 fat32.h 可以脱离 SPI 单独测 —— 宿主机上给个"从镜像文件读"的假
- *   sd_read_block 就能把整个 FAT 解析跑一遍（见 test_fat32_host.c）。
- *
- * **本库不打印任何东西。** 当初这些诊断是直接 uart_puts 在 sd_init 里的，
- * 于是库就绑死了 UART、也没法在宿主机上跑。现在改成把过程量放进 sd_t_*
- * 全局，调用者想打什么自己打（bootloader 就一个字节都不打，只看 LED）。
- *
- * 两条踩过的坑（都在这里挡着）
- * --------------------------
- *   1. **CMD 的 CRC7 必须是真算的**，不能图省事发 0xFF。卡会回 R1=0x09
- *      （COM CRC ERROR），ACMD41 永远出不了 idle，现象是"卡不响应"。
- *      SPI 模式下只有 CMD0/CMD8 强制查 CRC，但卡实际会查所有命令 —— 别赌。
- *   2. **CCS 决定寻址方式**：CMD58 的 OCR 里 bit30 是 CCS。
- *      CCS=1（SDHC/SDXC，**包括这张 240MB 的小卡**）命令参数就是**块号**；
- *      CCS=0（SDSC）命令参数是**字节地址 = 块号 * 512**。
- *      搞错的现象是"卡有响应但读回来的全是垃圾"。
- *===========================================================================*/
 
 #ifndef SD_SPI_H
 #define SD_SPI_H
@@ -42,9 +9,7 @@
 #define SD_SECTOR_SIZE 512
 #endif
 
-/*----------------------------------------------------------------------------
- * init 过程量：库自己不打字，留给调用者打印
- *--------------------------------------------------------------------------*/
+/* init 过程量：库自己不打字，留给调用者打印 */
 static unsigned int  sd_t_cmd0_r1      = 0;	/* 期望 0x01 */
 static unsigned int  sd_t_cmd8_r1      = 0;	/* 期望 0x00（老卡可能 0x05/0xFF） */
 static unsigned char sd_t_cmd8_r7[4]   = {0, 0, 0, 0};
@@ -53,11 +18,6 @@ static unsigned int  sd_t_cmd58_r1     = 0;
 static unsigned int  sd_t_ocr          = 0;
 static unsigned int  sd_ccs            = 1;	/* 1 = 块寻址，0 = 字节寻址 */
 
-/*----------------------------------------------------------------------------
- * CRC7：多项式 x^7 + x^3 + 1 = 0x09，结果左移一位再补结束位 1
- *
- *   ⚠ 图省事发 0xFF 的后果见文件头第 1 条。
- *--------------------------------------------------------------------------*/
 static unsigned int sd_crc7(const unsigned int *b, int n)
 {
 	unsigned int crc = 0;
@@ -110,9 +70,7 @@ static unsigned int sd_blk_arg(unsigned int blk)
 	return blk << 9;
 }
 
-/*----------------------------------------------------------------------------
- * 读一块
- *--------------------------------------------------------------------------*/
+/* 读一块 */
 
 /* 把一个 512 字节块读进 buf。返回 1 = 成功。
  * 这是给 fat32.h 用的原语，也是宿主机测试要替换掉的那一个。 */
@@ -146,9 +104,7 @@ static int sd_read_block(unsigned int blk, unsigned char *buf)
 	return 1;
 }
 
-/*----------------------------------------------------------------------------
- * 初始化：CMD0 -> CMD8 -> ACMD41(循环) -> CMD58
- *--------------------------------------------------------------------------*/
+/* 初始化：CMD0 -> CMD8 -> ACMD41(循环) -> CMD58 */
 static void sd_r7(unsigned char *ex)
 {
 	int i;
@@ -164,7 +120,7 @@ static int sd_init(void)
 
 	sospi_init();				/* CS 释放、SCK 空闲、灌 80 个时钟 */
 
-	/* ---- CMD0：进 SPI 模式，期望 R1 = 0x01（idle）---- */
+	/* CMD0：进 SPI 模式，期望 R1 = 0x01（idle） */
 	sospi_begin();
 	r1 = sd_cmd(0u, 0x00000000u);
 	sd_t_cmd0_r1 = r1;
@@ -173,7 +129,7 @@ static int sd_init(void)
 		return 0;
 	}
 
-	/* ---- CMD8：探电压范围 + 让老卡原形毕露 ----
+	/* CMD8：探电压范围 + 让老卡原形毕露
 	 * 参数 0x1AA = 2.7-3.6V + check pattern 0xAA，回 R7（R1 + 4 字节）。 */
 	r1 = sd_cmd(8u, 0x000001AAu);
 	sd_t_cmd8_r1 = r1;
@@ -181,7 +137,7 @@ static int sd_init(void)
 		sd_r7(ex);
 	sospi_end();
 
-	/* ---- ACMD41：等卡出 idle。先 CMD55 声明"下一条是 ACMD" ----
+	/* ACMD41：等卡出 idle。先 CMD55 声明"下一条是 ACMD"
 	 * HCS 位（arg 的 bit30）要置上，否则 SDHC 不会进块寻址。
 	 * 循环次数给 128 —— 冷启动时卡内部上电要一会儿。 */
 	r1 = 0xFFu;
@@ -198,7 +154,7 @@ static int sd_init(void)
 	if (r1 != 0x00u)
 		return 0;
 
-	/* ---- CMD58：拿 OCR，bit30 = CCS 决定寻址方式（见文件头第 2 条）---- */
+	/* CMD58：拿 OCR，bit30 = CCS 决定寻址方式（见文件头第 2 条） */
 	sospi_begin();
 	r1 = sd_cmd(58u, 0u);
 	sd_t_cmd58_r1 = r1;

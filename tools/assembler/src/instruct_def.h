@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdbool.h>
 
-// ========== 指令编码格式 ==========
+// 指令编码格式
 // 决定二进制布局（用于编码/解码）
 typedef enum {
     FMT_NONE = 0,
@@ -15,7 +15,7 @@ typedef enum {
     FMT_CSR,    // csr 家族：rd / rs1? / rs2 / off12 —— 见 opcode 表
 } InsnFormat;
 
-// ========== 指令语义类型 ==========
+// 指令语义类型
 // 决定指令的功能分类（用于解码逻辑复用）
 typedef enum {
     INSN_SEM_NONE = 0,
@@ -38,7 +38,7 @@ typedef enum {
     INSN_SEM_COUNT,
 } InsnSemantics;
 
-// ========== 指令语义信息 ==========
+// 指令语义信息
 // 连接语义类型和编码格式
 typedef struct {
     const char *name;       // 语义类型名称（调试用）
@@ -46,7 +46,7 @@ typedef struct {
     uint8_t num_operands;   // 操作数数量
 } InsnSemInfo;
 
-// ========== Opcode 枚举 ==========
+// Opcode 枚举
 typedef enum {
     OPCODE_NOP    = 0x00,  // 伪指令：汇编器识别用，实际编码为 addi r0,r0,0 (0x00000001)
     OPCODE_UNKNOWN = 0xFE,  // 未知指令（用于 lexer 表示未找到）
@@ -66,11 +66,6 @@ typedef enum {
     // 语义 rd = CUR_PC + (uimm20<<12) —— 微码见 mcode_srcs/09-auipc。
     OPCODE_AUIPC = 0x09,
 
-    // 逻辑立即数（2026-10-18 加）：rd = rs1 &/|/^ sximm16
-    //   不需要新 ALU 操作码 —— 复用现成的 OP_AND/OP_OR/OP_XOR，
-    //   第二操作数走 I 型的 sximm16 路径（微码 `i_exec`），所以每条
-    //   只有一行微码（mcode_srcs/0A-andi 等）。
-    //   ⚠ 立即数是 16 位**符号扩展**：andi 0xFF ✓，andi 0xFFFF 会变成 & -1。
     OPCODE_ANDI = 0x0A,
     OPCODE_ORI  = 0x0B,
     OPCODE_XORI = 0x0C,
@@ -135,17 +130,17 @@ typedef enum {
     OPCODE_COUNT
 } Opcode;
 
-// ========== 指令记录 ==========
+// 指令记录
 typedef struct {
     const char *name;
     InsnSemantics sem;
 } InsnRecord;
 
-// ========== 全局表 ==========
+// 全局表
 extern const InsnSemInfo g_insn_sem[INSN_SEM_COUNT];
 extern const InsnRecord g_insn_records[256];
 
-// ========== 指令格式联合体 ==========
+// 指令格式联合体
 typedef union {
     struct {
         uint8_t opcode;
@@ -201,14 +196,14 @@ typedef union {
     uint32_t u32;
 } instr_csr_t;
 
-// ========== 便捷宏 ==========
+// 便捷宏
 #define INSN_NAME(op)       (g_insn_records[op].name)
 #define INSN_SEM(op)        (g_insn_records[op].sem)
 #define INSN_FORMAT(op)     (g_insn_sem[INSN_SEM(op)].format)
 #define INSN_NUM_OPS(op)    (g_insn_sem[INSN_SEM(op)].num_operands)
 #define INSN_VALID(op)      (g_insn_records[op].name != NULL)
 
-// ========== 语义类型判断宏 ==========
+// 语义类型判断宏
 #define INSN_IS_ALU(op)     (INSN_SEM(op) == INSN_SEM_ALU_R || INSN_SEM(op) == INSN_SEM_ALU_I)
 #define INSN_IS_BRANCH(op)  (INSN_SEM(op) == INSN_SEM_BRANCH)
 #define INSN_IS_JUMP(op)    (INSN_SEM(op) == INSN_SEM_JUMP)
@@ -216,8 +211,7 @@ typedef union {
 #define INSN_IS_STORE(op)   (INSN_SEM(op) == INSN_SEM_STORE)
 
 
-
-// ========== 查找 API ==========
+// 查找 API
 
 static inline uint8_t mnemonic_to_opcode(const char *name) {
     for (int i = 0; i < 256; i++) {

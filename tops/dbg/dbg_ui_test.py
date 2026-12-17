@@ -61,7 +61,7 @@ WIN_ROWS, WIN_COLS = 24, 80
 TMP_HOME = None
 
 
-# ---------------------------------------------------------------- 探针
+# 探针
 def make_probes():
     os.makedirs(BUILD, exist_ok=True)
     os.makedirs(PROBE_DIR, exist_ok=True)
@@ -79,7 +79,7 @@ def drop_probes():
     shutil.rmtree(PROBE_DIR, ignore_errors=True)
 
 
-# ---------------------------------------------------------------- pty 驱动
+# pty 驱动
 def spawn():
     pid, fd = pty.fork()
     if pid == 0:                                  # 子进程
@@ -138,7 +138,7 @@ def reap(pid, timeout=3.0):
         pass
 
 
-# ---------------------------------------------------------------- 用例
+# 用例
 def case(name, keys, expect, forbid=(), verbose=False):
     """跑一个用例。keys 是逐次写进去的按键串；expect/forbid 是子串断言。"""
     pid, fd = spawn()
@@ -190,29 +190,29 @@ def main():
     make_probes()
     bad = 0
     try:
-        # ---- 命令名补全 --------------------------------------------------
+        # 命令名补全
         bad += not case("命令名: he<Tab>", ["he\t"], ["(dbg) help"], verbose=args.verbose)
 
-        # ---- 路径补全：单匹配 --------------------------------------------
+        # 路径补全：单匹配
         # 探针文件只在 build/ 下，所以补出来就证明真的按 build/ 去找了
         bad += not case("单匹配: l build/zz_tab_probe<Tab>",
                         ["l build/zz_tab_probe\t"],
                         ["l build/zz_tab_probe.hex"], verbose=args.verbose)
 
-        # ---- 路径补全：插入必须保留完整路径 ------------------------------
+        # 路径补全：插入必须保留完整路径
         # 这条是"不能图省事只返回 basename"的保险：只返回文件名的话，
         # 候选列表看着对，但插进去变成 `l bad.s`，命令就错了。
         bad += not case("插入保留完整路径: l build/zzprobe_dir/ba<Tab>",
                         ["l build/zzprobe_dir/ba\t"],
                         ["l build/zzprobe_dir/bad.s"], verbose=args.verbose)
 
-        # ---- 列表不带目录前缀（对齐 bash / gdb）--------------------------
+        # 列表不带目录前缀（对齐 bash / gdb）
         bad += not case("列表不带前缀: l build/zzprobe_dir/<Tab><Tab>",
                         ["l build/zzprobe_dir/\t\t"],
                         ["a.vvp", "b.vvp", "bad.s"],
                         forbid=["zzprobe_dir/a.vvp"], verbose=args.verbose)
 
-        # ---- 列的是该目录的内容，不是当前目录的 --------------------------
+        # 列的是该目录的内容，不是当前目录的
         # 反向断言 dbg_host.py：它只在 tops/dbg/（当前目录）里，不在 build/ 里。
         # 少了这条，"退化成列当前目录"也能假装通过。
         bad += not case("列的是 build/ 而非当前目录: l build/<Tab><Tab>",
@@ -220,15 +220,15 @@ def main():
                         ["zz_tab_probe.hex"],
                         forbid=["dbg_host.py"], verbose=args.verbose)
 
-        # ---- 目录补完自动带 '/' ------------------------------------------
+        # 目录补完自动带 '/'
         bad += not case("目录补完带 /: l b<Tab>", ["l b\t"], ["l build/"],
                         verbose=args.verbose)
 
-        # ---- 第二级相对路径 ----------------------------------------------
+        # 第二级相对路径
         bad += not case("第二级路径: l prog/le<Tab>", ["l prog/le\t"],
                         ["l prog/led_flow.s"], verbose=args.verbose)
 
-        # ---- 多个候选只补公共前缀，不许越界 -------------------------------
+        # 多个候选只补公共前缀，不许越界
         bad += not case("多候选不越界: l dbg<Tab>", ["l dbg\t"], ["l dbg"],
                         forbid=["dbg_host.py"], verbose=args.verbose)
     finally:

@@ -1,37 +1,10 @@
-/*=============================================================================
- * test_fat32_host.c -- 在 PC 上单测 fat32.h（不需要板子、不需要 SD 卡）
- *
- * ⚠ **这是给宿主机 gcc 的，别拿目标工具链（cproc/qbe）编它** —— 它用
- *   <stdio.h>、64 位文件偏移，那些东西板子上没有。
- *
- *   python3 devices/sd-spi/mk_testimg.py /tmp/fat32img
- *   gcc -Wall -Wextra -std=c11 -I devices/sd-spi \
- *       devices/sd-spi/test_fat32_host.c -o /tmp/test_fat32
- *   /tmp/test_fat32 /tmp/fat32img
- *
- * （或者一条 `bash devices/sd-spi/test_fat32.sh` 全干完。）
- *
- * 关键点
- * ------
- *   fat32.h 只依赖一个原语 `sd_read_block(blk, buf)`。真机上它在 sd_spi.h 里
- *   （走软 SPI），这里换成"从镜像文件读"—— 同一份 FAT 解析代码，两边跑。
- *   于是 BPB 偏移、簇号换算、目录项匹配、簇链跟随这些最容易写错又最难在板上
- *   看清的地方，可以在 PC 上一次跑完；上板只剩"SPI 通不通"这一个变数。
- *
- *   镜像由 mk_testimg.py 生成，其中 real.img 的几何**照抄真卡**（240MB 的 TF
- *   卡：卷在 2048、空分区表、1 扇区/簇、FAT 2x3749）。super.img 则专门覆盖
- *   一簇多扇区 + 碎片文件 + 大小不是簇整数倍 —— 这几种情况板上一时半会碰不到，
- *   而 fat32.h 的簇内偏移就是在那里最容易算错。
- *===========================================================================*/
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define FAT32_IMG_DIR_DEFAULT "/tmp/fat32img"
 
-/*----------------------------------------------------------------------------
- * 假原语：从镜像文件读一个 512 字节块
- *----------------------------------------------------------------------------*/
+/* 假原语：从镜像文件读一个 512 字节块 */
 static FILE *g_img = NULL;
 
 static int sd_read_block(unsigned int blk, unsigned char *buf)
@@ -48,9 +21,7 @@ static int sd_read_block(unsigned int blk, unsigned char *buf)
 
 #include "fat32.h"		/* 就是板上用的那一份，不是副本 */
 
-/*----------------------------------------------------------------------------
- * 断言
- *----------------------------------------------------------------------------*/
+/* 断言 */
 static int g_pass = 0, g_fail = 0;
 
 static void ck(int cond, const char *what)

@@ -1,20 +1,3 @@
-//=============================================================================
-// dbg_con_test.s —— 调试控制台（P3.5）的最小组件测试程序
-//
-// 用途：`make dbg-sim`（tbs/dbg-tb.v）把它流式下载进 RAM、RESET 之后，用
-// 0x04 CON 命令把字符收回来，逐字节比对 "Hi\n"。
-//
-// 它故意**链接真正的 devices/dbg-con/dbg_con.s**（不是自己内联一份），
-// 这样仿真同时验两件事：
-//   1. RTL 那条路：CPU 执行 csrrw 写 CSR 15 → DM 捞字符 → 主机能读到；
-//   2. 程序侧那 36 字节（9 条指令）的汇编原语（CSR 轮询 + 有界超时 + 写）真的能用。
-//
-// 汇编（由 Makefile 的 dbg_con_hex 规则做，注意**程序在前、helper 在后**：
-// 复位向量硬连线到 0，入口必须是镜像的第一个字）：
-//   tools/assembler/bin/myrisc32-none-abi-as \
-//       -i tops/dbg/prog/dbg_con_test.s -i devices/dbg-con/dbg_con.s \
-//       -o /tmp/dbg_con_prog.hex -f hex
-//=============================================================================
 	.org 0x0
 start:
 	li   a0, 0x48		// 'H'

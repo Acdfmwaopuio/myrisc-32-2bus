@@ -1,44 +1,17 @@
-//=============================================================================
-// devices/timers/hsbus_timer_pair-tb.v —— 【组件测试】hsbus_timer_pair 的单元测试
-//
-//   验证"**两个通道共用一个握手总线端口**"这件事本身，以及两个通道之间的隔离：
-//     * 地址映射：+0x00..+0x0C 通道 0 / +0x10..+0x1C 通道 1 / +0x20..+0x3C 空槽
-//     * 通道间隔离：写一个通道不碰另一个；一个通道跑/停/中断不影响另一个
-//     * 两通道**同时以不同周期**运行（各自 tick 间隔独立）
-//     * 一个通道做定时器、另一个做计数器**同时**工作（就是频率计的形状）
-//     * 空槽读 0、写忽略，绝不别名回通道 0
-//   单通道本身的语义（24 项）在 hsbus_timer-tb.v 里，这里不重复。
-//
-// ── 通道的 CTRL 位（与 hsbus_timer.v 一致）──
-//   [0]EN [1]MODE(0=单次,1=周期) [2]IE [3]SRC(1=外部边沿) [4]EDGE(1=下降沿)
-//
-// ── 用法 ──────────────────────────────────────────────────────────────────
-//   make timer_pair_tb     # 编译 + 跑 + 判 PASS/FAIL，退出码 0/1
-// 或手动：
-//   iverilog -g 2012 -s hsbus_timer_pair_tb -o /tmp/hs_pair.vvp \
-//            devices/timers/hsbus_timer.v devices/timers/hsbus_timer_pair.v \
-//            devices/timers/hsbus_timer_pair-tb.v
-//   vvp /tmp/hs_pair.vvp +vcd=/tmp/hsbus_timer_pair.vcd
-//
-// 输出：
-//   每条: "  PASS/FAIL  <name>  <说明>"
-//   汇总: "TIMERPAIR SUMMARY: <pass>/12 PASS, <fail> FAIL"
-//   结论: "TIMERPAIR RESULT: PASS" / "TIMERPAIR RESULT: FAIL (...)"
-//=============================================================================
 `timescale 1ns/1ps
 
 module hsbus_timer_pair_tb;
 
    localparam integer NCHK = 12;
 
-   // ---- 通道 0 的寄存器偏移 ----
+   // 通道 0 的寄存器偏移
    localparam [31:0] A0_CTRL = 32'h00, A0_LOAD = 32'h04,
                      A0_CNT  = 32'h08, A0_STAT = 32'h0C;
-   // ---- 通道 1 的寄存器偏移 ----
+   // 通道 1 的寄存器偏移
    localparam [31:0] A1_CTRL = 32'h10, A1_LOAD = 32'h14,
                      A1_CNT  = 32'h18, A1_STAT = 32'h1C;
 
-   // ---- 空槽 ----
+   // 空槽
    localparam [31:0] A_HOLE0 = 32'h20, A_HOLE1 = 32'h3C;
 
    localparam [4:0]  CTL_STOP      = 5'b00000,
@@ -69,9 +42,7 @@ module hsbus_timer_pair_tb;
                         .cnt_in0(cnt_in0), .cnt_in1(cnt_in1),
                         .irq0(irq0), .irq1(irq1), .tick0(tick0), .tick1(tick1));
 
-   //========================================================================
-   // 监视器：拍号 + 两个通道各自的 tick 事件
-   //========================================================================
+   /* 监视器：拍号 + 两个通道各自的 tick 事件 */
    integer cyc = 0;
    always @(posedge clk) cyc = cyc + 1;
 

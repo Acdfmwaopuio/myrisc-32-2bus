@@ -1,20 +1,4 @@
 #!/usr/bin/env bash
-#=============================================================================
-# run_repro.sh -- 「循环被中断提前打断」的最小复现（仿真版）
-#
-#   bash test-instr/autotest/run_repro.sh
-#
-# 它跑 threads/repro_sim.c（C 的 busy_wait + threads/kernel.s 的调度器），
-# 结果不走串口，由 repro_tb.v 直接从 RAM 里读。
-#
-# 和上板那份 threads/repro.c 是同一个内核问题的两条腿：
-#   上板量到「中断关着线性、中断一开就乱」，这个仿真给出**PC 轨迹**，
-#   用来定位到底是哪一步把执行流带偏的。
-#
-# 产物：
-#   build/repro_sim.log      控制台输出（R[] / g_snap[] / 判定）
-#   build/repro_trace.log    PC 轨迹：cyc,pc,opcode,isr_running,mpc,g_tick
-#=============================================================================
 set -u
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,20 +7,6 @@ ROOT="$(cd "$DIR/../.." && pwd)"
 BUILD="$DIR/build"
 mkdir -p "$BUILD"
 
-# ⚠ 两个仿真参数是**有约束的**，2026-11 才把原因钉下来（见下），别随手改小：
-#
-#   ① TICK_CYCLES 必须**明显大于**"中断进入 + ISR + iret"的总拍数。
-#      定时器是 `TIMER_EN|TIMER_PERIODIC|TIMER_IE`、周期 = TICK_CYCLES 拍，
-#      而 isr_trivial 本体实测 239 拍（15 条指令，一半是 lw/sw，每条 ≈12~15 拍）。
-#      原来默认 200 < 239：**ISR 还没退出来、定时器又到期了** —— iret 那一刻
-#      中断已经是 pending 的，于是前台每条指令都被打断一次（中断风暴）。
-#      症状：所有阶段读数全是 0、`D nop` 也跑不完，看着像"程序根本没跑"。
-#      → 现在取 1200（≈5x 余量）。哪天 RTL 又变慢把 ISR 顶过 1200，同样的
-#        症状会再来一次；调大这个值即可。
-#   ② NLOOP 决定总拍数，tb 的超时上限是 MAXC=700000（见 repro_tb.v）。
-#      调度器 ISR 开着时每圈 ≈1.5k 拍（两个线程各分一半 + 每次 tick 的现场
-#      存取），NLOOP=2000 要 3M+ 拍、必然超时（症状：D 过了、A/B/E 全 0）。
-#      → 现在取 300（总拍数 ≈445k），和 threads/README 里记录的实测对齐。
 SIM_DEFS="${SIM_DEFS:--DTICK_CYCLES=1200 -DNLOOP=300}"
 NLOOP="${NLOOP:-300}"
 

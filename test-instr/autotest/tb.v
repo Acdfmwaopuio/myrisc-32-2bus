@@ -1,29 +1,3 @@
-//=============================================================================
-// tb.v -- I/R 型指令微码回归测试台（配合 test_ir.asm）
-//
-// 用法：不要单独跑 vvp，用同目录的 run.sh（它会汇编 + 编译 + 从仓库根运行）。
-//   原因：mcode_ctrl_v2.v 用相对路径 ./data/mcode_init.hex 载入微码，
-//         vvp 必须从仓库根执行；run.sh 已经处理。
-//
-// 波形：导出到 +vcd= 指定的路径（run.sh 传 build/autotest.vcd）。
-//       只导关键信号（PC / 微码控制器 / IR / 译码 / ALU / 寄存器写口 / 总线），
-//       故意不导 64KB SRAM 和微码 BRAM，否则 VCD 会非常大。
-//
-// 工作方式（**不使用 sw/lw/分支**，避免未修改的指令干扰）：
-//   1. 上电前把 test_ir.asm 的 hex 预装进 SoC 的 virt_sram（先整块清零）。
-//   2. 释放复位，读**寄存器堆**：
-//        r15 == 0xAA（marker A）时抓 r3..r14（12 条结果）
-//        r15 == 0xBB（marker B）时抓 r3..r9 （7 条结果）
-//   3. 与 expected[] 比对。
-//
-// 输出：
-//   每条:  "  PASS  <name>  r<N> got=0x... [exp=0x...]"
-//   汇总:  "AUTOTEST SUMMARY: <pass>/19 PASS, <fail> FAIL"
-//   结论:  "AUTOTEST RESULT: PASS" 或 "AUTOTEST RESULT: FAIL (...)"
-//   IPC :  "=== IPC 统计 ..." 表（每指令类型的 CPI / IPC）
-//          加 +ipc_trace 逐条打印；run.sh 可透传：bash run.sh +ipc_trace
-//   run.sh 以退出码 0/1 反映结论。
-//=============================================================================
 `timescale 1ns/1ps
 
 module autotest_tb;
@@ -48,24 +22,6 @@ module autotest_tb;
    reg [8*24-1:0]  names    [0:N-1];
    reg [31:0]      got      [0:N-1];
 
-   //========================================================================
-   // IPC 统计（每指令类型）
-   //   边界判据**不能**用 tbs/cputb.v:10 的 req_ready && step==0 && opcode!=0：
-   //   等 ALU 的指令（mul/div）第一字就是 mc_wait_alu_done，mpc 原地保持，
-   //   于是 step 恒为 0，那个判据会在整个等待期每拍触发一次。
-   //   这里改用 get_instr_opcode —— 取指公操作最后一行(mpc==1)打出的寄存器
-   //   （2026-11 取指预取后 IF 就是 2 个字，见 mcode_srcs/00-0-ifetch-public-operate-nop）
-   //   脉冲，每取一条指令恰好一次。
-   //   注意边界那拍 pc.pointing 已经指向下一条（取指时就 +4 了），
-   //   所以本条的地址 = pc.pointing - 4。
-   //   相邻两次边界的拍数差 = 前一条指令的实际吞吐代价（含它自己的取指），
-   //   指令名直接从边界的 id.instruct 解出，不依赖 asm 的行序；
-   //   想加/换被测指令只管改 test_ir.asm，这里不用跟着改。
-   //
-   //   注意：lw/sw 现在也是固定拍数（宽 RAM 一次访问 2~3 拍），但它会随对齐/
-   //   访存宽度变化，本表仍不含；test_ir.asm 也刻意不使用访存/分支指令。
-   //   nop 是伪指令（编码为 addi r0,r0,0），单列一档，不混进 addi。
-   //========================================================================
    localparam [7:0] KEY_NOP = 8'hFF;      // nop 的单独档位
 
    integer    ipc_cyc [0:255];            // 每档累计拍数
@@ -171,7 +127,7 @@ module autotest_tb;
       end
    end
 
-   // ---- 期望值（必须与 test_ir.asm 一致）----
+   // 期望值（必须与 test_ir.asm 一致）
    initial begin
       names[0]="shli";  names[1]="srai";  names[2]="subi";  names[3]="muliu";
       names[4]="diviu"; names[5]="remiu"; names[6]="add";   names[7]="cmp";
@@ -200,7 +156,7 @@ module autotest_tb;
       expected[18] = 32'hFFFFFFF5;    // not   ~r1
    end
 
-   // ---- 波形导出（只导关键信号；不含 64KB SRAM / 微码 BRAM）----
+   // 波形导出（只导关键信号；不含 64KB SRAM / 微码 BRAM）
    initial begin
       if (!$value$plusargs("vcd=%s", vcdpath))
         vcdpath = "autotest.vcd";
@@ -226,7 +182,7 @@ module autotest_tb;
          autotest_tb.soc.cu.rf.wd);
    end
 
-   // ---- 预装程序：清零整块 RAM，再读入 hex ----
+   // 预装程序：清零整块 RAM，再读入 hex
    initial begin
       if (!$value$plusargs("hex=%s", hexpath))
         hexpath = "test_ir.hex";
@@ -240,7 +196,7 @@ module autotest_tb;
       rst = 0;
    end
 
-   // ---- 主流程 ----
+   // 主流程
    initial begin
       npass = 0;
       nfail = 0;
@@ -254,7 +210,7 @@ module autotest_tb;
       wait (rst == 0);
       ipc_en = 1;                    // 复位释放后开始记拍
 
-      // ---- Phase A：等 r15 == 0xAA，抓 r3..r14 ----
+      // Phase A：等 r15 == 0xAA，抓 r3..r14
       while ((soc.cu.rf.u_ram.mem[15] !== MARK_A) && (cyc < MAXC)) begin
          @(posedge clk);
          cyc = cyc + 1;
@@ -269,7 +225,7 @@ module autotest_tb;
         got[i] = soc.cu.rf.u_ram.mem[3 + i];
       $display("    marker A (r15=0x%08X) 出现在第 %0d 拍", soc.cu.rf.u_ram.mem[15], cyc);
 
-      // ---- Phase B：等 r15 == 0xBB，抓 r3..r9 ----
+      // Phase B：等 r15 == 0xBB，抓 r3..r9
       while ((soc.cu.rf.u_ram.mem[15] !== MARK_B) && (cyc < MAXC)) begin
          @(posedge clk);
          cyc = cyc + 1;
@@ -284,7 +240,7 @@ module autotest_tb;
         got[NPHA + i] = soc.cu.rf.u_ram.mem[3 + i];
       $display("    marker B (r15=0x%08X) 出现在第 %0d 拍", soc.cu.rf.u_ram.mem[15], cyc);
 
-      // ---- 比对 ----
+      // 比对
       for (i = 0; i < N; i = i + 1) begin
          rn = (i < NPHA) ? (3 + i) : (3 + (i - NPHA));
          if (got[i] === expected[i]) begin
@@ -303,7 +259,7 @@ module autotest_tb;
       else
         $display("AUTOTEST RESULT: FAIL (%0d/%0d 条不符)", nfail, N);
 
-      // ---- IPC 统计输出 ----
+      // IPC 统计输出
       //   拍到 marker B 为止；之后程序跑进全 0 区（等价 nop）不参与统计。
       //   平均 IPC = 指令条数 / 这些指令总共占用的拍数。
       ipc_en = 0;

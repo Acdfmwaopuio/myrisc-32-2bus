@@ -1,25 +1,3 @@
-# Tang Nano 20K —— legacy/uart 上板验证外壳
-#
-#   cd tops/uart-test && make          综合+布局布线+打包 (产物默认在 /tmp)
-#   cd tops/uart-test && make build_save=1    同上, 但产物落 build/ 留档
-#   make just_run                      下载到 SRAM（掉电即失）
-#   make flash                         烧到 Flash（掉电保留）
-#   make sim                           仿真自查外壳(不需要板子) -> PASS/FAIL
-#   make check                         iverilog 语法/连接检查
-#   make test                          用 host_test.py 走串口测试
-#   make extra_flags="-D CLK_13M5"     按 13.5 MHz 算波特率
-#
-# 为什么本文件自带规则、而不 include 根 Makefile
-# ----------------------------------------------
-#   根 Makefile 是 board_srcs = $(rtl_srcs) $(top_src), 而 rtl_srcs 里没有
-#   legacy/uart/。rtl_srcs 又是无条件赋值; 更麻烦的是
-#       $(synth_file): $(board_srcs) $(prog)
-#   这个依赖列表在**解析时**就展开了, 所以在 include 之后覆盖 board_srcs 只会
-#   改到配方里的那一份、改不到依赖, 会留下"改了 uart-tx.v 却不重建"的坑。
-#   与其在共享 Makefile 上开后门, 不如本目录自带规则, 边界清楚。
-#
-#   本设计只有两个源文件、且不例化 CPU, 所以根 Makefile 的 prog/main.hex
-#   那一套也用不上。
 
 ROOT := ../..
 

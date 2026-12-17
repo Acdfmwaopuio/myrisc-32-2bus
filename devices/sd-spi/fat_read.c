@@ -1,30 +1,3 @@
-/*=============================================================================
- * fat_read.c -- 从 TF 卡的 FAT32 里读一个文件打到串口
- *
- *   python3 tops/dbg/dbg_host.py --port /dev/ttyUSB2 \
- *       --prog devices/sd-spi/fat_read.c --no-run --no-verify
- *   用户串口 /dev/ttyUSB0 @115200（CH340），调试口 /dev/ttyUSB2（SIPEED if01）
- *
- * 现在它只是一层"壳"：真正的活都在两个库里
- * --------------------------------------------
- *   devices/soft-spi/soft_spi.h  软件 SPI 主机（GPIO 位翻转）
- *   devices/sd-spi/sd_spi.h      SD 卡 SPI 模式：命令帧、读块
- *   devices/sd-spi/fat32.h       FAT32 只读：挂载、找文件、跟簇链读
- *   devices/std-uart/uart.h      串口
- *
- * 之前这些全挤在这一个文件里（460 行），于是 bootloader 想复用就只能再抄一遍。
- * 拆开之后 bootloader 直接用同一份 sd_spi.h + fat32.h，这个程序退化成
- * "把库里发生的事打出来" —— 它的价值变成了**诊断台**：
- * 卡/接线/BPB 有任何异常，先跑它，每一步的原始值都在下面。
- *
- * 顺带，fat32.h 是可以脱离硬件单测的（它只依赖 sd_read_block 一个原语）：
- *   bash devices/sd-spi/test_fat32.sh
- *
- * 接线：板载 TF 卡槽 -> GPIO P1（完整映射见 sd_pins.h）
- *       P1[0]=pin83=SCK  P1[1]=pin82=MOSI  P1[2]=pin84=MISO  P1[3]=pin81=CS
- *       ⚠ SCK 必须上拉（准双向口写 1 = 高阻；卡槽 CLK 板上没有上拉，dbg.cst 里
- *         gpio1[0] 已 PULL_MODE=UP，其余几根靠板上 10K）
- *===========================================================================*/
 
 #define SOSPI_DLY      0
 
@@ -46,7 +19,7 @@ static void dump_prefix(unsigned char *p, int n)
 	}
 }
 
-/* ---- 卡：初始化 + 库看到的每一步原始值 ---- */
+/* 卡：初始化 + 库看到的每一步原始值 */
 static int card_up(void)
 {
 	uart_puts("[card] SPI 引脚 MISO=P1[2]/pin84 MOSI=P1[1]/pin82 SCK=P1[0]/pin83 CS=P1[3]/pin81\r\n");
@@ -85,7 +58,7 @@ int main(void)
 	if (!card_up())
 		goto done;
 
-	/* ---- 挂载 ---- */
+	/* 挂载 */
 	if (!fat32_mount()) {
 		uart_puts("[bpb ] !! 挂载失败：没在 LBA 0 / 分区表 / 2048 找到能认的 FAT32 引导扇区\r\n");
 		goto done;
@@ -105,10 +78,6 @@ int main(void)
 	uart_puts("  HiddSec="); uart_dec(fs_hidd);
 	uart_puts("\r\n");
 
-	/* ---- 列一遍根目录 ----
-	 * 这一步不是装饰：**"文件明明拷进卡里了，为什么找不到"** 十次有九次
-	 * 是短名不对（比如卡上叫 MAIN.EXE 而程序找的是 MAIN.BIN，或者工具
-	 * 写成了长文件名 MAIN.EXE.TXT）。把目录项原样打出来，一眼就能看出来。 */
 	uart_puts("[root] 根目录（短名 / 属性 / 首簇 / 大小）:\r\n");
 	fat32_root_reset();
 	while (fat32_root_next(&e)) {
@@ -128,7 +97,7 @@ int main(void)
 		uart_puts("\r\n");
 	}
 
-	/* ---- 找文件 ---- */
+	/* 找文件 */
 	if (!fat32_open(WANT_FILE)) {
 		uart_puts("[root] !! 根目录里没有 " WANT_FILE "\r\n");
 		goto done;
@@ -139,7 +108,7 @@ int main(void)
 	uart_puts(" 大小="); uart_dec(size);
 	uart_puts(" 字节\r\n");
 
-	/* ---- 逐块读出来打串口 ---- */
+	/* 逐块读出来打串口 */
 	uart_puts("[file] 内容:\r\n----8<----\r\n");
 	while ((n = fat32_read(buf, sizeof buf)) > 0) {
 		unsigned int i;

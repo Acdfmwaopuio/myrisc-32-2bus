@@ -14,11 +14,11 @@ class DebugGUI:
         self.vvp = None
         self.out_q = queue.Queue()
 
-        # --- 输出区 ---
+        # 输出区
         self.log_area = scrolledtext.ScrolledText(root, font=("Consolas", 10), height=25)
         self.log_area.pack(fill=tk.BOTH, expand=True)
 
-        # --- 输入区 ---
+        # 输入区
         inp_frame = tk.Frame(root)
         inp_frame.pack(fill=tk.X)
         self.cmd = tk.Entry(inp_frame, font=("Consolas", 11))
@@ -26,7 +26,7 @@ class DebugGUI:
         self.cmd.bind("<Return>", self.send_cmd)
         tk.Button(inp_frame, text="Send", command=self.send_cmd).pack(side=tk.RIGHT)
 
-        # --- 快捷按钮 ---
+        # 快捷按钮
         btn_frame = tk.Frame(root)
         btn_frame.pack(fill=tk.X)
         for label, cmd in [("⏭ s", "s"), ("⏭ n", "n"), ("▶ r", "r"), ("🔃 rs", "rs"),

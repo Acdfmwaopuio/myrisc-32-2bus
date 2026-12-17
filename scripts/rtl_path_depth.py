@@ -1,104 +1,4 @@
 #!/usr/bin/env python3
-# rtl_path_depth.py —— **不综合**地找出 RTL 里最长的组合路径
-#
-# 用法（一条命令；本脚本自己完成全部展开，可在仓库任意目录执行）
-# ----
-#   python3 scripts/rtl_path_depth.py                     # = make full 的配置，top10
-#   python3 scripts/rtl_path_depth.py --topN 10 --brief   # 一行一条，只想要长度
-#   python3 scripts/rtl_path_depth.py --topN 20 --full    # 带完整算子链
-#   python3 scripts/rtl_path_depth.py --build full bus_pipe_flag=
-#                                                         # 换配置：源清单照样自动取
-#   python3 scripts/rtl_path_depth.py --from 'dm\.con_ready' --to 'dm\.(s_cur|tx_data)'
-#                                                         # 量"某个源头自己的锥有多深"
-#   python3 scripts/rtl_path_depth.py --tree 已有.tree.json  # 复用现成展开结果
-#
-#   省略 --tree 时本脚本自己完成展开：
-#     1) 在 tops/dbg 下跑 `make -n <目标...>`（**dry-run，不综合**），从 yosys 那一行
-#        取 -D 开关、-I 目录、源文件清单和顶层模块名；
-#     2) 让 Verilator 展开成 AST（只做 parse/elaborate/inline/优化，**不综合、不映射
-#        工艺、不做时序分析**）；
-#     3) 挑 `*_deadAllScoped.tree.json` 里编号最小的那棵 —— 内联+死代码消除之后、
-#        **调度之前**的扁平网表，本脚本的标定就基于它。
-#
-#   --from / --to 都是正则：--from 只让匹配的寄存器当路径起点，--to 只保留匹配的终点。
-#   **--from 是量"新功能有没有埋长路"的关键**：排行对每个终点只留最长的一条，某个源头
-#   自己的锥只要被同终点的旧长路盖住就永远排不上来，必须单独点名。
-#
-#   ⚠ 本脚本给 Verilator 加 `-Wno-ASSIGNIN`：alu.v 的 clk/rst 曾经写成 `inout`，
-#     Verilator 会当成"给输入口赋值"直接 %Error 中止（2026-10-20 已由人改成 input）。
-#     保留这个开关当兜底：SoC 里还有 gpio/SDRAM 等 inout 端口，别让端口方向的 wart
-#     再把展开整个卡死 —— 分析只看组合路径，跟 inout 的驱动方向无关。
-#
-# 它给出什么 / 不给出什么
-# ----------------------
-#   给出：按估算"LUT 级数"排序的最长**寄存器到寄存器**组合路径，以及每条路径
-#         的完整算子链（每个算子带 RTL 文件:行）。
-#   不给：ns / fmax。那是综合与布线的事，本脚本不碰（见 AGENTS.md 第 1 条）。
-#
-# 代价模型是**估算**，绝对值偏保守（字级建模、不做位展开、存储器读按 mux 树
-# 估），请当成"排序依据"，不要当 ns 用。真正可信的是路径的**走向**。
-#
-# 几个已经踩过、又在这里修掉的坑（改之前先看这里）
-# ------------------------------------------------
-#   1) `always @(posedge clk) if (ce) alu_res = alu_res_comb;` —— 时钟块里的
-#      **阻塞**赋值仍然是寄存器。当成组合会把 alu_res -> 地址 -> 设备回读 ->
-#      总线 -> ALU 连成一个不存在的环。（cpu_2bus_ver.v:325）
-#   2) if/else-if 链、三目链、case 的分支是**互斥**的，综合出来是一级并行 mux，
-#      不是 N 级级联。逐层 +1 会把 ALU 那个 16 路 case 算成 8 级。
-#   3) mux 的 select 和 data 是**并行**的（取 max），不是串行（相加）。
-#   4) 同一个条件语句在 Verilator lowering 后可能被嵌套复制好几份，
-#      按 RTL 位置去重，否则 mux 级数重复计入。
-#   5) `sel = 0; sel[X] = 1` 这种**部分位写入**读到自己时不算依赖（各 bit 独立），
-#      否则会造出假自环 + 假的长链。
-#
-# 2026-10-09 校准：两个系统性偏差（改动都在这两个方向上）
-# ------------------------------------------------
-#   起因：这个脚本把 nextpnr 报的**真瓶颈排到了 #23**，据此做的优化决策全错。
-#   对完 nextpnr 的输出，偏差正好是两个：
-#
-#   A) **不区分时钟沿** —— 原来只判断"是不是时钟块"，把 POS/NEG 扔了。
-#      FPGA 里跨沿路径只有**半个周期**预算：
-#          同沿 pos->pos / neg->neg : T
-#          跨沿 pos->neg / neg->pos : T/2   → 等效 2 倍延迟
-#      漏掉它，所有跨沿路径被系统性低估一半。
-#      实测：nextpnr 的真临界路径是
-#          soc.cu.mc.mpc(neg) -> soc.dm.rm_cnt/rm_code -> soc.dm.stop_reason(pos)
-#      8.08 ns，1/(2×8.08ns) = 61.85 MHz，与 nextpnr 输出逐位吻合。
-#      现在每条路径都标出 [起点沿▸终点沿]，并按 ×2 折算成"等效整周期深度"。
-#      `--no-edge` 可关掉，用于 A/B 对照。
-#
-#      ⚠ 罚必须**在路径搜索里面**生效，不能"先求全局最长路、再看它的起点属于
-#        哪个沿"：跨沿的**短**路径完全可能比同沿的长路径更紧。所以每个终点分
-#        两桶各自独立求最长（同沿桶 / 跨沿桶），再取
-#            eff = max( d_同沿 , 2 × d_跨沿 )
-#        用 Analyzer._src_blocked 把不属于本桶的起点屏蔽掉。
-#
-#   B) **把可结合/交换的线性链按每节点一级算** —— 综合器对 &/|/^ 建的是
-#      **平衡树**（N 个叶子 → ceil(log2 N) 级），与 AST 怎么嵌套无关。
-#      Verilator 的 Dfg 会把 `case` 的互斥分支合并成一串线性 OR，于是 14 路
-#      操作数总线 mux 被算成 8 级以上，长期霸占榜首。见 assoc_leaves()。
-#
-#   两个偏差的量化效果（同一棵树，-DDBG -DBUS_PIPE -DUSE_MULDIV -DUSE_USART）：
-#      终点                校准前   校准后
-#      cu_iret_addr         24       21（同沿）
-#      slice0/1.state       23       19（同沿）
-#      bctl.p_mem           12       11（同沿，第 16 位）
-#      dm.s_cur / tx_data   23       14 → 跨沿，等效 28 → **#1/#2**
-#      dm.stop_reason       11（#23） 8  → 跨沿，等效 16 → #10
-#
-#   顺带修掉的三个真 bug（都会让"起点"认不出来，进而让 A) 失效）：
-#     * explain_var/explain_arr 原来先塞一个"变量自己当源"的默认值，再靠
-#       `b > best[0]` 去顶 —— 被屏蔽的驱动深度很负，永远顶不掉那个 0，
-#       于是变量把自己报成源，屏蔽形同虚设。改成从 None 起、只由驱动决定。
-#     * ARRAYSEL 主干用的是 `if b > base`，路径**直接从一个寄存器出发**时
-#       b == base == 0，带源名字的那条链会被丢掉。
-#     * explain 的 memo 原来只按节点 id 做键，而 src_allow 是逐终点变的，
-#       结果会跨终点泄漏。现在键里带上 src_allow。
-#
-# 与综合结果的交叉验证：tops/dbg/build/pnr_uart_muldiv.log 里有一条 nextpnr 的
-# 真临界路径（soc.cu.alu_res -> ram_win_adapter -> dma -> rf.regs mux -> ALU ->
-# 乘法 product_low），本脚本对当前默认构建给出的头名同样穿过
-# CPU 总线 mux → ALU → 调试状态口 → DM，方向一致。
 
 """
 rtl_path_depth.py --- 不综合，找 FPGA 设计里最长的组合路径。
@@ -120,7 +20,7 @@ rtl_path_depth.py --- 不综合，找 FPGA 设计里最长的组合路径。
 import json, sys, math, argparse, collections
 import os, re, glob, shlex, shutil, subprocess, tempfile
 
-# ---------------------------------------------------------------- 代价模型
+# 代价模型
 def _reduce_levels(n):
     """n 个部分结果做规约（与/或）需要几级 LUT4。"""
     if n <= 1:
@@ -218,7 +118,7 @@ class Analyzer:
         self.clk_actives = []
         self._collect()
 
-    # ---------------- AST 工具 ----------------
+    # AST 工具
     def _build_index(self, n):
         if isinstance(n, dict):
             a = n.get('addr')
@@ -325,7 +225,7 @@ class Analyzer:
         except Exception:
             return None
 
-    # ---------------- 收集赋值 ----------------
+    # 收集赋值
     def _collect(self):
         # AST 在这阶段是「作用域树」：MODULE.stmtsp -> TOPSCOPE.scopep -> SCOPE.blocksp
         # -> ACTIVE.stmtsp -> ALWAYS/IF/... 与其手工跟着作用域走，不如把 ACTIVE
@@ -543,34 +443,12 @@ class Analyzer:
         if not names:
             return
         is_arr = self.lhs_is_array_elem(lhs)
-        # 时序 vs 组合 —— 这里有个坑：
-        #   `always @(posedge clk) if (ce) alu_res = alu_res_comb;` 用的是**阻塞**
-        #   赋值，但 alu_res 仍然是寄存器（cpu_2bus_ver.v:325）。若把它当组合，
-        #   整条 alu_res -> 地址 -> 设备回读 -> 总线 -> ALU 的链会连成一个假环。
-        #   所以：**时钟块里的赋值一律算寄存器**，只有函数/任务内联出来的
-        #   __Vfunc_/__Vtask_ 临时量例外（它们是喂给触发器的纯组合逻辑）。
-        # ⚠ 守卫条件对**时序**赋值同样重要，必须一起算出来（见下面 sequential 分支）。
-        #   原来是只在组合分支里算的，等于把时钟块的 if/case 条件整个丢掉。
         terms, tail = self._ctx_terms(ctx)
         for nm in names:
             is_tmp = nm.startswith('__Vfunc_') or nm.startswith('__Vtask_')
             sequential = clocked and (stmt.get('type') == 'ASSIGNDLY' or not is_tmp)
             if sequential:
                 self.seq_vars.add(nm)
-                # ⚠⚠ 守卫条件必须跟着终点一起记（2026-10-09，第三次校准）
-                # ------------------------------------------------------------
-                #   `always @(posedge clk) if (c) q <= d;` 综合出来不是"d 进 q"，
-                #   而是 **q 带一个 CE 脚 = c**。所以进 q 的时序路径是
-                #         max( d 的路径 , c 的路径 )
-                #   —— 这正是 yosys 的 opt_dff 系列会做的事。
-                #
-                #   原来这里只记 rhs、把 ctx 丢了，于是"D 很短但 enable 很长"的
-                #   寄存器深度被算成 ≈0。nextpnr 前后报过的**三条**真临界路径
-                #   全都栽在这上面：
-                #       soc.cu.pc.data.CE        （分支条件折进 PC 使能）
-                #       soc.dm.stop_reason       （dbg_mpc != mpc_prev 等条件）
-                #       soc.cu.au.div_unit.quotient.CE（除法器的收商条件）
-                #   修复后它们才会第一次出现在排行里。
                 self.seq_endpoints.append((nm, rhs, True, stmt, edge, terms, tail))
                 if edge:
                     self.seq_edge[nm] = edge
@@ -585,7 +463,7 @@ class Analyzer:
                 else:
                     self.cond_delay.setdefault(nm, []).append(rec)
 
-    # ---------------- 表达式深度（用于不动点迭代） ----------------
+    # 表达式深度（用于不动点迭代）
     def expr_depth(self, n, memo=None, ign=None):
         if memo is None:
             memo = {}
@@ -653,7 +531,7 @@ class Analyzer:
         memo[key] = d
         return d
 
-    # ---------------- 不动点 ----------------
+    # 不动点
     def solve(self, max_iter=1500, verbose=False):
         self.cdepth = collections.defaultdict(int)
         self.arr_depth = collections.defaultdict(int)
@@ -687,7 +565,7 @@ class Analyzer:
               f" topN 排行用的是 explain() 的简单路径，不受影响。", file=sys.stderr)
         return max_iter
 
-    # ---------------- 路径重建 ----------------
+    # 路径重建
     @staticmethod
     def _mk(kind, label, loc, d):
         return (kind, label, loc, d)
@@ -696,11 +574,6 @@ class Analyzer:
         cands = [c for c in cands if c]
         if not cands:
             return 0, ()
-        # 排序键：**先要有起点，再看深度，最后看链路长度**。
-        #   * 没有起点的候选是"纯常量喂出来的逻辑"，它压根不是一条时序路径
-        #     （没有发射寄存器就没有 setup 关系），必须先淘汰 —— 否则它会把
-        #     被 _src_blocked 屏蔽掉的源"顶掉"，让分桶失效；
-        #   * 深度相同时取链路更长的，保住源名字（launch_reg 靠它认时钟沿）。
         return max(cands, key=lambda x: (_has_src(x[1]), x[0], len(x[1])))
 
     def explain(self, n, stack=None, memo=None, ign=None):
@@ -842,10 +715,6 @@ class Analyzer:
                 return _BLOCKED, ()
             return 0, (self._mk('src', name, '', 0),)
         stack.add(name)
-        # ⚠ 起点**不能**先塞一个"变量自己当源"再靠 `b > best[0]` 去顶它：
-        #   被 _src_blocked 屏蔽掉的驱动深度是 _BLOCKED（很负），永远顶不掉
-        #   那个 0 —— 于是变量会把自己报成源，屏蔽形同虚设，跨沿分桶失效。
-        #   必须从 None 起，只由驱动决定；驱动链都没留下名字时才用变量名兜底。
         best = None
         for terms, tail, rhs, d_ign in drv:
             b, c = self.explain(rhs, stack, memo, d_ign)
@@ -873,10 +742,6 @@ class Analyzer:
                 return _BLOCKED, ()
             return 0, (self._mk('src', name + '[..]', '', 0),)
         stack.add(key)
-        # ⚠ 起点**不能**先塞一个"变量自己当源"再靠 `b > best[0]` 去顶它：
-        #   被 _src_blocked 屏蔽掉的驱动深度是 _BLOCKED（很负），永远顶不掉
-        #   那个 0 —— 于是变量会把自己报成源，屏蔽形同虚设，跨沿分桶失效。
-        #   必须从 None 起，只由驱动决定；驱动链都没留下名字时才用变量名兜底。
         best = None
         for terms, tail, rhs, d_ign in drv:
             b, c = self.explain(rhs, stack, memo, d_ign)
@@ -919,7 +784,7 @@ class Analyzer:
         import os
         return f'{os.path.normpath(os.path.join("tops/dbg", fn))}:{rest}'
 
-    # ---------------- 排行 ----------------
+    # 排行
     def launch_reg(self, chain):
         """链路里第一个"是寄存器"的变量 —— 它是这条路径的发射端。
         链路第 0 元素就是最深处的源（见文件头 _mk 的说明），所以从头扫。"""
@@ -954,11 +819,6 @@ class Analyzer:
                 self.src_allow = {cap, None}     # 同沿寄存器 + 沿未知的输入口
             d, chain = self.explain_drv(rhs, terms, tail, memo_same)
             cross = False
-            # ⚠ "有没有起点"必须在**选桶的时候**判，不能等选完再判：
-            #   源全被屏蔽时，纯常量喂出来的逻辑照样能把各级算子累加出一个很大的
-            #   深度（实测跨沿桶能给出 21 而链里一个 src 都没有）。先按 `2*d2 > d1`
-            #   选桶、再查 src，就会把这个假深度选中、然后清零，把同沿桶那条**真的**
-            #   21 级路径一起丢掉。
             if not _has_src(chain):
                 d, chain = 0, ()
             if edge_penalty and cap:
@@ -990,7 +850,7 @@ class Analyzer:
         return out
 
 
-# ---------------------------------------------------------------- 自动展开
+# 自动展开
 # **不综合**：`make -n` 只做 dry-run（打印命令、不执行），从 yosys 那一行取事实；
 # Verilator 只做 parse/elaborate/inline/优化。全程不碰 yosys/nextpnr/gowin_pack。
 def _make_plan(mdir, make_args):

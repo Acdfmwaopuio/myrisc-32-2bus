@@ -1,14 +1,3 @@
-// .mo 目标文件的读写。
-//
-// 写：严格 JSON —— 无注释、无尾逗号、键加引号、地址一律写成 "0x.." 字符串。
-//     这样机器生成的 .mo 能被 Python 的 json.loads 直接读，主机侧工具免费可用。
-// 读：接受宽松写法（注释、0x 字面量、尾逗号、无引号键、单引号），让手写的
-//     .mo 舒服。
-//
-// 这里不引通用 JSON 解析器：嵌套深度是固定的 4 层（对象 → sections 数组 →
-// 段对象 → bytes/relocs 数组），schema 完全已知。JSON 的词法本来就是正则的，
-// 所以词法层是个状态机；语法层每层一个函数，读起来和 schema 一一对应，
-// 报错也能精确到"哪个段的哪一项"。
 #include "object.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,7 +6,7 @@
 #define MO_MAGIC   "MYR32O"
 #define MO_VERSION 1
 
-// ==================== 词法 ====================
+// 词法
 typedef enum {
     JT_EOF, JT_LBRACE, JT_RBRACE, JT_LBRACK, JT_RBRACK,
     JT_COLON, JT_COMMA, JT_STRING, JT_NUMBER, JT_IDENT
@@ -251,7 +240,7 @@ static bool jskip_value(JLex *L) {
     return false;
 }
 
-// ==================== 写出 ====================
+// 写出
 static const char *reloc_name(RelocType t) {
     switch (t) {
         case REL_PCREL16: return "PCREL16";
@@ -373,7 +362,7 @@ bool object_write(const ObjFile *obj, const char *path, const char *src_file) {
     return true;
 }
 
-// ==================== 读入 ====================
+// 读入
 typedef struct {
     uint32_t at;
     uint8_t *bytes;

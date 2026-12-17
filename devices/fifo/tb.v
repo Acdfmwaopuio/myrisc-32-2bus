@@ -1,22 +1,3 @@
-//=====================================================================
-// tb.v —— devices/fifo/fifo_ctrl.v 的测试台（顶层模块名 fifo_ctrl_tb）
-//
-// 编译运行（在 devices/fifo/ 下）：
-//   iverilog -g2012 -s fifo_ctrl_tb -o /tmp/fifo_tb.vvp \
-//            fifo_ctrl.v dual_port_mem.v tb.v
-//   vvp /tmp/fifo_tb.vvp            # 波形写到 /tmp/fifo_ctrl_tb.vcd
-//
-// 被测契约：
-//   * 指针 11bit（queue_head/queue_tail）+ 2048 深存储器 → 可用容量 2047，
-//     head==tail 为空、head==tail+1 为满（浪费 1 格）
-//   * 复位后空；满时写忽略、空时读忽略；读请求后 1 个时钟 rdata 有效
-//   * 先入先出顺序正确，指针能跨 2047 -> 0 回绕
-//   * 未满时同一拍 push+pop 都生效
-//   * 谁读谁写由 queue_head/queue_tail 的注释与 dualport_mem 的端口连接约定，
-//     本 TB 只按行为判：写进去的数据必须按先入先出顺序读出来，标志与记分板
-//     一致。（dut.queue_head/queue_tail 只用来打诊断信息，白盒引用的写法与
-//     tbs/usart-ctrl-tb.v 里的 uc.req_done 一致。）
-//=====================================================================
 `timescale 1ns/1ps
 
 module fifo_ctrl_tb;
@@ -33,7 +14,7 @@ module fifo_ctrl_tb;
 
    always #5 clk = ~clk;
 
-   // ---- 记分板 ----
+   // 记分板
    reg  [7:0] exp_q [0:CAP-1];
    integer    cnt = 0, widx = 0, ridx = 0;
    integer    checks = 0, errors = 0, shown = 0, i;

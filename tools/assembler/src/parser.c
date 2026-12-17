@@ -18,7 +18,7 @@ typedef struct {
     bool global;
 } SymMark;
 
-// ========== Parser 状态 ==========
+// Parser 状态
 typedef struct {
     Token *tokens;
     size_t pos;
@@ -37,7 +37,7 @@ typedef struct {
     bool oom;               // 分配失败置位，由 pass 结束后统一检查
 } Parser;
 
-// ========== Token 流操作 ==========
+// Token 流操作
 static Token *current_token(Parser *p) {
     if (p->pos >= p->count) return NULL;
     return &p->tokens[p->pos];
@@ -66,7 +66,7 @@ static bool expect(Parser *p, TokenType type) {
     return true;
 }
 
-// ========== 解析寄存器 ==========
+// 解析寄存器
 static bool parse_reg(Parser *p, uint8_t *reg) {
     Token *tok = current_token(p);
     if (!tok || tok->type != TOK_IDENT) return false;
@@ -94,7 +94,7 @@ static bool parse_reg(Parser *p, uint8_t *reg) {
     return true;
 }
 
-// ========== 解析操作数类型 ==========
+// 解析操作数类型
 typedef enum {
     OP_IMM,
     OP_LABEL,
@@ -107,12 +107,6 @@ typedef struct {
     int32_t addend;      // 仅 OP_LABEL 有效，来自 `label + N`
 } Operand;
 
-// 标签后面可选的 `+ N` 后缀 —— 目前唯一的重定位 addend 来源（见 object.h）。
-//
-// 有意只支持"一个非负立即数"这一种形状：`label - 4`、`label + label`、
-// `label + 4 + 8` 都不认。C 编译器生成 `&obj[N]` 只需要这一种，多出来的语法
-// 既没有测试覆盖也没有真实用户，不如让它报语法错而不是悄悄算错。
-// 没写后缀是正常情况（返回 addend=0）。
 static bool parse_addend(Parser *p, int32_t *addend, size_t line) {
     *addend = 0;
 
@@ -164,7 +158,7 @@ static bool parse_operand(Parser *p, Operand *op) {
     }
 }
 
-// ========== 当前写入位置 ==========
+// 当前写入位置
 // 段切换：先把本段游标存回去，再载入目标段的游标。
 // 基址为 0 的单段程序永远不会走到这里，所以对现有程序是零影响。
 static void switch_section(Parser *p, SecId id) {
@@ -173,10 +167,6 @@ static void switch_section(Parser *p, SecId id) {
     p->pc = p->obj.secs[id].cursor;
 }
 
-// 两趟扫描开始时的初始化。
-// keep_size：pass2 必须**保留** pass1 量出来的 size —— 段基址就是靠它算的
-// （assign_bases 在 ldcore_link 里，跑在 pass2 之后）。清零它会让所有段基址
-// 变成 0，单段程序看不出来，跨段就全错。
 static void sections_reset(Parser *p, bool keep_size) {
     for (int i = 0; i < SEC_COUNT; i++) {
         p->obj.secs[i].cursor = 0;
@@ -196,7 +186,7 @@ static void section_bump_size(Parser *p) {
 
 // 段内偏移 → 字节下标在 object.c 的 section_index_of()
 
-// ========== 可见性标记 ==========
+// 可见性标记
 static bool mark_add(Parser *p, const char *name, bool global) {
     if (p->nmark == p->capmark) {
         size_t ncap = p->capmark ? p->capmark * 2 : 16;
@@ -233,11 +223,6 @@ static bool marks_apply(Parser *p) {
     return true;
 }
 
-// ========== 字节发射辅助函数 ==========
-// 写进"当前段"的缓冲，按需倍增。分配失败时不逐个调用点判 bool —— 那样 14 处
-// emit_byte 会把编码逻辑淹没在错误处理里 —— 而是置 oom 停写，pass 结束后统一
-// 检查一次。理由：OOM 一旦发生，整个 pass 的结果已经作废，中途多写几个字节
-// 毫无意义。
 static void emit_byte(Parser *p, uint8_t val) {
     Section *s = &p->obj.secs[p->current_section];
     if (s->count == s->cap) {
@@ -260,12 +245,6 @@ static void emit_byte(Parser *p, uint8_t val) {
     p->pc++;
 }
 
-// ========== 重定位发射 ==========
-// 断点就是当前段的字节下标（s->count），因为语义处理器是在 emit_byte() 之前
-// 被调用的。立即数位置留 0 当占位，由 ldcore_link() 回填。
-//
-// addend 由 `label + N` 语法给出（parse_addend()），链接器按 (S + addend) 算
-// 目标地址 —— 这是常量下标访问全局数组（`&obj[N]`）能编译正确的前提。
 static bool emit_reloc(Parser *p, RelocType type, const char *sym,
                        int32_t addend, size_t line) {
     Section *s = &p->obj.secs[p->current_section];
@@ -287,9 +266,9 @@ static bool emit_reloc(Parser *p, RelocType type, const char *sym,
     return true;
 }
 
-// ========== 编码指令 - 使用结构体位域 ==========
+// 编码指令 - 使用结构体位域
 
-// ----- I-type 编码 -----
+// I-type 编码
 static uint32_t encode_i_type(uint8_t opcode, uint8_t rd, uint8_t rs1, int16_t imm) {
     instr_i_t instr = {0};
     instr.fields.opcode = opcode;
@@ -299,7 +278,7 @@ static uint32_t encode_i_type(uint8_t opcode, uint8_t rd, uint8_t rs1, int16_t i
     return instr.u32;
 }
 
-// ----- R-type 编码 -----
+// R-type 编码
 static uint32_t encode_r_type(uint8_t opcode, uint8_t rd, uint8_t rs1, uint8_t rs2) {
     instr_r_t instr = {0};
     instr.fields.opcode = opcode;
@@ -309,7 +288,7 @@ static uint32_t encode_r_type(uint8_t opcode, uint8_t rd, uint8_t rs1, uint8_t r
     return instr.u32;
 }
 
-// ----- SW-type 编码 - 使用结构体位域 -----
+// SW-type 编码 - 使用结构体位域
 static uint32_t encode_sw_type(uint8_t opcode, uint8_t rs1, uint8_t rs2, int16_t imm) {
     instr_sw_t instr = {0};
     instr.fields.opcode = opcode;
@@ -320,10 +299,10 @@ static uint32_t encode_sw_type(uint8_t opcode, uint8_t rs1, uint8_t rs2, int16_t
     return instr.u32;
 }
 
-// ========== 语义处理器函数类型 ==========
+// 语义处理器函数类型
 typedef bool (*SemHandler)(Parser *p, uint8_t opcode, uint32_t *instr, size_t line);
 
-// ========== 语义处理器实现 ==========
+// 语义处理器实现
 // 零操作数指令：nop, iret
 static bool handle_sem_zero(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
     (void)line; (void)p;
@@ -366,16 +345,6 @@ static bool handle_sem_alu_r(Parser *p, uint8_t opcode, uint32_t *instr, size_t 
     return true;
 }
 
-// 16 位立即数范围校验（有符号）。
-//
-// 历史：这几个入口以前都是 `(int16_t)tok->value.imm_val` 直接强转，
-// 越界值会被**静默截断**，而且截断后还按 16 位符号扩展：
-//     li  r7, 65535   -> addi r7, r0, -1      （0xFFFF -> -1，掩码失效）
-//     li  r9, 70000   -> addi r9, r0, 4464    （只留低 16 位）
-//     lw  r1, r2, 65536 -> 偏移变成 0
-// 汇编"成功"、运行结果不对，且不会有任何提示 —— 这类 bug 最难查。
-// 现在直接报错；合法写法是 -32768..32767（想表达 0x8000..0xFFFF 的位模式
-// 请写负数：本机 ISA 的立即数是符号扩展的，写 -1 而不是 0xFFFF）。
 static bool check_imm16(int64_t v, size_t line) {
     if (v < -32768 || v > 32767) {
         fprintf(stderr,
@@ -425,10 +394,6 @@ static bool handle_sem_alu_i(Parser *p, uint8_t opcode, uint32_t *instr, size_t 
             lbl = token_label(tok);
             advance(p);
             if (!parse_addend(p, &add, line)) return false;
-            /* @ = PC 相对。绝大多数指令这里是 16 位 PC 相对偏移（PCREL16）；
-               只有 **addi** 例外 —— 它是 `auipc rd, @sym` 的低位那一半，
-               重定位要相对**上一条** auipc 的地址算（见 object.h 的
-               REL_PCREL_LO12 与 ldcore.c 的硬校验）。 */
             if (opcode == OPCODE_ADDI) {
                 if (!emit_reloc(p, REL_PCREL_LO12, lbl, add, line)) return false;
             } else {
@@ -471,11 +436,6 @@ static bool handle_sem_alu_i(Parser *p, uint8_t opcode, uint32_t *instr, size_t 
     return true;
 }
 
-// ========== 解析内存操作数的偏移量 ==========
-// 支持三种写法：
-//   imm      立即数
-//   @label   相对当前 PC 的偏移
-//   label    标签；lo12_labels=true 时取低 12 位（配 lui+addi），否则取绝对地址
 static bool parse_offset(Parser *p, int16_t *imm, bool lo12_labels, size_t line) {
     Token *tok = current_token(p);
 
@@ -756,20 +716,6 @@ static bool handle_sem_lui(Parser *p, uint8_t opcode, uint32_t *instr, size_t li
     return true;
 }
 
-// AUIPC 指令: `auipc rd, imm20` 或 `auipc rd, @label` — 2 操作数
-// 编码: opcode[7:0] | rd[11:8] | uimm20[31:12]   ← 和 lui **逐位同形**
-// 语义: rd = CUR_PC + (uimm20 << 12)
-//
-// ⚠ 为什么单开一个语义类型，而不是复用 INSN_SEM_LUI：
-//   lui 的标签路径发的是 REL_HI20（**绝对**地址），而 ldcore 回填 REL_HI20 时
-//   会施加 +0x800 补偿（配 lui+addi 那对用的，见 ldcore.c 里 REL_HI20 那支）。
-//   auipc 是 **PC 相对**，套上那个补偿每个符号都会偏 0x800 —— 而且不报错，
-//   只是跑飞。所以这里单开一支，标签走新加的 REL_PCREL_HI20。
-//
-// 标签形式必须配一条 `addi rd, rd, @同样的符号` 才构成完整地址（低位在那边，
-// 见 REL_PCREL_LO12 与 handle_sem_alu_i 的 TOK_AT 分支）：
-//     auipc r5, @sym        # 高 20 位
-//     addi  r5, r5, @sym    # 低 12 位，**必须紧挨着上一行**
 static bool handle_sem_auipc(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
     uint8_t rd;
     if (!parse_reg(p, &rd)) {
@@ -814,7 +760,7 @@ static bool handle_sem_auipc(Parser *p, uint8_t opcode, uint32_t *instr, size_t 
     return true;
 }
 
-// ----- CSR 家族编码：opcode | rd[11:8] | rs1[15:12] | rs2[19:16] | off12[31:20] -----
+// CSR 家族编码：opcode | rd[11:8] | rs1[15:12] | rs2[19:16] | off12[31:20]
 static uint32_t encode_csr(uint8_t opcode, uint8_t rd, uint8_t rs1,
                            uint8_t rs2, int16_t off) {
     instr_csr_t instr = {0};
@@ -840,12 +786,6 @@ static bool parse_csr_off(Parser *p, int16_t *off, size_t line) {
     return true;
 }
 
-// csrr rd, rs2, offset —— 读 CSR：rd = csr[R[rs2] + sext12(offset)]
-//
-// CSR 号不是立即数，而是算出来的（和 addi/lw/sw 同一套 `rs2 + offset` 寻址）。
-//   `rs2 = r0` 时 R[0] 恒 0，就退化成"纯立即数号"，所以不需要单独的立即数变体。
-// 对应的 rtl 是两个字：先算号存 data_temp[0]，再从 CSR 读口取数 —— 见
-//   mcode_srcs/52-csrr 与 rtl-design/cpu_2bus_ver.v 的「CSR 文件」。
 static bool handle_sem_csrr(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
     uint8_t rd, rs2;
     int16_t off;
@@ -872,13 +812,6 @@ static bool handle_sem_csrr(Parser *p, uint8_t opcode, uint32_t *instr, size_t l
     return true;
 }
 
-// csrrw rd, rs1, rs2, offset —— 读写 CSR：
-//     rd                            = csr[R[rs2] + sext12(offset)]
-//     csr[R[rs2] + sext12(offset)]  = R[rs1]
-//
-// `rd == rs1` 时对 CTX 构成一次**原子交换**：写进 rd 的值落在写口地址
-//   {旧 ctx, rd} 上（BSRAM 在时钟沿上采到的是沿前的地址），而 ctx 取的是
-//   旧组的 R[rs1]。见 mcode_srcs/53-csrrw。
 static bool handle_sem_csrrw(Parser *p, uint8_t opcode, uint32_t *instr, size_t line) {
     uint8_t rd, rs1, rs2;
     int16_t off;
@@ -913,7 +846,7 @@ static bool handle_sem_csrrw(Parser *p, uint8_t opcode, uint32_t *instr, size_t 
     return true;
 }
 
-// ========== 分发表：根据语义类型路由到对应处理器 =========
+// 分发表：根据语义类型路由到对应处理器
 static const SemHandler g_sem_handlers[INSN_SEM_COUNT] = {
     [INSN_SEM_NONE]   = NULL,        // 未定义
     [INSN_SEM_ALU_R]  = handle_sem_alu_r,
@@ -930,7 +863,7 @@ static const SemHandler g_sem_handlers[INSN_SEM_COUNT] = {
     [INSN_SEM_CSRRW]  = handle_sem_csrrw,
 };
 
-// ========== 解析指令 ==========
+// 解析指令
 static bool parse_instruction(Parser *p, uint32_t *instr) {
     Token *tok = current_token(p);
     if (!tok || tok->type != TOK_INSN) return false;
@@ -968,10 +901,6 @@ static bool parse_instruction(Parser *p, uint32_t *instr) {
     return true;
 }
 
-// 数值型数据伪指令的宽度（字节）。不是这四个之一返回 0。
-//   .byte=1  .short=2  .word=4  .quad=8
-// 两个 pass 共用，免得 pass1 的 pc 跟踪和 pass2 的实际发射对不上 ——
-// 那会让后面所有符号的地址整体偏移。
 static int data_width(TokenType t) {
     switch (t) {
     case TOK_BYTE:  return 1;
@@ -982,13 +911,6 @@ static int data_width(TokenType t) {
     }
 }
 
-// 数据伪指令里的符号操作数（`.quad sym`）现在**明确不支持**：它是数据段里的
-// **绝对**地址，要它工作得先给汇编器加数据段重定位（patch_field 目前硬要求
-// 回填点是一条指令），而且它和"位置无关"是矛盾的 —— 真实 RISC-V 靠动态装载器
-// 搬 .data.rel.ro 修它，我们没有装载器。
-//
-// 所以这里**硬报错**而不是静默产 0：`char *tbl[] = {"a"}` 这类写法汇编期就
-// 拦住，比运行期读到一个野指针好查得多。
 static bool data_sym_error(Token *t, size_t line) {
     fprintf(stderr,
             "错误：行 %zu —— 数据伪指令里不能写符号（如 `.quad sym`）：\n"
@@ -1000,7 +922,7 @@ static bool data_sym_error(Token *t, size_t line) {
     return false;
 }
 
-// ========== 第一趟扫描：收集符号 ==========
+// 第一趟扫描：收集符号
 static bool pass1_collect_symbols(Parser *p) {
     p->pos = 0;
     sections_reset(p, false);   // pass1 负责量各段 size
@@ -1032,16 +954,6 @@ static bool pass1_collect_symbols(Parser *p) {
                     advance(p);
                     advance(p);
                 } else if (tok->lexeme[0] == '.') {
-                    /* 未知的 .directive —— **必须硬报错，不能静默跳过**。
-                     *
-                     * 这里原来是 `advance(p)` 悄悄放过，于是"不认识"的伪指令
-                     * 连它的操作数一起被丢掉：`.quad sym` / `.quad 123` 一个
-                     * 字节都不发，后面的符号直接顶上来 —— 不是"值是 0"，是
-                     * **布局错乱**，而且汇编/链接全程无提示。（qbe 给 long long
-                     * 全局量和"文件作用域初始化指针"发的就是 .quad。）
-                     *
-                     * 要支持一条新伪指令，就在 lexer.c 的 .directive 分支表里
-                     * 认下来，再在这里加对应分支；**不要**退回静默跳过。 */
                     fprintf(stderr,
                             "错误：不认识的伪指令 '%s' (行 %zu)\n"
                             "      能认的见 lexer.c 里 '.xxx' 那张分支表；"
@@ -1076,13 +988,6 @@ static bool pass1_collect_symbols(Parser *p) {
                             Token *n2 = peek_token(p, 1);
                             if (n2 && n2->type == TOK_COLON) break;
                         }
-                        // 遇到**任何伪指令**也停止（不只是数据伪指令）
-                        //   ⚠ 这里原来是 `>= TOK_DATA && <= TOK_ALIGN`，
-                        //     漏掉了 TOK_ALIGN 之后的 TOK_BALIGN / TOK_END /
-                        //     TOK_GLOBL / TOK_LOCAL —— 它们会被当成上一条指令的
-                        //     操作数吃掉。最典型的是 `nop` 下一行的 `.globl foo`，
-                        //     foo 静默变成 LOCAL，跨 .o 链接才报"未定义符号"。
-                        //     区间定义见 lexer.h 的 IS_DIRECTIVE()。
                         if (IS_DIRECTIVE(tok->type)) break;
                         advance(p);
                     }
@@ -1090,10 +995,6 @@ static bool pass1_collect_symbols(Parser *p) {
                 break;
             }
             
-            // 数值型数据伪指令：pass1 只跟踪 pc
-            // ⚠ 这段必须和 pass2 的同名分支**逐字对应**（同样的操作数形式、
-            //   同样的宽度）—— 差一点 pass1 量出来的段长就是错的，后面所有
-            //   符号地址整体偏移。
             case TOK_BYTE:
             case TOK_SHORT:
             case TOK_WORD:
@@ -1103,10 +1004,6 @@ static bool pass1_collect_symbols(Parser *p) {
                 advance(p);
                 for (;;) {
                     Token *t = current_token(p);
-                    // 符号/标签操作数（`.quad sym`）**必须在这里就报掉**：
-                    // 不报的话那个 token 会留在流里，被本 pass 的语句循环
-                    // 当成"未知指令" —— 报出来的原因和位置都对不上。
-                    // 缺操作数那种情况留给 pass2 报。
                     if (t && t->type != TOK_IMM &&
                         (t->type == TOK_IDENT || t->type == TOK_ERROR ||
                          t->type == TOK_AT))
@@ -1214,7 +1111,7 @@ static bool pass1_collect_symbols(Parser *p) {
     return true;
 }
 
-// ========== 第二趟扫描：生成代码 ==========
+// 第二趟扫描：生成代码
 static bool pass2_generate_code(Parser *p) {
     p->pos = 0;
     sections_reset(p, true);    // 保留 pass1 量出的 size
@@ -1269,10 +1166,6 @@ static bool pass2_generate_code(Parser *p) {
                 break;
             }
             
-            // 数据伪指令
-            // 数值型数据伪指令：真正发字节
-            // ⚠ 必须和 pass1 的同名分支逐字对应（同样的操作数形式与宽度），
-            //   否则 pass1 量出的段长和这里实际发的不一致，符号地址整体偏移。
             case TOK_BYTE:
             case TOK_SHORT:
             case TOK_WORD:
@@ -1383,7 +1276,7 @@ static bool pass2_generate_code(Parser *p) {
     return true;
 }
 
-// ========== 主入口 ==========
+// 主入口
 // 编译一个源文件成内存对象；失败返回 NULL（错误已打印）。
 // main.c 的多输入模式就是对每个输入调一次，再统一 ldcore_link。
 ObjFile *parser_compile(const char *input_path) {
@@ -1422,10 +1315,6 @@ ObjFile *parser_compile(const char *input_path) {
     Lexer lex;
     lexer_init(&lex, src);
     
-    // token 数组动态增长。上界用"源字符数"当断言而不是随手定一个数：每个
-    // token 至少吃掉一个字符，所以 token 数超过字符数只可能是词法器没有
-    // 前进（内部错误）—— 据此报错，而不是像原来那样靠 8192 这个魔数兜底
-    // （那个上限一超就静默截断 token 流）
     size_t src_len = strlen(src);
     size_t token_cap = 1024;
     Token *tokens = malloc(sizeof(Token) * token_cap);
@@ -1537,5 +1426,5 @@ int parser_file(const char *input_path, const char *output_path, OutputFormat fo
     return ok ? 0 : -1;
 }
 
-// ========== 测试主函数 ==========
+// 测试主函数
 

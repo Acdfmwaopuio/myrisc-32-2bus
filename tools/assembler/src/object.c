@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-// ========== 符号表 ==========
+// 符号表
 // 动态数组。原来 entries[MAX_SYMBOLS] 是定长 1024 —— 多文件链接必然超。
 void symtab_init(SymbolTable *st) {
     st->entries = NULL;
@@ -81,7 +81,7 @@ bool section_index_of(const Section *s, uint32_t off, size_t *idx) {
     return false;
 }
 
-// ========== 内存 ==========
+// 内存
 void sections_free(ObjFile *obj) {
     for (int i = 0; i < SEC_COUNT; i++) {
         free(obj->secs[i].bytes);
@@ -112,10 +112,6 @@ void obj_file_free(ObjFile *obj) {
     free(obj);
 }
 
-// ========== 镜像写出 ==========
-// 从 parser.c 搬过来的：as 和 ld 都要用，所以它属于公共层而不是汇编器。
-// 稀疏输出：只在地址不连续处插 @ADDR，所以 .org 0x80000000 这种布局不需要
-// 分配一整块缓冲区。
 bool image_write_hex(const Image *img, const char *path) {
     FILE *out = fopen(path, "w");
     if (!out) {

@@ -35,49 +35,49 @@ echo "========================================="
 echo "  测试用例"
 echo "========================================="
 
-# ---- test 1: help ----
+# test 1: help
 echo ""
 echo "--- [1] help ---"
 echo "help" > "$FIFO"
 sleep 0.3
 
-# ---- test 2: cycle ----
+# test 2: cycle
 echo ""
 echo "--- [2] cycle=10 ---"
 echo "cycle=10" > "$FIFO"
 sleep 0.3
 
-# ---- test 3: exec (single step) ----
+# test 3: exec (single step)
 echo ""
 echo "--- [3] exec=1 (execute 1 inst, expect PC → 0x0004) ---"
 echo "exec=1" > "$FIFO"
 sleep 0.3
 
-# ---- test 4: exec=2 (advance further) ----
+# test 4: exec=2 (advance further)
 echo ""
 echo "--- [4] exec=2 (execute 2 more, expect PC → 0x000C) ---"
 echo "exec=2" > "$FIFO"
 sleep 0.3
 
-# ---- test 5: jmp to=0x20 ----
+# test 5: jmp to=0x20
 echo ""
 echo "--- [5] jmp to=0x20 (run until PC=0x20) ---"
 echo "jmp to=0x20" > "$FIFO"
 sleep 0.5
 
-# ---- test 6: dump reg ----
+# test 6: dump reg
 echo ""
 echo "--- [6] dump reg ---"
 echo "dump reg" > "$FIFO"
 sleep 0.3
 
-# ---- test 7: dump mem ----
+# test 7: dump mem
 echo ""
 echo "--- [7] dump mem addr=0 cnt=4 ---"
 echo "dump mem addr=0 cnt=4" > "$FIFO"
 sleep 0.3
 
-# ---- test 8: write reg + dump single reg ----
+# test 8: write reg + dump single reg
 echo ""
 echo "--- [8] write reg idx=5 val=0xDEAD + dump reg idx=5 ---"
 echo "write reg idx=5 val=57005" > "$FIFO"
@@ -85,7 +85,7 @@ sleep 0.2
 echo "dump reg idx=5" > "$FIFO"
 sleep 0.2
 
-# ---- test 9: breakpoint ----
+# test 9: breakpoint
 echo ""
 echo "--- [9] break set 12 + break list ---"
 echo "break set 12" > "$FIFO"
@@ -93,7 +93,7 @@ sleep 0.2
 echo "break list" > "$FIFO"
 sleep 0.2
 
-# ---- test 10: reset + re-check ----
+# test 10: reset + re-check
 echo ""
 echo "--- [10] reset + dump reg ---"
 echo "reset" > "$FIFO"
@@ -101,7 +101,7 @@ sleep 0.5
 echo "dump reg" > "$FIFO"
 sleep 0.3
 
-# ---- test 11: quit ----
+# test 11: quit
 echo ""
 echo "--- [11] quit ---"
 echo "quit" > "$FIFO"

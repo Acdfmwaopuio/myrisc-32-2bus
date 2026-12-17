@@ -1,20 +1,4 @@
 #!/usr/bin/env bash
-#=============================================================================
-# run_dma.sh -- dma_ctrl（DMA 控制器原型）的组件级回归入口
-#
-#   bash test-instr/autotest/run_dma.sh
-#
-# 编译并运行 dma_tb：
-#   * 被测：rtl-design/dma_ctrl.v
-#   * 真实从机：rtl-design/wide_ram.v + ram_win_adapter.v（内存，窗口语义）
-#               devices/gpio_reg.v（虚拟 GPIO 的真设备）
-#   * 不需要 CPU / 微码 / 汇编器，也不碰 soc_v2 / 北桥 / 内存图
-#
-# -D sim 是给 wide_ram 的：它在 initial 里清零，否则没写过的字读到 x。
-# （dma_tb 自己也会清一遍，这里是双保险。）
-#
-# 退出码：0 = DMA RESULT: PASS；1 = 编译错误/有失败/超时
-#=============================================================================
 set -u
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

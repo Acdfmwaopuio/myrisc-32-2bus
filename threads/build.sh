@@ -1,31 +1,4 @@
 #!/usr/bin/env bash
-#=============================================================================
-# threads/build.sh —— 把一个 C 程序 + 一个汇编侧 .s 编成上板镜像
-#
-#   bash threads/build.sh                            # 默认：blink2.c + kernel.s
-#   NAME=repro ASM="threads/kernel.s threads/repro_probe.s" bash threads/build.sh
-#                                                    # 换程序（C=threads/repro.c）
-#   CFLAGS="-DTICK_CYCLES=200" bash threads/build.sh  # 仿真参数（压时间）
-#   OUT=/tmp/x.hex bash threads/build.sh              # 换产物路径
-#
-# 产物：threads/build/<NAME>.hex（字节级 hex，可直接喂 dbg_host.py --prog）
-#
-# 上板：
-#   python3 tops/dbg/dbg_host.py --prog threads/build/blink2.hex --secs 30
-#   —— 走主机下载（HALT -> BURST_W -> RESET），**不需要重新综合**。
-#
-# 为什么这里要自己走 ld，而不是像 tops/dbg/prog/*.c 那样直接扔给 --prog
-# ----------------------------------------------------------------------
-#   dbg_host.py 的 compile_c() 只处理**单个 .c**（cproc -> qbe -> 汇编器，
-#   没有 ld 这一步）。本程序是"C 一个 .o + 手写汇编一个 .o"，必须链接两个
-#   目标文件，所以这里自己走完工具链、把 .hex 交给 --prog。
-#   —— 这正是本仓库刚修好的那条路径：qbe 后端原来给函数标签不发 .globl，
-#      跨 .mo 链接会报"未定义符号"。
-#
-# ⚠ 链接顺序：含 _start 的那个 .o 必须排第一。`_start` 已经标了 .globl，
-#   那是解决**符号解析**的；**布局**仍由 ld 按命令行顺序排段决定，而复位
-#   向量硬连线到 0。
-#=============================================================================
 set -u
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -45,7 +18,7 @@ CRT0="$CC/qbe-1.2/myrisc32/crt0.s"
 AS="$ROOT/tools/assembler/bin/myrisc32-none-abi-as"
 LD="$ROOT/tools/assembler/bin/myrisc32-none-abi-ld"
 
-# ---- 工具链自动重编：改了源码不重编，测的就是旧二进制 ----
+# 工具链自动重编：改了源码不重编，测的就是旧二进制
 make -s -C "$CC/qbe-1.2" >/dev/null || {
   echo "!! qbe 构建失败，先跑 make -C tools/cproc-qbe-cc/qbe-1.2 看错误" >&2; exit 1; }
 make -s -C "$ROOT/tools/assembler" >/dev/null || {

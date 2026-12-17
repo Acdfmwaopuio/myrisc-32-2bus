@@ -39,10 +39,6 @@ module uart_tx
 	  0: begin if(req_valid)
 	    if(req_we)
 	      case(req_addr) 
-		// 我把请求启动和写入数据放在一起，
-		// 是为了可以写入数据后使用寄存器的自增命令
-		// 然后sw一次马上发起发送请求
-		// 写入待发送数据
 		0: begin data <= req_wdata[7:0]; status <= 10; end
 		1: if(req_wdata == 1) 
 		  begin status <= 1; req_start <= 1; end

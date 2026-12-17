@@ -5,7 +5,7 @@
 #include <string.h>
 #include <ctype.h>
 
-// ========== 内部上下文 ==========
+// 内部上下文
 
 typedef struct {
     PpMacroTable *macros;    // 共享宏表
@@ -20,7 +20,7 @@ typedef struct {
     int line_num;            // 当前行号（调试用）
 } PpContext;
 
-// ========== 工具函数 ==========
+// 工具函数
 
 static void get_dir(const char *filepath, char *dir, size_t dir_size) {
     const char *slash = strrchr(filepath, '/');
@@ -47,7 +47,7 @@ static void trim_trailing(char *line) {
         line[--len] = '\0';
 }
 
-// ========== 输出缓冲 ==========
+// 输出缓冲
 
 static void out_putc(PpContext *ctx, char c) {
     if (ctx->output_len + 2 > ctx->output_cap) {
@@ -66,7 +66,7 @@ static void out_line(PpContext *ctx, const char *line) {
     out_putc(ctx, '\n');
 }
 
-// ========== 宏表操作 ==========
+// 宏表操作
 
 static PpMacro *macro_find(PpContext *ctx, const char *name) {
     for (size_t i = 0; i < ctx->macros->count; i++) {
@@ -113,7 +113,7 @@ static void macro_undef(PpContext *ctx, const char *name) {
     }
 }
 
-// ========== 条件栈 ==========
+// 条件栈
 
 static bool is_active(PpContext *ctx) {
     if (ctx->cond.depth == 0) return true;
@@ -140,7 +140,7 @@ static void cond_pop(PpContext *ctx) {
     ctx->cond.depth--;
 }
 
-// ========== 伪指令展开 ==========
+// 伪指令展开
 
 typedef struct {
     const char *name;
@@ -153,62 +153,11 @@ typedef struct {
 static const PseudoEntry pseudo_table[] = {
     {"mv",    "addi $r, $r, 0"},
     {"li",    "addi $r, r0, $i"},
-    // la rd, label —— 把 label 的地址装进 rd，**PC 相对（PIC）**。
-    //
-    // 展开成 auipc + addi 一对（与手写完全一致）：
-    //     auipc rd, @label      # REL_PCREL_HI20：高 20 位（相对本条指令）
-    //     addi  rd, rd, @label  # REL_PCREL_LO12：低 12 位（相对上一条 auipc）
-    //     rd = label（任意地址，且代码本身位置无关）
-    //
-    // ⚠ 这是**位置无关**的取址方式，符号地址（全局量、函数指针）走这条；
-    //   `@label` 在本汇编器里就是"PC 相对"的记号。两条必须相邻 —— 模板保证
-    //   了这一点（手写这对时链接器会硬校验，见 ldcore.c 的 REL_PCREL_LO12）。
-    //
-    // ⚠ 要**绝对地址**（位置相关，只该用在写死的绝对地址上，比如必须固定
-    //   在某个物理地址的东西）用 lla，不要用 la。
-    //
-    // 模板里 rd/label 各用两次，所以用带序号的 $r0 / $l1。
     {"la",    "auipc $r0, @$l1\naddi $r0, $r0, @$l1"},
-    // lla rd, label —— 把 label 的**32 位绝对地址**装进 rd（位置相关）。
-    //
-    // 展开成 lui + addi 一对：
-    //     lui  rd, label        # REL_HI20：高 20 位，链接期补 +0x800 后 >>12
-    //     addi rd, rd, label    # REL_LO12：低 12 位，有符号
-    //     rd = label（链接期焊死在链接基址上）
-    //
-    // ⚠ 只该用在"本来就是固定绝对地址"的场合（例如必须按物理地址访问的
-    //   东西、或刻意把地址钉死在链接基址）。镜像换个加载地址后，这里的
-    //   地址不会跟着变 —— 本项目的北桥对未译码地址"静默成功"，症状是数据
-    //   悄悄不对而不是崩，所以符号地址请用 la（PIC）。
-    //
-    // ⚠ 标签**不写 @**：@ 是 PC 相对记号，lla 要的是绝对地址。写
-    //   `lla rd, @sym` 会被展开成 `lui rd, @sym`，由 lui 的解析直接报错。
     {"lla",   "lui $r0, $l1\naddi $r0, $r0, $l1"},
     {"ret",   "jalr r0, r1, 0"},
     {"jr",    "jalr r0, $r, 0"},
-    // ⚠ `call` 必须展开成 **PC 相对** 的 `jal`，不能是 `jalr ra, r0, @target`。
-    //   起因：`@label` 的重定位是 REL_PCREL16（值 = S − P，见 ldcore.c
-    //   apply_relocations），而 `jalr rd, rs1, imm` 的语义是 `PC = rs1 + imm`
-    //   —— 基址是**寄存器**，不是 PC。两者拼在一起就退化成
-    //       PC = r0 + (target − 本条地址) = target − 本条地址
-    //   于是只要调用点不在地址 0 就必然跳错。实测：`call` 在 0x44、子程序在
-    //   0x80 时编码成 `jalr r1, r0, 60`，PC 跳到 0x3C；而子程序在 0x80 前一条
-    //   恰好是空指令时，它会"顺着掉进"子程序，看起来像是对的 —— 这种错最难查。
-    //   `jal` 才是 `PC = PC + imm`，@label 本来就是为它和陈旧的分支指令准备的。
-    //   （想要 32 位任意地址可达的调用得上 lui+addi+jalr 三条并占用一个临时
-    //     寄存器；jal 的 ±32K 由链接器硬报错兜底，不会静默跑飞，够用。）
-    //   注：C 工具链（QBE 的 myrisc32 后端 emit.c）一直发的就是 `jal ra, r0, @sym`。
     {"call",  "jal r1, r0, @$l"},
-    // `j` = 无条件跳转，不写链接寄存器。**rd 和 rs1 都必须钉死成 r0**，
-    //   理由和上面 `call` 那条是同一个，而且这里更容易踩：
-    //   本机的 `jal` 语义是 `PC = past_pc + simm32 + R[rs1]`（见
-    //   tools/mcode_processor/mcode_srcs/2F-jal 的三拍），所以
-    //       jal rd, r0, @label   -> 纯 PC 相对        ✅
-    //       jal rd, rX, @label   -> PC 相对 + 寄存器偏移 ⚠ 和 `jalr` 同类陷阱
-    //   模板里 rs1 写死 r0 之后：占位符只剩一个 `$l`，`j t0, label` 会被
-    //   pseudo_tmpl_ops 直接挡掉，那个形态就**写不出来**。
-    //   另外它完全无副作用：rd=r0 的写在 regf 里被丢掉（we_int 判 wa != 0），
-    //   rs1=r0 读出来恒 0 —— 比 `call` 干净（`call` 必然踩掉 ra）。
     {"j",     "jal r0, r0, @$l"},
     {"beqz",  "beq $r, r0, @$l"},
     {"bnez",  "bneq $r, r0, @$l"},
@@ -216,31 +165,11 @@ static const PseudoEntry pseudo_table[] = {
     {"pop",   "lw $r, r2, 0\naddi r2, r2, 4"},
     {"not",   "nor $r, $r, r0"},
 
-    // ---- CSR 家族的可读别名 ----
-    //   纯文本展开：不占 opcode、不占微码、不动 rtl。CTX = CSR 0，
-    //   语义见 rtl-design/cpu_2bus_ver.v 的「CSR 文件」与 doc/OPCODES.md。
-    //
-    //   ⚠ 旧版 `swctx rs1, simm`（`ctx = R[rs1] + simm`）的**偏移形式没了**：
-    //     `csrrw` 的 12 位立即数槽被 CSR **号**占了，写值那一侧没有 `+simm`
-    //     寻址。而"先 addi 再 swctx"需要一个临时寄存器 —— 伪指令悄悄改掉一个
-    //     通用寄存器是不可接受的，所以宁可不提供、让汇编器直接报错，也不要
-    //     一个会静默破坏调用者寄存器的别名。
-    //     真需要偏移就手写：`addi rT, rX, k` 然后 `swctx rT`。
     {"swctx",  "csrrw r0, $r, r0, 0"},   // ctx ← R[rX]（旧号丢弃）
     {"xchctx", "csrrw $r, $r, r0, 0"},   // 旧 ctx → rX，ctx ← R[rX]；写同名 = 原子交换
     {"rdctx",  "csrr $r, r0, 0"},        // rX ← ctx
 };
 
-// 模板要几个操作数 = 模板里用到的**最大操作数序号 + 1**。
-//   用来在展开**之前**挡住"多给了操作数"：模板引擎是"每遇到一个占位符就取
-//   下一个操作数"，多出来的**默默丢掉** —— 于是 `mv r1, r2, r3` 会变成
-//   `addi r1, r2, 0`、`swctx r1, 5` 会变成"切到 R[1]"并丢掉 5。
-//   这类"少干了一件事却看不出来"的错最难查，所以在这里硬报。
-//
-// 占位符两种写法：
-//   $r/$i/$l        -> 按出现顺序取：第 1 个占位符取第 0 个操作数，依此类推
-//   $r0/$l1/...     -> 显式取第 N 个操作数（同一个操作数可以重复用）
-// 两种可以混用；显式序号的占位符**不**推进顺序计数器。
 static int pseudo_tmpl_ops(const char *tmpl) {
     int seq = 0, max_idx = -1;
     for (const char *p = tmpl; *p; p++)
@@ -413,7 +342,7 @@ static bool pseudo_expand(PpContext *ctx, const char *line) {
     return false; // 不是伪指令
 }
 
-// ========== 宏替换 ==========
+// 宏替换
 
 static void substitute_line(PpContext *ctx, const char *line) {
     // Token 式宏替换：逐字扫描，遇到完整的宏名才替换
@@ -453,7 +382,7 @@ static void substitute_line(PpContext *ctx, const char *line) {
     out_line(ctx, result);
 }
 
-// ========== 指令处理 ==========
+// 指令处理
 
 // 从引号中提取路径：#"foo.asm" → foo.asm
 static void extract_include_path(const char *line, char *path, size_t path_size) {
@@ -467,7 +396,7 @@ static void extract_include_path(const char *line, char *path, size_t path_size)
     path[len] = '\0';
 }
 
-// ========== 注释剥离 ==========
+// 注释剥离
 
 static char *strip_comments(const char *src) {
     // 返回新分配的内存，注释替换为空格
@@ -753,7 +682,7 @@ static void pp_process_source(PpContext *ctx, const char *src, const char *displ
     free(clean);
 }
 
-// ========== 公共 API ==========
+// 公共 API
 
 void preprocessor_run(const char *filepath, const char *src, PreprocessorResult *result) {
     PpMacroTable macrotab = {0};

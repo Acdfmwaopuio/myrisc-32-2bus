@@ -1,9 +1,3 @@
-// JALR 测试 - 仅测试汇编编码
-// jalr rd, rs1, imm16  → 编码: I-type {opcode, rd, rs1, imm}
-// 伪指令:
-//   ret    = jalr r0, r1, 0
-//   jr rs  = jalr r0, rs, 0
-//   call @t = jalr r1, r0, @t
 
 .org 0x0000
 

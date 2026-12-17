@@ -39,7 +39,7 @@ static bool current_failed = false;
     } \
 } while(0)
 
-// ========== 测试用例 ==========
+// 测试用例
 
 TEST(test_opcode_enum) {
     // 测试 opcode 枚举值
@@ -254,7 +254,7 @@ TEST(test_csr) {
     ASSERT(w == 0x00500152u, "csrr r1, r0, 5 的编码");
 }
 
-// ========== 主函数 ==========
+// 主函数
 
 int main(void) {
     printf("=== 指令注册表单元测试（语义类型分离） ===\n\n");

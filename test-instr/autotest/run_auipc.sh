@@ -1,31 +1,4 @@
 #!/usr/bin/env bash
-#=============================================================================
-# run_auipc.sh -- 【auipc 取的是本条指令的地址】一键入口
-#
-#   bash test-instr/autotest/run_auipc.sh
-#
-# 与 run_iret_branch.sh 同一套流程，换成 auipc.asm + auipc_tb.v：
-#   1. 汇编 auipc.asm
-#   2. iverilog 编译 auipc_tb.v + rtl-design/*.v（-D test -D USE_MULDIV）
-#   3. 从仓库根运行 vvp（微码 ./data/*.hex 是相对路径，必须在根目录跑）
-#
-# 这条测试盯的是 09-auipc 微码里的 `abus_sel_past_pc`（bus 13 = 本条指令地址）。
-# 写成 `abus_sel_pc`（bus 4 = 下一条取指地址）照样能编译、大部分程序也看不出，
-# 但每条 auipc 都偏 4 字节。三个见证字里有**两个**能抓到它：
-#   mem[0x100] == 0x40（写成 bus 4 得 0x44）
-#   mem[0x108] == 0xFFFFF048（写成 bus 4 得 0xFFFFF04C）
-#
-# 另外两项覆盖汇编器/链接器的 **PC 相对配对**（`auipc rd, @sym` + `addi rd, rd, @sym`）：
-#   mem[0x10C] == 0x800（@target，正位移，跨 4KB 页）
-#   mem[0x110] == 0x58 （@symref，往回指，负位移）
-# 那一对的三条硬校验（必须相邻 / 必须挂在 auipc 上 / 符号与 addend 一致）在
-# tools/assembler/test/test_runner.sh 的 test_auipc 里，这里不重复跑。
-#
-# 退出码：0 = 5 项检查全过；1 = 有失败/超时/编译错误
-# 产物都在 test-instr/autotest/build/（已被根 .gitignore 忽略）
-#   build/auipc.vcd   波形（含 pc_pointing / past_pc / mc_mpc / alu_res）
-#   build/auipc.log   运行日志
-#=============================================================================
 set -u
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

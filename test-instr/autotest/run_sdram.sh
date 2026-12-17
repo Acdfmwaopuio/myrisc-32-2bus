@@ -1,19 +1,4 @@
 #!/usr/bin/env bash
-#=============================================================================
-# run_sdram.sh -- SDRAM 设备（北桥设备 11/12）CPU 级端到端测试一键入口
-#
-#   bash test-instr/autotest/run_mem.sh
-#
-# 与 run_muldiv.sh 同一套流程，换成 sdram.asm + sdram_tb.v：
-#   1. 汇编 sdram.asm
-#   2. iverilog 编译 sdram_tb.v + rtl-design/*.v（-D test -D USE_MULDIV）
-#   3. 从仓库根运行 vvp（微码 ./data/*.hex 是相对路径，必须在根目录跑）
-#
-# 退出码：0 = 全过；1 = 有失败/超时/编译错误
-# 产物都在 test-instr/autotest/build/（已被根 .gitignore 忽略）
-#   build/sdram.vcd   波形
-#   build/sdram.log   运行日志
-#=============================================================================
 set -u
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -24,11 +9,6 @@ mkdir -p "$BUILD"
 
 AS="$ROOT/tools/assembler/bin/myrisc32-none-abi-as"
 
-# 汇编器的 bin/ 不进版本库，而且源码改动会改变它接受的语言：lexer.c 修好之后
-# "-0x800" 这种负十六进制字面量才可用，而新内存图（doc/dma-design.md §3）的
-# 程序全靠这种写法。这里无条件 make 一次 —— 已是最新时几乎零开销，改了源码
-# 就自动重编。不这么做就会出现"改了 lexer.c 却拿旧二进制去汇编"，
-# 失败信息完全指不到真正的原因。
 make -s -C "$ROOT/tools/assembler" >/dev/null || {
   echo "!! 汇编器构建失败，先跑 make -C tools/assembler 看错误" >&2; exit 1; }
 

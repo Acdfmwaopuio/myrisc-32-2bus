@@ -1,33 +1,3 @@
-//=============================================================================
-// auipc_tb.v -- 【auipc 取的是本条指令的地址】（配合 auipc.asm）
-//
-// 被测对象：09-auipc 的微码里那个 `abus_sel_past_pc`。
-//
-//   期望 rd = **本条 auipc 的地址** + (uimm20 << 12)
-//   常见错误写成 bus 4 (`abus_sel_pc` = pc_pointing = 下一条取指地址)，
-//   那样每条都偏 4 字节。2F-jal 里两者的分工是这个区分的最好判据：
-//       返回地址用 abus_sel_pc，PC 相对目标用 abus_sel_past_pc
-//
-// 为什么读内存而不是直接读寄存器堆：
-//   走 `sw` 落地，等于把"ALU 算出 -> 写回 rd -> 存进内存"整条路都验了。
-//   直接掏 soc.cu.rf.u_ram.mem[5] 只能证明寄存器写对了，证明不了写口选择对。
-//
-// 判据（与 auipc.asm 的注释一一对应）：
-//   check1 addr-of-auipc   mem[0x100] == 0x00000040  （用错 bus 4 会得 0x44）
-//   check2 neighbour       mem[0x104] == 0x00000044  （相邻两条恰好差 4）
-//   check3 negative-imm    mem[0x108] == 0xFFFFF048  （0x48 - 4096，零扩展回绕）
-//   check4 pcrel-forward   mem[0x10C] == 0x00000800  （auipc+addi 一对取 @target）
-//   check5 pcrel-backward  mem[0x110] == 0x00000058  （同一对往回取 @symref，负位移）
-//
-// 说明：check 的 note 一律 ASCII —— `$display("%0s", <宽 reg>)` 打印多字节
-//   UTF-8 汉字会被截断成乱码，本仓库其它 tb 也踩过，这里不跟。
-//
-// 输出：
-//   每条: "  PASS/FAIL  <name>  <说明>"
-//   汇总: "AUIPC SUMMARY: <pass>/3 PASS, <fail> FAIL"
-//   结论: "AUIPC RESULT: PASS" / "AUIPC RESULT: FAIL (...)"
-//   run_auipc.sh 以退出码 0/1 反映结论。
-//=============================================================================
 `timescale 1ns/1ps
 
 module auipc_tb;
@@ -81,7 +51,7 @@ module auipc_tb;
       end
    endtask
 
-   // ---- 波形导出（只导关键信号）----
+   // 波形导出（只导关键信号）
    initial begin
       if (!$value$plusargs("vcd=%s", vcdpath))
         vcdpath = "auipc.vcd";
@@ -96,7 +66,7 @@ module auipc_tb;
          auipc_tb.soc.cu.alu_res);
    end
 
-   // ---- 预装程序：清零整块 RAM，再读入 hex ----
+   // 预装程序：清零整块 RAM，再读入 hex
    initial begin
       if (!$value$plusargs("hex=%s", hexpath))
         hexpath = "auipc.hex";
@@ -109,7 +79,7 @@ module auipc_tb;
       rst = 0;
    end
 
-   // ---- 主流程 ----
+   // 主流程
    initial begin
       npass = 0; nfail = 0; cyc = 0;
       timed_out = 0;

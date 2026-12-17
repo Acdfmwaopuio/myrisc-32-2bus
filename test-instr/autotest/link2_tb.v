@@ -1,32 +1,3 @@
-//=============================================================================
-// link2_tb.v -- 端到端：**跨目标文件链接**的 C 和汇编，真的能互相调用
-//
-//   bash test-instr/autotest/run_link2.sh        <- 用这个，别单独跑 vvp
-//
-// 判据（全看内存里的"物证"，不信程序自报）
-// ----------------------------------------
-//   mem[0x100] = 0x1111   C 的 main 跑到了
-//   mem[0x101] = 0x1106   asm_helper(5) 的返回值
-//                             = ((5+1) + 0x100) + 0x1000
-//                                ^c_callback  ^汇编加的标志
-//                             —— 这一格同时证明了 **C -> 汇编 -> C 两次跨 .mo 调用
-//                             都真的执行了**，而且实参和返回值都没被吞掉
-//   mem[0x102] = 6        汇编透传给 c_callback 的实参（证明实参跨 .mo 传对了）
-//   mem[0x103] = 0x2222   结束标志，没它说明程序卡住了
-//   全程 0 次总线违规（写错地址是"静默成功"，必须显式盯）
-//
-// 为什么这一格能同时证明两件事
-// ---------------------------
-//   0x1106 这个数**只能**由两条路径都走通才凑得出来：
-//     0x106 = 6 + 0x100   <- c_callback 必须真的被汇编调到
-//     +0x1000             <- 汇编里的加法必须真的执行
-//   任何一段没执行，值都对不上。
-//
-// 输出：每条 "  PASS/FAIL  <name>  <说明>"
-//       汇总 "LINK2 SUMMARY: <pass>/<total> PASS, <fail> FAIL"
-//       结论 "LINK2 RESULT: PASS" / "LINK2 RESULT: FAIL (...)"
-//       run_link2.sh 以退出码 0/1 反映结论
-//=============================================================================
 `timescale 1ns/1ps
 
 module link2_tb;
@@ -44,7 +15,7 @@ module link2_tb;
                     .uart1_rx(1'b1),
                     .exti(5'b0), .gpio(gpio));
 
-   //---- 总线违规计数：写错地址是"静默成功"，必须显式盯 ----
+   // 总线违规计数：写错地址是"静默成功"，必须显式盯
    integer nviol = 0;
    reg     perr_d = 1'b0;
    always @(posedge clk) begin
@@ -52,7 +23,7 @@ module link2_tb;
       if (soc.nb.perr_set && !perr_d) nviol = nviol + 1;
    end
 
-   //---- 记分 ----
+   // 记分
    integer npass = 0, nfail = 0;
    task chk;
       input string nm;
@@ -66,7 +37,7 @@ module link2_tb;
       end
    endtask
 
-   //---- 预装程序（block0 只有 4096 字）----
+   // 预装程序（block0 只有 4096 字）
    reg [8*256-1:0] hexpath;
    integer         k;
 
@@ -79,7 +50,7 @@ module link2_tb;
       #100 rst = 1'b0;
    end
 
-   //---- 主流程 ----
+   // 主流程
    integer    cyc;
    reg [31:0] w100, w101, w102, w103;
 

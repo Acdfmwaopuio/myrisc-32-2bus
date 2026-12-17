@@ -71,7 +71,7 @@ class I2CBB(object):
         self.odr = 0xFF               # 先全释放
         self._wr_odr()
 
-    # ---- 底层 ----------------------------------------------------------
+    # 底层
     def _wr_odr(self):
         st, _, _ = self.d.sb(GPIO_ODR, self.odr)
         if st != ST_OK:
@@ -100,7 +100,7 @@ class I2CBB(object):
         if self.delay:
             time.sleep(self.delay)
 
-    # ---- 总线条件 ------------------------------------------------------
+    # 总线条件
     def idle(self):
         self.sda_set(1)
         self.scl_set(1)
@@ -151,7 +151,7 @@ class I2CBB(object):
         self._dly()
         return v
 
-    # ---- 字节 ----------------------------------------------------------
+    # 字节
     def wbyte(self, b):
         """返回 True = 从机 ACK"""
         for i in range(7, -1, -1):
@@ -165,7 +165,7 @@ class I2CBB(object):
         self.wbit(0 if ack else 1)    # 0 = ACK（还要继续读），1 = NACK（最后一个）
         return v
 
-    # ---- 事务 ----------------------------------------------------------
+    # 事务
     def write(self, addr, mem, data):
         self.start()
         if not self.wbyte((addr << 1) | 0):

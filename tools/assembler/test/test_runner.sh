@@ -1,10 +1,4 @@
 #!/bin/bash
-# MyRISC-32 汇编器自动化测试
-#
-# 用法: ./test/test_runner.sh          # 运行所有测试
-#        ./test/test_runner.sh <类别>  # 运行指定类别
-#
-# 退出码: 全部通过=0, 有失败=1
 set -uo pipefail
 
 AS_BIN="${AS_BIN:-./bin/myrisc32-none-abi-as}"
@@ -15,7 +9,7 @@ mkdir -p "$asm_test_prefix" 2>/dev/null
 FAIL=0
 FAIL_LIST=()
 
-# ========== 辅助函数 ==========
+# 辅助函数
 
 green() { echo -e "\033[32m$1\033[0m"; }
 red()   { echo -e "\033[31m$1\033[0m"; }
@@ -96,7 +90,7 @@ output_not_contains() {
     fi
 }
 
-# ========== 分类测试 ==========
+# 分类测试
 
 test_build_clean() {
     bold "=== 构建 ==="
@@ -245,14 +239,6 @@ test_pseudo_instructions() {
     echo 'shr r1, r0, r2' > ${asm_test_prefix}/_pseudo_shr.asm
     expect_ok "shr" -i ${asm_test_prefix}/_pseudo_shr.asm -o ${asm_test_prefix}/_pseudo_shr.hex -f hex
 
-    # call 伪指令：必须展开成 **PC 相对** 的 `jal`，且 @label 解析出的目标要对。
-    #   历史：它曾经是 `jalr r1, r0, @label`。@label 回填的是 PC 相对偏移 S−P
-    #   （见 src/../ldcore.c apply_relocations），而 jalr 的基址是**寄存器**
-    #   （PC = rs1 + imm）—— 于是 PC 变成 `label − 本条地址`，调用点不在地址 0
-    #   就必然跳错；子程序前面恰好是空指令时还会"顺着掉进去"，看着像是对的。
-    #   2026-10-02 改成 `jal r1, r0, @label`。这里做**汇编期**的廉价拦截；
-    #   真跑起来的回归是仓库根的 `make jal-tb`（tops/dbg/prog/jal_call.s
-    #   用的就是 call/ret 伪指令）。
     cat > ${asm_test_prefix}/_pseudo_call.asm <<'EOF'
         .org 0x00
         call foo
@@ -279,14 +265,6 @@ EOF
         fi
     fi
 
-    # j 伪指令（2026-10-11 加）：无条件跳转 = `jal r0, r0, @label`。
-    #   三件事一起盯：
-    #     1) 和手写形式**逐字节相同**（纯文本展开，不许有任何差别）；
-    #     2) 不写链接寄存器（第一操作数是 r0）—— 写错成 r1 就成了 call，
-    #        会把 ra 踩掉，而且跳转本身还是对的，看反汇编才发现；
-    #     3) `j t0, label` 必须**硬报错**。本机 `jal` 是
-    #        `PC = past_pc + simm32 + R[rs1]`，若模板放行 rs1 就会写出
-    #        "PC 相对 + 寄存器偏移" 那种形态 —— 和 jalr 的 @label 同类陷阱。
     cat > ${asm_test_prefix}/_pseudo_j.asm <<'EOF'
         .org 0x00
         j foo
@@ -330,7 +308,7 @@ test_error_handling() {
     echo '.org notanumber' > ${asm_test_prefix}/_err_org.asm
     expect_fail ".org 无效参数" "错误" -i ${asm_test_prefix}/_err_org.asm -o /dev/null -f hex
 
-    # ---- 16 位立即数越界必须报错（2026-10-18 起）----
+    # 16 位立即数越界必须报错（2026-10-18 起）
     # 以前是 (int16_t) 强转：li 65535 -> addi -1（掩码失效）、li 70000 -> 4464，
     # 汇编成功但运行结果不对。这里把三条典型路径都钉住。
     echo 'li r7, 65535' > ${asm_test_prefix}/_err_imm_li.asm
@@ -355,20 +333,9 @@ test_error_handling() {
         -i ${asm_test_prefix}/_ok_imm_edge.asm -o /dev/null -f hex
 }
 
-# `label + N` —— 重定位带 addend。
-#
-# 这条语法不是锦上添花：C 编译器访问常量下标的全局数组时发的就是
-# `lui rd, sym+off` / `addi rd, rd, sym+off`。addend 丢了，`&sec[13]` 会被
-# 编成 `&13`（读回随机内存），而且**汇编/链接全程不报错** —— 所以必须有测试
-# 盯住字节层面的编码，光看"能编过"没有意义。
 test_reloc_addend() {
     bold "=== label + N（重定位 addend）==="
 
-    # sec 落在 0x800，取 sec+8 = 0x808：
-    #   lui  r3, ...      uimm20 = (0x808 + 0x800) >> 12 = 1   -> 05 13 00 00
-    #   addi r3, r3, ...  simm   = 0x808 符号扩展 = -2040(0xF808) -> 01 33 08 F8
-    # 这条同时盯住 HI20 的 +0x800 补偿和 LO12 的符号扩展必须用**加了 addend
-    # 之后**的地址来算 —— 二者不一致就是经典的高位/低位错配。
     cat > ${asm_test_prefix}/_addend.asm <<'EOF'
 .org 0x0
     lui r3, sec+8
@@ -442,12 +409,6 @@ sec:
     fi
 }
 
-# auipc —— 编码与 lui **逐位同形**，语义却是 PC 相对。
-#
-# 这里只盯**汇编期**的字节：word = (imm20 << 12) | (rd << 8) | 0x09。
-# "rd 等于本条指令地址" 是 RTL 的事，靠
-# test-instr/autotest/run_auipc.sh（那里有负例：把微码的 abus_sel_past_pc
-# 换成 abus_sel_pc，三个见证字会各偏 4）。
 test_auipc() {
     bold "=== auipc（PC 相对取址）==="
 
@@ -455,10 +416,6 @@ test_auipc() {
         > ${asm_test_prefix}/_auipc.asm
     local bin="${asm_test_prefix}/_auipc.bin"
     if expect_ok "auipc 汇编" -i ${asm_test_prefix}/_auipc.asm -o "$bin"; then
-        # 期望（小端字节序）：
-        #   r5 ,0x12345 -> 12345509
-        #   r0 ,0       -> 00000009
-        #   r15,0xFFFFF -> FFFFFF09   （imm 零扩展，0xFFFFF<<12 = 0xFFFFF000）
         local got
         got=$(od -An -tx1 -N12 "$bin" 2>/dev/null | tr -s ' \n' ' ' | sed -e 's/^ //' -e 's/ $//')
         if [ "$got" = "09 55 34 12 09 00 00 00 09 ff ff ff" ]; then
@@ -488,18 +445,6 @@ test_auipc() {
     expect_fail "auipc 裸标签报错（要写 @label）" "期望立即数或 @标签" \
         -i ${asm_test_prefix}/_auipc_lbl.asm -o /dev/null -f hex
 
-    # ── PC 相对取符号地址的一对 ─────────────────────────────────────
-    #   auipc rN, @sym        REL_PCREL_HI20
-    #   addi  rN, rN, @sym    REL_PCREL_LO12（必须紧跟上一行）
-    # 这个用例的数是手算过、也上过仿真（run_auipc.sh 的 check4/check5）的。
-    # **故意放在地址 0**：`.bin` 输出会把 .org 的空洞压掉（只写真实字节，
-    # 不是稀疏文件），所以 `od -j 0x40` 跳洞是读不到的。
-    # 本用例同时覆盖两条边：
-    #   D  = 0x800 - 0 = 0x800
-    #   hi = (0x800 + 0x800) >> 12 = 1        <- hi != 0
-    #   lo = 0x800 - (1<<12) = -0x800         <- lo < 0
-    #   -> 09 15 00 00   (auipc r5, 0x00001)
-    #      01 55 00 f8   (addi  r5, r5, -0x800)
     printf '        auipc r5, @target\n        addi  r5, r5, @target\n.org 0x800\ntarget:\n        nop\n' \
         > ${asm_test_prefix}/_auipc_pair.asm
     local pbin="${asm_test_prefix}/_auipc_pair.bin"
@@ -535,10 +480,6 @@ test_auipc() {
     expect_fail "高低位 addend 不一致必须报错" "高/低位不一致" \
         -i ${asm_test_prefix}/_auipc_lo_mismatch.asm -o /dev/null -f hex
 
-    # 正的对照组：两行**都**带 +4 时应该正常，且 rd == &target + 4
-    #   D = (0x800+4) - 0 = 0x804；hi = (0x804+0x800)>>12 = 1；lo = 0x804-0x1000 = -0x7FC
-    #   -> 09 15 00 00   auipc r5, 1
-    #      01 55 04 F8   addi  r5, r5, -0x7FC
     printf '        auipc r5, @target+4\n        addi  r5, r5, @target+4\n.org 0x800\ntarget:\n        nop\n' \
         > ${asm_test_prefix}/_auipc_lo_sameadd.asm
     local sbin="${asm_test_prefix}/_auipc_lo_sameadd.bin"
@@ -560,25 +501,9 @@ test_auipc() {
         -o /dev/null -f hex
 }
 
-# la / lla —— 汇编器伪指令，把"取符号地址"的两种语义分开：
-#   la  rd, label -> auipc + addi（**PC 相对 / PIC**，C 后端用这个）
-#   lla rd, label -> lui  + addi（**绝对地址 / 位置相关**，只给写死的绝对地址用）
-#
-# 这组测试盯三件事：
-#   ① la 展开后与手写 auipc+addi 逐字节相同（qbe 以前自己拼那两行）；
-#   ② lla 展开后与手写 lui+addi 逐字节相同；
-#   ③ 两者都**不允许**把 @ 写进标签（@ 是 PC 相对记号，写错会变成别的意思，
-#      这里靠下一层 lui/auipc 的解析硬报错，不静默放过）。
 test_la() {
     bold "=== la / lla 伪指令（PIC vs 绝对地址）==="
 
-    # target @ 0x800，本条指令 @ 0：
-    #   la : D = 0x800-0 = 0x800；hi = (D+0x800)>>12 = 1；lo = -0x800
-    #        -> 09 15 00 00  auipc r5, 1
-    #           01 55 00 f8  addi  r5, r5, -0x800
-    #   lla: hi = (0x800+0x800)>>12 = 1；lo = -0x800
-    #        -> 05 16 00 00  lui   r6, 1
-    #           01 66 00 f8  addi  r6, r6, -0x800
     printf '\t.text\n\t.globl _start\n_start:\n\tla  r5, target\n\tlla r6, target\n.org 0x800\ntarget:\n\tnop\n' \
         > ${asm_test_prefix}/_la.asm
     local labin="${asm_test_prefix}/_la.bin"
@@ -641,22 +566,9 @@ test_la() {
         -i ${asm_test_prefix}/_la_many.asm -o /dev/null -f hex
 }
 
-# 数据伪指令：.byte/.short/.word/.quad 的宽度、.balign 的对齐，
-# 以及"不认识的伪指令"和"数据段的符号操作数"必须**硬报错**。
-#
-# 这组测试的由来（2026-10-06）：`.quad` 原来在 lexer 里不认识，而 parser 对
-# 未知的 `.directive` 是**静默跳过**的（连操作数一起）—— 于是 qbe 给 long long
-# 全局量和"文件作用域初始化指针"（`char *tbl[] = {..}`）发的 `.quad` 一个字节
-# 都不发。后果不只是"值是 0"，是**布局错乱**：后面的符号直接顶上来，两个全局量
-# 落到同一个地址，而汇编/链接全程没有任何提示。
 test_data_directives() {
     bold "=== 数据伪指令（.byte/.short/.word/.quad/.balign）==="
 
-    # 宽度 + 小端 + .balign 真的补字节：
-    #   a: .quad 0x1122334455667788 -> 88 77 66 55 44 33 22 11   (8 字节)
-    #   b: .short 0xBEEF            -> EF BE                      (2 字节，共 10)
-    #   c: .balign 4                -> 10 补到 12：00 00
-    #      .byte 0xAA               -> AA
     printf '.data\na:\n\t.quad 0x1122334455667788\nb:\n\t.short 0xBEEF\nc:\n\t.balign 4\n\t.byte 0xAA\n' \
         > ${asm_test_prefix}/_data1.asm
     local dbin="${asm_test_prefix}/_data1.bin"
@@ -750,7 +662,7 @@ addi REG_DST, REG_SRC, 255' > ${asm_test_prefix}/_hook_test.asm
     fi
 }
 
-# ========== 主入口 ==========
+# 主入口
 
 cd "$TEST_DIR/.."
 bold "━━━ MyRISC-32 汇编器测试 ━━━"
@@ -818,10 +730,6 @@ done:
         fail "伪指令 PP 展开 (内容不一致)"
     fi
     
-    # CSR 家族伪指令：纯文本展开成 csrr / csrrw（CTX = CSR 0）。
-    #   ⚠ 旧版 `swctx rs1, simm` 的**偏移形式没有** —— `csrrw` 的 12 位立即数槽
-    #     被 CSR 号占了，而"先 addi 再 swctx"需要一个临时寄存器，伪指令悄悄改掉
-    #     一个通用寄存器是不可接受的。真需要偏移就手写 `addi rT, rX, k` + `swctx rT`。
     echo '    swctx r5
     rdctx r3
     xchctx r7, r7
@@ -837,10 +745,6 @@ done:
         cat ${asm_test_prefix}/_test_csr_pseudo.pp 2>/dev/null | head -6
     fi
 
-    # 多给操作数必须硬报错。模板引擎是"每遇到一个占位符就取下一个操作数"，
-    #   多出来的**静默丢掉** —— 于是 `mv r1, r2, r3` 变成 `addi r1, r2, 0`、
-    #   `swctx r1, 5` 变成"切到 R[1]"并丢掉 5。这类"少干了一件事却看不出来"
-    #   的错最难查，所以硬报。
     echo '    swctx r1, 5' > ${asm_test_prefix}/_test_extra_op.asm
     expect_fail "伪指令多给操作数必须报错" "只接受" \
         -i ${asm_test_prefix}/_test_extra_op.asm -o ${asm_test_prefix}/_test_extra_op.hex -f hex

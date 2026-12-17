@@ -1,7 +1,3 @@
-// 波特率**运行时可配**：位周期 = reload + 1 个 clk（见 uart_tx_std_impl.v 顶部
-// 关于"为什么从 parameter 改成输入端口"的说明）。
-//
-// ⚠ 请在**空闲时**改 reload：帧中途改会让当前这一帧的位宽不一致。
 module uart_rx_std_impl
   (
    input  clk,
@@ -18,10 +14,6 @@ module uart_rx_std_impl
               S_DATA = 2'd2,
               S_STOP = 2'd3;
 
-   // 两级同步 + 边沿检测
-   //   rx_d0 = 1 拍延迟(当前), rx_d1 = 2 拍延迟(上一拍)
-   //   下降沿 = 上一拍还是高、这一拍已经低 = rx_d1 & ~rx_d0
-   //   （写反成 ~rx_d0 & rx_d1 之类会永远不成立, 这里踩过一次）
    reg  rx_d0, rx_d1;
    wire rx_s    = rx_d0;
    wire rx_fall = rx_d1 & ~rx_d0;

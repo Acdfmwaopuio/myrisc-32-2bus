@@ -63,14 +63,14 @@ def status(d):
 def main():
     d = B.open_dbg(sys.argv[1] if len(sys.argv) > 1 else None)
     try:
-        # ---- [1] HALT -------------------------------------------------------
+        # [1] HALT
         print("\n[1] 停机")
         st, _, _ = d.halt()
         chk(st == H.ST_OK, "HALT -> %s" % H.st_name(st))
         st, _ = B.lb(d, 0x0000)
         chk(st == H.ST_OK, "停机后 LB(0x0000) 可用（总线互斥已放开）", H.st_name(st))
 
-        # ---- [2] STATUS -----------------------------------------------------
+        # [2] STATUS
         print("\n[2] 配置口 STATUS @ %08x" % (CFG + 8))
         states = {}
         init_all = True
@@ -90,7 +90,7 @@ def main():
             chk(set(states) <= {2, 5}, "state 只出现 IDLE/REFRESH（CPU 停着，没有业务流量）",
                 "出现了 %s" % sorted(states))
 
-        # ---- [3] REF_DONE 在动 ----------------------------------------------
+        # [3] REF_DONE 在动
         print("\n[3] REF_DONE @ %08x（累计自动刷新次数；LB 只能读低 8 位）" % (CFG + 0x0C))
         st, v0 = B.lb(d, CFG + 0x0C)
         time.sleep(1.0)
@@ -100,7 +100,7 @@ def main():
         chk(v0 is not None and v1 is not None and v0 != v1,
             "REF_DONE 在动（自动刷新机在硅上跑）", "读回 %s/%s" % (v0, v1))
 
-        # ---- [4] 地址铺开 + 道隔离 -------------------------------------------
+        # [4] 地址铺开 + 道隔离
         print("\n[4] 数据窗口字节读写（跨 8MB）")
         addrs = [WIN + 0x0, WIN + 0x4, WIN + 0x100, WIN + 0x1000,
                  WIN + 0x0001_0000, WIN + 0x0010_0000, WIN + 0x0020_0000,
@@ -129,7 +129,7 @@ def main():
         chk(got == [0xA0, 0xA1, 0xA2], "A20/A21/A22 不别名：读回 %s"
             % ["?" if g is None else "0x%02x" % g for g in got])
 
-        # ---- [5] 流式往返 ----------------------------------------------------
+        # [5] 流式往返
         print("\n[5] 512 字节流式往返（走 DM 的 BURST_W/BURST_R；速度受串口限制，"
               "这条测的是完整性）")
         for base, tag in ((WIN + 0x2000, "低端"), (WIN + 0x007F_0000, "顶端附近")):
@@ -148,7 +148,7 @@ def main():
                 chk(False, "512 字节逐字节一致（%s）" % tag,
                     "首个不一致 @+%d" % diff[0] if diff else "status=%s" % H.st_name(st2))
 
-        # ---- [6] 8MB 边界 ---------------------------------------------------
+        # [6] 8MB 边界
         print("\n[6] 窗口边界")
         st, _ = B.lb(d, WIN + 0x7F_FFFF)
         chk(st == H.ST_OK, "窗口内最后一个字节 %08x -> OK" % (WIN + 0x7F_FFFF), H.st_name(st))
@@ -159,7 +159,7 @@ def main():
         st = B.sb(d, WIN + 0x80_0000, 0x5A)
         chk(st == H.ST_BAD_ADDR, "窗口外写也 -> BAD_ADDR（不是静默丢）", H.st_name(st))
 
-        # ---- [7] 保持性（刷新真的在工作）-------------------------------------
+        # [7] 保持性（刷新真的在工作）
         print("\n[7] 保持性：写一页 -> 等 5 秒 -> 读回")
         base = WIN + 0x0001_0000
         pat = bytes(((i * 91 + 7) & 0xFF) for i in range(64))
@@ -174,7 +174,7 @@ def main():
         print("      此刻 STATUS：state=%s busy=%d refresh_active=%d"
               % (STATE_NAME.get(s["state"], s["state"]), s["busy"], s["refresh_active"]))
 
-        # ---- [8] 所有权：own[11] 与 PERR -------------------------------------
+        # [8] 所有权：own[11] 与 PERR
         print("\n[8] 所有权（own[11] = SDRAM 数据窗口归 DMA）")
         print("      ⚠ DM 的 SB 把字节复制到 4 条道、而 bus_ctrl 只看 wdata[15:0]，")
         print("        所以 SB(%08x, 0x08) 实际置起的是 bit3+bit11（见 board_dbg.py）" % (OWN + 1))
@@ -202,7 +202,7 @@ def main():
         st, perr = B.lb(d, PERR)
         chk(perr == 0, "PERR 已清零", "读到 %s" % perr)
 
-        # ---- [9] 收尾 -------------------------------------------------------
+        # [9] 收尾
         print("\n[9] 收尾：RESUME（让 CPU 回到它原来的程序）")
         d.resume()
 

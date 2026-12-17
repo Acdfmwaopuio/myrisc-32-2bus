@@ -1,15 +1,3 @@
-//=============================================================================
-// sdram_timing-tb.v —— 排查用：对齐读 / 非对齐读，逐拍打印**两层**内部时序
-//
-//   打印设备口（窗口层）与字级层两级的 valid/ready/done + 控制器状态，
-//   用来把"对齐 7 拍 / 非对齐 15 拍到底花在哪"数清楚，别猜。
-//   （第一版就是靠它发现"写比读多 1 拍"是 busy 落下晚一拍的采样延迟。）
-//
-// 跑法：
-//   iverilog -g 2012 -s sdram_timing_tb -o /tmp/tt.vvp \
-//       sdram_32b.v sdr_model.v hsb_sdram.v hsb_sdram_cfg.v hsb_sdram_win.v \
-//       sdram_dev.v sdram_timing-tb.v && vvp /tmp/tt.vvp
-//=============================================================================
 `timescale 1ns / 1ps
 
 module sdram_timing_tb;

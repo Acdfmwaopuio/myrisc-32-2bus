@@ -6,7 +6,7 @@
 #include <string.h>
 #include <ctype.h>
 
-// ========== ABI 寄存器名反向查找 ==========
+// ABI 寄存器名反向查找
 
 static const char *reg_to_abi(int reg_num) {
     static const char *tbl[] = {
@@ -19,7 +19,7 @@ static const char *reg_to_abi(int reg_num) {
     return NULL;
 }
 
-// ========== 解码并输出一条指令 ==========
+// 解码并输出一条指令
 
 int disasm_instruction(FILE *out, uint32_t addr, uint32_t instr, const DisasmOptions *opts) {
     uint8_t opcode = (uint8_t)(instr & 0xFF);
@@ -114,11 +114,6 @@ int disasm_instruction(FILE *out, uint32_t addr, uint32_t instr, const DisasmOpt
                     written += fprintf(out, "    %s r%d, 0x%05X\n", mnemonic, rd, (unsigned)uimm20);
                 }
                 if (sem == INSN_SEM_AUIPC) {
-                    /* rd = 本条指令地址 + (uimm20<<12)（32 位回绕）。
-                       ⚠ 这个值是相对**本反汇编器认的基址**（就是上面那行
-                       `// @...`）算的。文件里不带地址信息时（裸 .bin）基址按 0
-                       算，所以别把它当绝对地址读 —— 要看的是"本条地址 + 偏移"
-                       这个关系，以及紧随其后那条 addi 补的低 12 位。 */
                     uint32_t off = uimm20 << 12;
                     uint32_t tgt = (uint32_t)addr + off;
                     written += fprintf(out, "    ; rd = 0x%08X = 本条地址 + 0x%X\n",
@@ -238,11 +233,6 @@ int disasm_instruction(FILE *out, uint32_t addr, uint32_t instr, const DisasmOpt
     return written;
 }
 
-// 从一行中提取十六进制数据
-// 返回读取的字节数（0/1/4），bytes 输出
-// 支持两种格式:
-//   - 单字节: "FF"
-//   - 32位字: "0122F0FF" (8 hex chars, 内存顺序 = 小端序)
 static int parse_hex_line(const char *line, uint8_t *bytes_out) {
     while (*line && isspace((unsigned char)*line)) line++;
     if (!*line || *line == '/' || *line == '#') return 0;
@@ -284,7 +274,7 @@ static int parse_hex_line(const char *line, uint8_t *bytes_out) {
     }
 }
 
-// ========== Hex 文件反汇编 ==========
+// Hex 文件反汇编
 
 int disasm_hex_file(FILE *out, const char *input_path, const DisasmOptions *opts) {
     FILE *in = fopen(input_path, "r");
@@ -384,7 +374,7 @@ int disasm_hex_file(FILE *out, const char *input_path, const DisasmOptions *opts
     return insn_count;
 }
 
-// ========== 二进制文件反汇编 ==========
+// 二进制文件反汇编
 
 int disasm_bin_file(FILE *out, const char *input_path, const DisasmOptions *opts) {
     FILE *in = fopen(input_path, "rb");

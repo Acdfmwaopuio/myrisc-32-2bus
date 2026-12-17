@@ -1,58 +1,3 @@
-//=============================================================================
-// intr_ctrl_tb.v -- 【组件测试】中断控制器 intr_ctrl 的单元测试
-//                    只例化 intr_ctrl，不跑 CPU / 微码 / 汇编；直接打它的 req_* 握手口
-//                    （CPU 带中断的测试是另一套：intr_cpu.asm + intr_cpu_tb.v + run_intr_cpu.sh）
-//
-// 为什么单独测：intr_ctrl 的职责是"把 irq_lines 变成 intr/intr_id/isr_entry"，
-//   和 CPU 微码那一堆东西无关。直接驱动它的 req_* 握手口，可以把
-//   「电平/边沿触发」「使能门控」「优先级编码」「向量表」「软件触发/清除」
-//   一条条钉死，不受取指时序干扰。
-//
-// ── 被测语义：两段式「触发脉冲 + 挂起标志」 ────────────────────────────────
-//   * irq_trig : 每拍算出的触发脉冲。
-//                电平源(trig=0)：线高 且 全局/单独使能 时，每拍为 1；
-//                上跳沿源(trig=1)：只在线上跳那一拍为 1。
-//   * irqs     : 挂起标志，`irqs <= irqs | irq_trig` 累积。
-//                只由 **软件写 0x0c**（写 1 清对应位）或复位清除。
-//   * intr = (irqs != 0)，intr_id 按 irqs 优先级编码。
-//
-//   由这两段式直接推出三条时序规则，本 tb 的每个用例都按它写：
-//     1) 电平源一旦挂起，**撤线不会自动清**（这就是"挂起"的意义）；
-//     2) 关掉 isr_en / isr_global_en 只是不再产生新脉冲，
-//        **不会清掉已经挂起的位**（见 mask-keep）；
-//     3) 所以用例之间要显式清场，而且必须**先撤线/关使能再写 0x0c** ——
-//        线还拉着的时候清完，下一拍又会被 irq_trig 置起来。
-//   clr_irqs() 就是第 3 条（写 0x0c = 0xFF 全清），用例开头几乎都会调它。
-//
-// ── 握手时序（从 intr_ctrl.v 读出来的，必须照它来）─────────────────────────
-//   * 数据更新逻辑是 `always@(posedge clk)` 且只在 `status==st_ready` 时干活。
-//     ★ 2026-10-02 单沿化改动：原来是 `always@(negedge clk)`，为了消掉
-//       "negedge 触发器 → posedge 触发器" 的半周期（cross-edge）关键路径，
-//       整个数据块已挪到 posedge（见 intr_ctrl.v 文件头）。于是：
-//       - 写：posedge 拉 valid，**同一拍的 posedge** 就把数据写进去；
-//       - 读：**同一拍的 posedge** 锁存 req_rdata，比原先晚半个周期；
-//         但按 agent/握手总线协议.md §读操作，契约是"req_done=1 期间
-//         req_rdata 稳定"，此改动不违约 —— 违约的是本 tb 原来在**同一个
-//         posedge 的 active region** 里就读 req_rdata（NBA 还没落地）。
-//         所以 bus_rd 在读之前加 `#1`，等这一拍的 NBA 落地。
-//   * status 在 posedge clk 更新：st_ready→st_done 只要 req_valid。
-//   一次事务仍是 3 拍：posedge 拉 valid → 同一拍 posedge 数据落地 + 见 req_done
-//   → 撤 valid → posedge status 回 st_ready。bus_wr / bus_rd 就是这个节奏；
-//   按"组合握手"的直觉去驱动的话，数据逻辑会在 st_done 档空转，一个寄存器
-//   都写不进去。
-//
-// ── 用法 ──────────────────────────────────────────────────────────────────
-//   make intr_ctrl_tb        # 编译 + 跑 + 判 PASS/FAIL，退出码 0/1
-// 或手动（不依赖微码/汇编，任何目录都能跑）：
-//   iverilog -I rtl-design -g 2012 -s intr_ctrl_tb -o /tmp/intr_ctrl_tb.vvp \
-//            rtl-design/intr_ctrl.v test-instr/autotest/intr_ctrl_tb.v
-//   vvp /tmp/intr_ctrl_tb.vvp +vcd=/tmp/intr_ctrl.vcd
-//
-// 输出：
-//   每条: "  PASS/FAIL  <name>  <说明>"
-//   汇总: "INTRCTRL SUMMARY: <pass>/33 PASS, <fail> FAIL"
-//   结论: "INTRCTRL RESULT: PASS" / "INTRCTRL RESULT: FAIL (...)"
-//=============================================================================
 `timescale 1ns/1ps
 
 module intr_ctrl_tb;
@@ -104,7 +49,7 @@ module intr_ctrl_tb;
          (req_write === 1'b1) && (req_addr === 32'h10))
        mon_wr10 = mon_wr10 + 1;
 
-   // ---- 一次总线写：posedge 拉 valid，同一拍 posedge 落地，再 posedge 收尾 ----
+   // 一次总线写：posedge 拉 valid，同一拍 posedge 落地，再 posedge 收尾
    task bus_wr;
       input [31:0] a;
       input [31:0] d;
@@ -118,7 +63,7 @@ module intr_ctrl_tb;
       end
    endtask
 
-   // ---- 一次总线读 ----
+   // 一次总线读
    task bus_rd;
       input  [31:0] a;
       output [31:0] d;
@@ -134,7 +79,7 @@ module intr_ctrl_tb;
       end
    endtask
 
-   // ---- 清场：写 0x0c = 0xFF 把所有挂起位清掉 ----
+   // 清场：写 0x0c = 0xFF 把所有挂起位清掉
    // 前提：调用前线已经拉低 / 使能已经关掉，否则下一拍 irq_trig 又置回来。
    task clr_irqs;
       begin
@@ -142,7 +87,7 @@ module intr_ctrl_tb;
       end
    endtask
 
-   // ---- 脉冲一次"硬件捕获"：模拟 CPU 在中断被接受那一拍给的组合信号 ----
+   // 脉冲一次"硬件捕获"：模拟 CPU 在中断被接受那一拍给的组合信号
    //   在 negedge 摆好、posedge 被 DUT 采，避开与 posedge 采样 DUT 的竞争。
    task hw_capture;
       input [31:0] pc;
@@ -155,7 +100,7 @@ module intr_ctrl_tb;
       end
    endtask
 
-   // ---- 脉冲一次"iret"：模拟 CPU 执行到 iret 那一拍给的组合信号 ----
+   // 脉冲一次"iret"：模拟 CPU 执行到 iret 那一拍给的组合信号
    task iret_pulse;
       begin
          @(negedge clk);
@@ -181,7 +126,7 @@ module intr_ctrl_tb;
       end
    endtask
 
-   // ---- 看门狗：卡住就别让 vvp 挂死 ----
+   // 看门狗：卡住就别让 vvp 挂死
    initial begin
       #400000;
       $display("INTRCTRL SUMMARY: %0d/%0d PASS, %0d FAIL", npass, NCHK, nfail + 1);
@@ -463,10 +408,6 @@ module intr_ctrl_tb;
           (rd === 32'h11112222),
           $sformatf("同拍 捕获=0x11112222 / 写=0x33334444 → 读回 0x%08X（期望捕获赢）", rd));
 
-      // ── 25) iret_glb_en：复位默认值 ──
-      //   前面 24 项从没碰过 0x3E4，应该还是复位值 —— **1**：iret 的语义是
-      //   "返回之后中断是开的"，这就是"不写 0x3E4 的程序行为与从前完全一样"
-      //   的保证（能走到 iret 的程序，global_en 本来就是 1）。
       bus_rd(32'h3e4, rd);
       chk("glben-reset",
           (rd === 32'h1),
@@ -517,10 +458,6 @@ module intr_ctrl_tb;
           (r2c === 32'h0) && (r20 === 32'h1111),
           $sformatf("写 0x60 后读回 0x%08X（期望 0）、0x5C 不受影响（0x%08X）", r2c, r20));
 
-      // ══ 31/32/33) 16 源优先级、4 位中断号、高位 W1C ══
-      //   选 irq3 与 irq11 两个"跨 8 位边界"的号：
-      //     * 同高时必须是 3（号小者优先）；
-      //     * 只剩 11 时 id 必须真的是 11（3 位 id 装不下 —— 这条专门守位宽）。
       irq_lines = 16'h0;
       clr_irqs;
       bus_wr(32'h00, 32'h1);                              // 全局开

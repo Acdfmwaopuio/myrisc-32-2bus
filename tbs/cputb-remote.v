@@ -1,19 +1,5 @@
 `timescale 1ns/1ns
 
-// MyRISC-32 Remote Debug Testbench
-// FIFO-based IPC — zero CPU when idle.
-//
-// Protocol:
-//   1. Python creates /tmp/dbg_cmd.fifo (before starting VVP)
-//   2. Testbench writes initial state to /tmp/dbg_rsp.txt
-//   3. Testbench opens FIFO for reading → BLOCKS until Python opens write end
-//   4. Python reads RSP, opens FIFO writer → testbench unblocks
-//   5. Python writes command to FIFO; testbench reads, processes
-//   6. Testbench writes result to RSP file, loops back to blocking FIFO read
-//   7. "quit" → $finish
-//
-// NEVER use %s with a reg variable — iverilog pads with spaces.
-// Use string literals + format codes directly with $fwrite.
 
 module cputb_remote();
 
@@ -332,9 +318,7 @@ module cputb_remote();
       end
    endtask
 
-   // ==========================================================
-   // State Machine
-   // ==========================================================
+   /* State Machine */
 
    localparam ST_INIT = 0, ST_WAIT = 1, ST_HALT = 2, ST_RUN = 3;
    reg [3:0] state;

@@ -59,14 +59,14 @@ def main():
     args = ap.parse_args()
     d = B.open_dbg(args.port)
     try:
-        # ---------- 1. 编译 ----------
+        # 1. 编译
         print("\n[1] 编译")
         hexp = H.build_program(SRC, WORK)
         mem = H.load_hex(hexp)
         lo, img = H.image_bytes(mem)
         print("      镜像 %d 字节 @%08x" % (len(img), lo))
 
-        # ---------- 2. 下载 ----------
+        # 2. 下载
         print("\n[2] 停机 + 下载")
         st, _, _ = d.halt()
         chk(st == H.ST_OK, "HALT -> %s" % H.st_name(st), H.st_name(st))
@@ -78,13 +78,13 @@ def main():
             "BURST_W 下载 count=%s status=%s 重传=%d"
             % (cnt, H.st_name(st), tries - 1))
 
-        # ---------- 3. 跑 ----------
+        # 3. 跑
         print("\n[3] RESET 跑（整 32 KB 填+读，约 33 ms @27MHz）")
         d.reset()
         time.sleep(1.0)
         d.halt()
 
-        # ---------- 4. 读结果块 ----------
+        # 4. 读结果块
         print("\n[4] 结果块 @%08x" % RES_ADDR)
         res = [B.rd32(d, RES_ADDR + 4 * k) for k in range(NW)]
         for k, v in enumerate(res):
@@ -121,7 +121,7 @@ def main():
             chk(res[17 + i] == expn, "%s[2047]  = 0x%08x（末字）" % (nm, expn),
                 "读 0x%08x" % res[17 + i])
 
-        # ---------- 5. DM 侧交叉验证 ----------
+        # 5. DM 侧交叉验证
         print("\n[7] DM 侧交叉验证（CPU 停着）")
         for i, (nm, base) in enumerate(REG):
             for off, idx in ((0, 0), (0x1000, 1024), (0x1FFC, 2047)):

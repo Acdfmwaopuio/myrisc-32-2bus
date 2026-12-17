@@ -1,35 +1,3 @@
-//=============================================================================
-// sdram_exec_tb.v -- "程序住在 block0" vs "程序住在 SDRAM" 的吞吐量对拍
-//
-// 用法：bash run_sdram_exec.sh（汇编 + 编译 + 跑两种放置 + 出表）。别单独跑 vvp。
-//
-// 测的是什么
-// ----------
-//   同一份二进制（sdram_exec.asm，位置无关）放两个地方各跑一遍：
-//     case=bram   : 镜像铺在 block0（0x0 起，片内 RAM），数据还是访问 SDRAM 窗口
-//     case=sdram  : block0 只放两条指令的跳板（sdram_exec_stub.asm），镜像放进
-//                   **颗粒模型的阵列**里（= 0x0080_0000 起），取指从此走
-//                   北桥设备 11 → 窗口层 → 字级层 → 控制器 → 颗粒
-//   拍数由程序里的自由运行定时器给出（见 sdram_exec.asm 头部说明）。
-//
-// 期望值不来自被测对象
-// --------------------
-//   * 结果块里的 t0/t1 只是"定时器读数"，吞吐量由 tb 除出来；
-//   * 完成信号是内存里的 0xDEADBEEF 哨兵（0x2030），不是寄存器值；
-//   * 颗粒阵列里 code 区（前 256 字）在跑完后要和镜像**逐字相同** ——
-//     证明 SDRAM 版没有把自己的代码踩掉（写循环刻意从 +0x1000 起）；
-//   * 数据区（0x1000 起的 256 字）直接查颗粒阵列，必须全是 0x1234。
-//
-// 时钟
-// ----
-//   27.0MHz（37.04ns），与真实板一致：颗粒模型的上电 200us 是**按真实时间**判的，
-//   控制器的上电计数是**按拍数**算的，只有在这个频率下两者才对得上。
-//
-// 输出
-// ----
-//   "METRIC <case> <name> <value>"  每行一个指标（run_sdram_exec.sh 抽出来做表）
-//   "EXEC RESULT: PASS/FAIL"
-//=============================================================================
 `timescale 1ns/1ps
 
 module sdram_exec_tb;
@@ -47,7 +15,7 @@ module sdram_exec_tb;
    reg rst = 1;
    always #18.52 clk = ~clk;                // 27.0MHz
 
-   // ---- 片内 SDRAM 的颗粒脚 ----
+   // 片内 SDRAM 的颗粒脚
    wire [31:0] IO_sdram_dq;
    wire [10:0] O_sdram_addr;
    wire [1:0]  O_sdram_ba;
@@ -90,7 +58,7 @@ module sdram_exec_tb;
       sdrw = u_sdr.mem[a[22:21]][a[20:10]][a[9:2]];
    endfunction
 
-   // ---- 波形（只导关键信号，别把 8MB 阵列导进去）----
+   // 波形（只导关键信号，别把 8MB 阵列导进去）
    initial begin
       if (!$value$plusargs("vcd=%s", vcdpath)) vcdpath = "sdram_exec.vcd";
       $dumpfile(vcdpath);
@@ -104,7 +72,7 @@ module sdram_exec_tb;
          sdram_exec_tb.soc.sd_done, sdram_exec_tb.soc.sd_addr);
    end
 
-   // ---- 预装：block0 清零 -> 铺镜像（或跳板）；SDRAM 版再把镜像写进颗粒阵列 ----
+   // 预装：block0 清零 -> 铺镜像（或跳板）；SDRAM 版再把镜像写进颗粒阵列
    initial begin
       if (!$value$plusargs("hex=%s",  hexpath))  hexpath  = "sdram_exec.hex";
       if (!$value$plusargs("stub=%s", stubpath)) stubpath = "sdram_exec_stub.hex";
@@ -130,7 +98,7 @@ module sdram_exec_tb;
       rst = 0;
    end
 
-   // ---- 主流程 ----
+   // 主流程
    initial begin
       cyc = 0;
       $display("=== sdram_exec: 程序住 block0 vs 住 SDRAM（27.0MHz，镜像 %0s）===", hexpath);

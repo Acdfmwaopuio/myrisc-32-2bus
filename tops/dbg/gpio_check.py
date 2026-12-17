@@ -107,7 +107,7 @@ def main():
     d = Dbg(args.port, args.baud, args.tries, args.verbose)
     d.drain(0.3)
 
-    # ---- [1] 链路 ----
+    # [1] 链路
     st, dat, _ = d.ping()
     if not t.chk(st == ST_OK and dat == PING_MAGIC,
                  "PING -> data=%08x" % (dat or 0),
@@ -117,12 +117,12 @@ def main():
         print("\n=== FAIL：链路不通，后面的不用测了 ===")
         return 1
 
-    # ---- [2] HALT（DM 只能在 CPU 停住时碰总线）----
+    # [2] HALT（DM 只能在 CPU 停住时碰总线）
     st, _, _ = d.halt()
     if not t.chk(st == ST_OK, "HALT -> OK", "HALT 回了 %s" % st_name(st)):
         return 1
 
-    # ---- [3] 下载并逐字节回读校验 ----
+    # [3] 下载并逐字节回读校验
     hex_path = assemble(asm_src, "/tmp/gpio_check.hex")
     mem = load_hex(hex_path)
     base, img = image_bytes(mem)
@@ -145,7 +145,7 @@ def main():
                  "回读不一致：\n        " + "\n        ".join(diff)):
         return 1
 
-    # ---- [4] RESET 让程序跑自检 ----
+    # [4] RESET 让程序跑自检
     st, _, _ = d.reset()
     if not t.chk(st == ST_OK, "RESET -> OK（程序开始跑 GPIO 自检）",
                  "RESET 回了 %s" % st_name(st)):
@@ -156,7 +156,7 @@ def main():
     if not t.chk(st == ST_OK, "自检跑完，HALT -> OK", "HALT 回了 %s" % st_name(st)):
         return 1
 
-    # ---- [5] 读回结果块 ----
+    # [5] 读回结果块
     res = []
     for k in range(16):
         st, dat, _ = d.lb(RES_BASE + k * 4)
@@ -171,7 +171,7 @@ def main():
                  "完成标志 = %02x —— 程序没跑到最后（卡住了？）" % res[R_DONE]):
         return 1
 
-    # ---- [6] 逐项判定 ----
+    # [6] 逐项判定
     print("-- A. 基本读写 --")
     t.chk(res[R_ODR0] == 0x00, "ODR 复位值 = 0x00",
           "ODR 复位值是 %02x，期望 0x00" % res[R_ODR0])
@@ -218,7 +218,7 @@ def main():
           "IDR=%02x，期望 0x33：%s"
           % (res[R_IDR_IDEM], "；".join(diffbits(res[R_IDR_IDEM], 0x33))))
 
-    # ---- [7] 引脚表：给人工确认引出顺序用 ----
+    # [7] 引脚表：给人工确认引出顺序用
     print()
     print("    引脚映射（gpio[0] 是 LSB，与 tops/dbg/dbg.cst 一致）：")
     for k in range(8):

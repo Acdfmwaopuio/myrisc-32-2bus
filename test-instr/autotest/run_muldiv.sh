@@ -1,19 +1,4 @@
 #!/usr/bin/env bash
-#=============================================================================
-# run_muldiv.sh -- 乘除法单独测试一键入口
-#
-#   bash test-instr/autotest/run_muldiv.sh
-#
-# 与 run.sh 同一套流程，只是换成 muldiv.asm + muldiv_tb.v：
-#   1. 汇编 muldiv.asm
-#   2. iverilog 编译 muldiv_tb.v + rtl-design/*.v（-D test -D USE_MULDIV）
-#   3. 从仓库根运行 vvp（微码 ./data/*.hex 是相对路径，必须在根目录跑）
-#
-# 退出码：0 = 6 条乘除全过；1 = 有失败/编译错误
-# 产物都在 test-instr/autotest/build/（已被根 .gitignore 忽略）
-#   build/muldiv.vcd   波形
-#   build/muldiv.log   运行日志
-#=============================================================================
 set -u
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -24,11 +9,6 @@ mkdir -p "$BUILD"
 
 AS="$ROOT/tools/assembler/bin/myrisc32-none-abi-as"
 
-# 汇编器的 bin/ 不进版本库，而且源码改动会改变它接受的语言：lexer.c 修好之后
-# "-0x800" 这种负十六进制字面量才可用，而新内存图（doc/dma-design.md §3）的
-# 程序全靠这种写法。这里无条件 make 一次 —— 已是最新时几乎零开销，改了源码
-# 就自动重编。不这么做就会出现"改了 lexer.c 却拿旧二进制去汇编"，
-# 失败信息完全指不到真正的原因。
 make -s -C "$ROOT/tools/assembler" >/dev/null || {
   echo "!! 汇编器构建失败，先跑 make -C tools/assembler 看错误" >&2; exit 1; }
 

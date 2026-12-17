@@ -1,10 +1,10 @@
 	.org 0x00
 main:
-	// ====== 准备数据 ======
+	// 准备数据
 	addi t0, zero, 0x01      // t0 = 1
 	addi t1, zero, 0x02      // t1 = 2
 
-	// ====== shl（R-type 统一移位）= shl rd, rs1, rs2
+	// shl（R-type 统一移位）= shl rd, rs1, rs2
 	// rs2[5]=0 → 左移, rs2[5]=1 → 右移
 	// 移位数 = rs2[4:0]
 
@@ -29,7 +29,7 @@ main:
 	shl a3, t1, s1
 	addi zero, a3, 0
 
-	// ====== shli（I-type 统一移位立即数）= shli rd, rs1, imm
+	// shli（I-type 统一移位立即数）= shli rd, rs1, imm
 	// imm[5]=0 → 左移, imm[5]=1 → 右移
 	// 移位数 = imm[4:0]
 
@@ -41,7 +41,7 @@ main:
 	shli a2, t0, 0x04
 	addi zero, a2, 0
 
-	// ====== rol（R-type 循环左移）= rol rd, rs1, rs2
+	// rol（R-type 循环左移）= rol rd, rs1, rs2
 	// rs2[5]=0 → 循环左移, rs2[5]=1 → 循环右移
 
 	// rol: 左循环 1 位   t0=1, t1=2 → rotl(1, 2) = 0x00000004
@@ -52,7 +52,7 @@ main:
 	rol a3, t0, s2
 	addi zero, a3, 0
 
-	// ====== roli（I-type 循环左移立即数）
+	// roli（I-type 循环左移立即数）
 	// 0x01 循环左移 1 位 → 0x02
 	roli a1, t0, 0x01
 	addi zero, a1, 0

@@ -1,9 +1,5 @@
 #include "instruct_def.h"
 
-// ========== 指令语义信息表 ==========
-// 索引 = InsnSemantics 枚举值
-// 每个语义类型指定：名称、编码格式、操作数数量
-// 多个语义类型可复用同一编码格式
 const InsnSemInfo g_insn_sem[INSN_SEM_COUNT] = {
     [INSN_SEM_NONE]   = { "none",   FMT_NONE, 0 },  // 无效类型
     
@@ -35,10 +31,6 @@ const InsnSemInfo g_insn_sem[INSN_SEM_COUNT] = {
     [INSN_SEM_AUIPC]  = { "auipc",  FMT_I,    2 },
 };
 
-// ========== 指令记录表 ==========
-// 索引 = Opcode 枚举值
-// 语义类型决定指令的功能分类，编码格式决定二进制布局
-// 多个 opcode 可共享同一语义类型（复用解码逻辑）
 const InsnRecord g_insn_records[256] = {
     // Pseudo-instruction: nop maps to addi r0,r0,0 (0x00000001)
     [0x00] = { "nop", INSN_SEM_ZERO },

@@ -65,7 +65,7 @@ def main():
     args = ap.parse_args()
     d = B.open_dbg(args.port)
     try:
-        # ---- 1. 编译 ----
+        # 1. 编译
         print("\n[1] 编译 + 检查没有乘除法")
         hexp = H.build_program(SRC, WORK)
         asm = hexp + ".asm"
@@ -80,7 +80,7 @@ def main():
         lo, img = H.image_bytes(mem)
         print("      镜像 %d 字节 @%08x" % (len(img), lo))
 
-        # ---- 2. 下载 ----
+        # 2. 下载
         print("\n[2] 停机 + 下载")
         st, _, _ = d.halt()
         chk(st == H.ST_OK, "HALT -> %s" % H.st_name(st))
@@ -91,19 +91,19 @@ def main():
             "BURST_W 下载 count=%s status=%s 重传=%d"
             % (cnt, H.st_name(st), tries - 1))
 
-        # ---- 3. 跑 ----
+        # 3. 跑
         print("\n[3] RESET 跑")
         d.reset()
         time.sleep(1.0)
         d.halt()
 
-        # ---- 4. 读结果块 ----
+        # 4. 读结果块
         print("\n[4] 结果块 @%08x" % RES_ADDR)
         res = [B.rd32(d, RES_ADDR + 4 * k) for k in range(NW)]
         for k, nm in enumerate(NAMES):
             print("      RES[%2d] %-18s = 0x%08x  %d" % (k, nm, res[k], res[k]))
 
-        # ---- 5. 判定 ----
+        # 5. 判定
         print("\n[5] 判定")
         if res[0] == MARK_SENTINEL:
             chk(False, "程序跑起来了", "还是哨兵 0xDEADDEAD")

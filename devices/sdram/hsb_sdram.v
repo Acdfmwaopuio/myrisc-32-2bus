@@ -1,59 +1,3 @@
-//=============================================================================
-// hsb_sdram.v —— sdram_32b 的握手总线（从机）**数据口**适配器
-//
-// 位置
-// ---------------------------------------------------------------------------
-//   CPU/DMA → bus_reg_slice → north_bridge → [本模块] → sdram_32b → 颗粒
-//   本模块只做一件事：把"电平式三相信手"翻译成 sdram_32b 要的"单拍 rd/wr
-//   脉冲 + 等 busy/data_ready"，并把读数据锁存到 done 电平期间。
-//
-// 地址语义（重要，接 SoC 前必须看清）
-// ---------------------------------------------------------------------------
-//   * req_addr 取 **[22:0]** 当字节地址 —— 即"设备不吃基址，直接拿低 23 位"。
-//     这是本仓库 RAM 窗口适配器同一套约定（见 soc_v2.v 关于 ram_win_adapter
-//     那段注释）：只要求窗口**按自己的大小对齐**。8MB 窗口只要起点 8MB 对齐
-//     （例：0x0080_0000）就成立，北桥不必减基址。
-//     req_addr[31:23] 被忽略 —— 换句话说，本设备**假定北桥已经做完窗口译码**。
-//   * addr[1:0] 被 sdram_32b 忽略（字对齐）。本模块是"**对齐字 + 字节使能**"
-//     语义：一次事务 = 一个对齐 32 位字。**不是** ram_win_adapter 那种
-//     "以 req_addr 为起点的 4 字节窗口"语义。
-//     ⚠ 这个差别会咬人：cpu_2bus_ver.v:118-121 把读回数据按 req_byte_en 做
-//       **掩码**、并按"窗口已经对齐到 req_addr"来用；ram_win_adapter 内部做了
-//       那个移位。所以要把 SDRAM 直接铺成 CPU 的线性窗口，中间还得有一层
-//       窗口/非对齐适配器（见本目录 README「接进 SoC 还差什么」）。
-//       本模块服务的是"对齐字"的用法：DMA 大块搬运、或 MMIO 寄存器窗口。
-//
-// 为什么 rd/wr 必须是**组合**脉冲（本文件最容易写错的地方，也是负例 1）
-// ---------------------------------------------------------------------------
-//   sdram_32b 的契约：**只有 accepting=1 的那一拍才能发 rd/wr**。刷新到期时
-//   accepting 会拉低（控制器优先去发刷新），此时发进去的命令被**静默丢弃**
-//   （参考工程实测丢过 335 次写）。
-//
-//   如果按常规写法把命令"寄存一拍"再发出去：
-//     第 N 拍主机抬 valid、从机看到 ready → 第 N+1 拍才把 rd 打出去，
-//     而第 N+1 拍 accepting 可能已经因为刷新到期变低 —— 命令丢了，而适配器
-//     还在傻等 data_ready/busy，**死等**。
-//   所以这里 rd/wr 是 `req_valid && req_ready` 的组合函数：命令**就在 ready
-//   成立的那一拍**发出去，而 ready 本身带 accepting，两者天然同拍。
-//
-//   顺带解决"一条命令发两拍"的问题：一旦进入 st_wait，status 就不是 st_ready，
-//   于是 req_ready=0、rd/wr 自动落回 0，命令天然只有一个脉冲。
-//
-// 为什么 req_ready 要带 accepting（负例 1 的另一半）
-// ---------------------------------------------------------------------------
-//   req_ready 必须是**组合**的（协议文档「陷阱」一节：ready 打拍会让主机拿到
-//   过期 ready，把上一笔的 done 当本笔）。这里 ready = 空闲 && 控制器可接单。
-//   于是：
-//     * 初始化那 200us 里 ready=0，CPU 访问 SDRAM 会**停住**（总线没有超时
-//       通路，这是协议规定的行为，不是 bug）——接 SoC 时要知道这一条。
-//     * 刷新的 5 拍窗口里 ready=0，主机等着，命令**不丢**、刷新也**不饿死**。
-//
-// 完成判据
-// ---------------------------------------------------------------------------
-//   读：data_ready 那一拍锁存 dout（= sdram_32b 的 dout，组合自 DQ）。
-//   写：sdram_32b 没有"写完成"脉冲，按它的契约靠 **busy 起来再落下**判断。
-//       所以一次写比读多 1 拍（要看到 busy 落下的那个沿）。
-//=============================================================================
 `timescale 1ns / 1ps
 
 module hsb_sdram #(
@@ -63,7 +7,7 @@ module hsb_sdram #(
     input  wire                       clk,
     input  wire                       rst,          // 高有效（与 soc_v2 的 rst 一致）
 
-    // ---- 握手总线从机口（命名/顺序与 devices/gpio_reg.v、hsbus_timer.v 一致）----
+    // 握手总线从机口（命名/顺序与 devices/gpio_reg.v、hsbus_timer.v 一致）
     input  wire                       req_valid,
     input  wire                       req_we,       // 1 = 写
     input  wire [data_digits-1:0]     req_addr,     // 字节地址，取 [ADDR_W-1:0]
@@ -74,7 +18,7 @@ module hsb_sdram #(
     output wire                       req_done,
     output wire [1:0]                 status,       // 状态机状态（调试/监控用）
 
-    // ---- sdram_32b 逻辑侧 ----
+    // sdram_32b 逻辑侧
     input  wire [data_digits-1:0]     sd_dout,
     input  wire                       sd_data_ready,
     input  wire                       sd_busy,
@@ -100,7 +44,7 @@ module hsb_sdram #(
    assign req_rdata = rdata_r;
    assign req_ready = (status_r == st_ready) && sd_accepting;
 
-   // ---- 命令派发：组合、单拍、且只在"控制器确实会受理"的那一拍 ----
+   // 命令派发：组合、单拍、且只在"控制器确实会受理"的那一拍
    assign sd_rd     = req_valid && req_ready && ~req_we;
    assign sd_wr     = req_valid && req_ready &&  req_we;
    assign sd_addr   = req_addr[ADDR_W-1:0];

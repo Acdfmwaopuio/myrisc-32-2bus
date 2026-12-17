@@ -1,22 +1,4 @@
 #!/usr/bin/env bash
-#=============================================================================
-# run_owner.sh -- 北桥「所有权 + 违规通道」的组件级回归入口
-#
-#   bash test-instr/autotest/run_owner.sh
-#
-# 编译并运行 owner_tb：
-#   * 被测：rtl-design/north_bridge_v2.v（2 主机口 + 11 设备端口 + owner mux）
-#           rtl-design/bus_ctrl_reg.v （OWN / PERR）
-#   * 真实设备：wide_ram + ram_win_adapter（d0 block0 / d1 data1，
-#               有真实访问延迟 —— 锁存用例要靠它制造"事务在飞"的窗口）
-#   * 其余设备端口用 tb 内的 dev_stub 顶替（记录"有没有被碰过"）
-#   * **不需要 CPU / 微码 / 汇编器 / soc_v2**：tb 直接以两个总线主机的身份
-#     驱动 h0 / h1，所以能精确指定"谁在什么时候访问哪个设备"
-#
-# -D sim 是给 wide_ram 的：它在 initial 里清零，否则没写过的字读到 x。
-#
-# 退出码：0 = OWNER RESULT: PASS；1 = 编译错误/有失败/超时
-#=============================================================================
 set -u
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

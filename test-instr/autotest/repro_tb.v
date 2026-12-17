@@ -1,26 +1,3 @@
-//=============================================================================
-// repro_tb.v -- 「循环被中断提前打断」的最小复现：在仿真里拿到地面真相
-//
-//   bash test-instr/autotest/run_repro.sh
-//
-// 跑 threads/repro_sim.c（C 的 busy_wait + threads/kernel.s 的调度器），
-// 结果不走串口，直接读 RAM 里的 R[] / g_snap[] / g_memctr。
-//
-// 为什么要仿真这一份
-// ------------------
-//   板上量到：**同样的循环，中断关着时完全线性（65 拍/圈），中断一开就乱**
-//   （跑不到指定圈数，圈数还是随机的）。汇编、编码、ABI 都逐条核过，没错。
-//   仿真能给出**每一条指令的 PC 轨迹**，把"到底哪一步把执行流带偏"钉下来。
-//
-// 符号地址由 runner 用 +R= / +SNAP= / +TICK= / +MEM= 传进来（链接一改就变，
-// 写死在 tb 里必然过期）。
-//
-// 输出
-// ----
-//   build/repro_trace.log   PC 轨迹：cyc,pc,opcode,isr_running,mpc,g_tick,
-//                           isr_global_en,irqs,isr_en,iret_addr
-//   控制台                  R[] / g_snap[] 实测值 + 判定
-//=============================================================================
 `timescale 1ns/1ps
 
 module repro_tb;
@@ -38,9 +15,7 @@ module repro_tb;
                     .uart1_rx(1'b1),
                     .exti(5'b0), .gpio(gpio));
 
-   //-------------------------------------------------------------------
-   // 符号地址 / 参数（由 runner 传进来）
-   //-------------------------------------------------------------------
+   /* 符号地址 / 参数（由 runner 传进来） */
    integer A_R0, A_SNAP, A_TICK, A_MEM, NLOOP;
    reg [8*256-1:0] hexpath, tracepath;
 
@@ -56,9 +31,7 @@ module repro_tb;
                A_R0, A_SNAP, A_TICK, A_MEM, NLOOP);
    end
 
-   //-------------------------------------------------------------------
-   // 预装程序
-   //-------------------------------------------------------------------
+   /* 预装程序 */
    integer k;
    initial begin
       #1;
@@ -68,9 +41,7 @@ module repro_tb;
       #100 rst = 1'b0;
    end
 
-   //-------------------------------------------------------------------
-   // PC 轨迹
-   //-------------------------------------------------------------------
+   /* PC 轨迹 */
    integer    cyc = 0, fd, ntr = 0;
    reg [31:0] lastpc = 32'hFFFFFFFF;
    reg        tracing = 1'b1;
@@ -99,9 +70,7 @@ module repro_tb;
       ramr = soc.mem.ram.mem[byteaddr >> 2];
    endfunction
 
-   //-------------------------------------------------------------------
-   // 判定
-   //-------------------------------------------------------------------
+   /* 判定 */
    integer i, bad, done;
    integer npass = 0, nfail = 0;
 
@@ -139,11 +108,11 @@ module repro_tb;
       for (i = 0; i < 13; i = i + 1) $write("%h ", ramr(A_SNAP + 4*i));
       $write("  memctr=%0d\n", ramr(A_MEM));
 
-      // ---- 1) 全部阶段都跑到 ----
+      // 1) 全部阶段都跑到
       chk("五个阶段全跑到", ramr(A_R0+4*15) == 32'h5A5A,
           $sformatf("R[15]=%h（5a5a 才对）", ramr(A_R0+4*15)));
 
-      // ---- 2) 循环圈数：这两条是本复现的核心判据 ----
+      // 2) 循环圈数：这两条是本复现的核心判据
       //   count_loop 会把它**真实**跑了多少圈报回来。少了就是被中断打断了。
       chk("D  圈数 == NLOOP", ramr(A_R0+0) == NLOOP,
           $sformatf("跑了 %0d 圈，应为 %0d（isr_trivial 只清中断、不换线程）",
@@ -151,7 +120,7 @@ module repro_tb;
       chk("B  圈数 == NLOOP", ramr(A_R0+12) == NLOOP,
           $sformatf("跑了 %0d 圈，应为 %0d（调度器 ISR 下）", ramr(A_R0+12), NLOOP));
 
-      // ---- 3) 寄存器快照 ----
+      // 3) 寄存器快照
       bad = 0;
       if (ramr(A_SNAP) !== 32'd0) bad = bad + 1;
       for (i = 0; i < 12; i = i + 1)
@@ -160,7 +129,7 @@ module repro_tb;
           $sformatf("有 %0d 个不对（cnt=%h 应为 0；r4..r15 应为 1004..100f）",
                     bad, ramr(A_SNAP)));
 
-      // ---- 4) 内存计数器跑完 ----
+      // 4) 内存计数器跑完
       chk("mem_probe 计数器归零", ramr(A_MEM) == 32'd0,
           $sformatf("残留 %0d（0 才对）", ramr(A_MEM)));
 

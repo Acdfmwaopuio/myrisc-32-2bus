@@ -1,32 +1,3 @@
-//=============================================================================
-// sdram_tb.v -- SDRAM 设备接进 SoC 之后的 CPU 级端到端测试（配合 sdram.asm）
-//
-// 用法：用同目录 run_sdram.sh（汇编 + 编译 + 从仓库根运行），别单独跑 vvp。
-//
-// 被测链路（这条才是"接进 SoC"要验的，不是设备自己那份测试能覆盖的）：
-//   CPU → bus_reg_slice?（本 tb 不带）→ 北桥设备 11/12 → sdram_dev → sdram_32b → 颗粒
-//
-// 独立裁判
-// --------
-//   期望值**不来自被测设备**，而是：
-//     * 写在窗口里的字节 → 直接查**颗粒模型内部阵列**（sdrb），逐字节核对；
-//     * 非对齐读的窗口值 → 从颗粒阵列取 A/B 两个字按窗口定义自己拼：
-//           window = (A >> 8*off) | (B << (32-8*off))
-//   程序（sdram.asm）只负责"写已知值、把读到的原样存回 RAM"，它不算期望值。
-//
-// 时钟
-// ----
-//   用 27MHz（37.04ns），与真实板一致 —— 控制器内部那 200us 上电计数是按拍数算的，
-//   而颗粒模型的 T_POWERUP_NS 是**按真实时间**判的，两者只有在这个频率下才对得上。
-//   其它 autotest 用 #5（10ns）是为了跑得快，这里不能用（模型会报"上电 200us 未到就 MRS"）。
-//
-// 输出
-// ----
-//   每条:  "  PASS/FAIL <name> <tag> ..."
-//   汇总:  "SDRAM SUMMARY: <pass>/<n> PASS, <fail> FAIL"
-//   结论:  "SDRAM RESULT: PASS" / "SDRAM RESULT: FAIL (...)"
-//   run_sdram.sh 以退出码 0/1 反映结论。
-//=============================================================================
 `timescale 1ns/1ps
 
 module sdram_tb;
@@ -39,7 +10,7 @@ module sdram_tb;
    reg rst = 1;
    always #18.52 clk = ~clk;               // 27.0MHz
 
-   // ---- 片内 SDRAM 的 55 根颗粒脚 ----
+   // 片内 SDRAM 的 55 根颗粒脚
    wire [31:0] IO_sdram_dq;
    wire [10:0] O_sdram_addr;
    wire [1:0]  O_sdram_ba;
@@ -67,13 +38,13 @@ module sdram_tb;
    integer k, cyc, npass, nfail;
    reg [31:0] st;
 
-   // ---- 读 RAM（block0，字数组；0x100..0x13F 是程序放结果的地方）----
+   // 读 RAM（block0，字数组；0x100..0x13F 是程序放结果的地方）
    function [31:0] ramw;
       input [31:0] a;
       ramw = soc.mem.ram.mem[a[13:2]];
    endfunction
 
-   // ---- 读**颗粒模型**内部阵列：小端字节 / 对齐字 ----
+   // 读**颗粒模型**内部阵列：小端字节 / 对齐字
    function [7:0] sdrb;
       input [22:0] a;
       reg [22:0] wa;
@@ -135,7 +106,7 @@ module sdram_tb;
       end
    endtask
 
-   // ---- 波形导出（只导关键信号）----
+   // 波形导出（只导关键信号）
    initial begin
       if (!$value$plusargs("vcd=%s", vcdpath)) vcdpath = "sdram.vcd";
       $dumpfile(vcdpath);
@@ -155,7 +126,7 @@ module sdram_tb;
          sdram_tb.soc.sdram.u_ctrl.state, sdram_tb.soc.sdram.u_ctrl.cycle);
    end
 
-   // ---- 预装程序：清零 block0（4096 字），再读入 hex ----
+   // 预装程序：清零 block0（4096 字），再读入 hex
    initial begin
       if (!$value$plusargs("hex=%s", hexpath)) hexpath = "sdram.hex";
       #1;
@@ -166,7 +137,7 @@ module sdram_tb;
       rst = 0;
    end
 
-   // ---- 主流程 ----
+   // 主流程
    initial begin
       npass = 0; nfail = 0; cyc = 0;
       $display("=== sdram: SDRAM 设备（北桥设备 11/12）CPU 级端到端测试 ===");
@@ -210,12 +181,6 @@ module sdram_tb;
 
       // (5) 配置口（设备 12）
       chk("cfg", ramw(32'h124), 32'd384, "cfg +0x00 REF_PERIOD");
-      //     ⚠ STATUS 是**活寄存器**：自动刷新可能正好在这一次读的中间
-      //       （state=REFRESH / busy=1 / refresh_active=1）—— 那是**正常行为**，
-      //       所以查的是不变量而不是某个固定值：
-      //         * init_done 必须为 1（走到这里初始化早过了）
-      //         * refresh_active=1 ⇒ state=REFRESH(5) 且 busy=1
-      //         * refresh_active=0 ⇒ state=IDLE(2)    且 busy=0
       st = ramw(32'h128);
       chk("cfg", {31'h0, st[1]}, 32'h1, "cfg STATUS init_done");
       chk("cfg", {31'h0, ((st[4] && (st[7:5] == 3'd5) && st[0]) ||

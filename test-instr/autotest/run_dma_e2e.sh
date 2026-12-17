@@ -1,24 +1,4 @@
 #!/usr/bin/env bash
-#=============================================================================
-# run_dma_e2e.sh -- 端到端：跑整个 SoC，让 CPU 程序真的使用 DMA
-#
-#   bash test-instr/autotest/run_dma_e2e.sh
-#
-# 做三件事：
-#   1. 汇编 dma_e2e.asm（CPU 程序：填数据 → 故意违规 → 正常搬运 → 收回 → 比对）
-#   2. 字节级 hex -> 字级 hex（宽 RAM 是字数组，$readmemh 要字级）
-#   3. 编译 dma_e2e_tb.v + rtl-design/*.v 并运行
-#
-# 与另外两个 DMA 套件的分工：
-#   run_dma.sh    组件级（只例化 dma_ctrl + 自带小译码器）
-#   run_owner.sh  组件级（只例化北桥 + bus_ctrl_reg）
-#   本脚本        **整机级**：CPU + 微码 + 北桥 + 所有设备都真的在跑
-#
-# 编译开关：-D test 是必须的（regf.v 的复位在 ifdef test 里，没有它寄存器堆
-# 起不来）；-D sim 让宽 RAM 清零，读未写过的字不会拿到 x。
-#
-# 退出码：0 = DMA_E2E RESULT: PASS；1 = 编译错误 / 有失败 / 超时
-#=============================================================================
 set -u
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -1,24 +1,4 @@
 #!/usr/bin/env bash
-#=============================================================================
-# run_breath.sh -- 端到端（**C 版**）：C 程序生成波形数组，DMA 搬到 GPIO 做呼吸灯
-#
-#   bash test-instr/autotest/run_breath.sh
-#
-# 它验的是整条链：C 工具链（cproc → qbe → 汇编器）→ 微码 CPU → 北桥
-# → DMA（cyclic + done 当节拍）→ GPIO 引脚上的波形。
-#
-# 为什么仿真里要把 HOLD 调小
-# --------------------------
-#   板上 HOLD=125（一级亮度 ≈16ms），一轮呼吸 127 级 ≈ 2.0 秒。
-#   要在仿真里跑完整一轮就是 2700 万拍 —— 能跑，但没必要：判据全部是
-#   **相对量**（占空比、每级写事务数），HOLD/SLOTS 只影响一级有多长，
-#   不影响"升上去再降下来"这个形状。所以默认缩成
-#   SLOTS=64 / DUTY_STEP=4 / HOLD=4（16 级亮度，一级几千拍），跑得快得多。
-#   想按板上的参数跑：
-#     SIM_SLOTS=256 SIM_HOLD=125 bash test-instr/autotest/run_breath.sh
-#
-# 退出码：0 = BREATH RESULT: PASS；1 = 编译/汇编/仿真失败
-#=============================================================================
 set -u
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -81,10 +61,6 @@ if ! TMPDIR="$BUILD" iverilog -g2012 -D test -D sim -I "$RTL_DIR" \
 fi
 
 cd "$ROOT" || exit 1
-# ⚠ 不要用 stdbuf：oss-cad-suite 是 appimage，它加载的 libstdbuf.so 要
-#   GLIBC_2.38，而 appimage 自带的 libc 更旧，直接报错跑不起来。
-#   vvp 的输出是块缓冲的，跑完才刷盘 —— 日志里看不到中间进度是正常的，
-#   卡死由 tb 里的 STALL_CYC 判据兜底（不会真的挂住）。
 TMPDIR="$BUILD" vvp "$BUILD/breath.vvp" \
     "+hex=$BUILD/breath_words.hex" 2>&1 | tee "$BUILD/breath.log"
 

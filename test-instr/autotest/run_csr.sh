@@ -1,19 +1,4 @@
 #!/usr/bin/env bash
-#=============================================================================
-# run_csr.sh -- CSR 指令（csrr / csrrw）功能回归入口
-#
-#   bash test-instr/autotest/run_csr.sh
-#
-# 与 run.sh 同一套流程，换成 test_csr.asm + csr_tb.v：
-#   1. 用仓库自带汇编器把 test_csr.asm 汇编成 hex
-#   2. 用 iverilog 编译 csr_tb.v + rtl-design/*.v
-#   3. 从仓库根运行 vvp（微码 ./data/*.hex 是相对路径，必须在根目录跑）
-#
-# 判据在 csr_tb.v：直接读寄存器堆本体 mem[组号*16+寄存器号]，
-# 并比对 ctx_r 的实际跳转轨迹 —— 不看总线、不看控制字。
-#
-# 退出码：0 = CSR RESULT: PASS；1 = 编译错误/有失败/超时
-#=============================================================================
 set -u
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

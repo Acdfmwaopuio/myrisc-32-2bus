@@ -1,12 +1,3 @@
-/* board-tests/board_memmap.c -- 板上验证内存加深后的 4 个 8K 窗口
- *
- * 结果块在 block0 末尾 0x3E00（sp=0x4000 从上面往下用，栈很浅，够不着这里）。
- * 判据：把 data1..data4 每台**整 2048 字**填成 (tag<<24)|i，再逐字读回比较：
- *   - 若某台仍是 1024 深（地址高位被忽略），i 与 i+1024 会互相覆盖 -> 读回不符；
- *   - 若四台互相别名（译码错），后填的会盖掉先填的 -> 读回不符；
- *   - 值里带 tag，任何跨台混叠都必错。
- * data3/data4 的地址 0x8000/0xA000 在 C 里要用 lui 物化，顺带验证"基址寄存器访问"这条路。
- */
 #define RES ((volatile unsigned int *)0x3E00u)
 
 static unsigned total, fails, first_chk;

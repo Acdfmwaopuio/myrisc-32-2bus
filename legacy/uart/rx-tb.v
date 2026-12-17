@@ -1,29 +1,13 @@
-//=============================================================================
-// rx-tb.v -- uart_rx 测试平台 (仿照 tx-tb.v)
-//
-//   uart_rx 现在要先 "主动进入监听状态"(写 addr1=1) 才会去等 rx 的下降沿,
-//   抓到起始位后才开始按位采样。所以这里用两条独立总线:
-//     先把 rx 置成监听 -> 空等一会儿(线上仍是空闲高) -> 再让 tx 开始发。
-//   (如果两条总线合一, 写 addr1 会同时把 tx 启动, rx 只是晚一拍抓到边沿)
-//
-//   寄存器:
-//     uart_tx: addr0=data        待发送字节
-//              addr1=1           启动发送
-//              addr2=reload      位周期 = reload + 1 个 clk
-//     uart_rx: addr1=1           进入监听状态(等 rx==0)
-//              addr2=reload      位周期 = reload + 1 个 clk
-//              req_rdata         收到的字节
-//=============================================================================
 module tb;
    reg clk = 0, rst = 1;
 
-   //---- tx 总线 ----
+   // tx 总线
    reg         tx_valid = 0, tx_we = 0;
    reg  [15:0] tx_wdata = 0;
    reg  [7:0]  tx_addr  = 0;
    wire        tx_ready, tx_done, tx;
 
-   //---- rx 总线 ----
+   // rx 总线
    reg         rx_valid = 0, rx_we = 0;
    reg  [15:0] rx_wdata = 0;
    reg  [7:0]  rx_addr  = 0;

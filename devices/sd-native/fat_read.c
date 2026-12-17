@@ -1,20 +1,3 @@
-/*=============================================================================
- * fat_read.c -- 4-bit SD 原生模式 + FAT32：读一个文件打到串口
- *
- *   cd tops/dbg
- *   python3 dbg_host.py --port /dev/ttyUSB1 \
- *       --prog devices/sd-native/fat_read.c --no-run --no-verify
- *   用户串口（CH340）@115200 看输出
- *
- * 它和 devices/sd-spi/fat_read.c 是**同一件事的两种协议**，差别只有一处：
- *   sd_spi.h  ->  sd_native.h
- * 上面那层 fat32.h 一行都没改 —— 这就是"接口对齐、可 drop-in 替换"这个
- * 设计目标的实测证据（fat32.h 只要求一个 sd_read_block(blk, buf)）。
- *
- * ⚠ 跑之前卡必须**刚拔插过**：SPI 模式是单向门，卡一旦在 CS 拉低时收过 CMD0
- *   就不再理 SD 模式的命令（见 sd_native.h 顶部那段）。
- *   别和 devices/sd-spi/ 下的任何程序交替跑，否则每次都要再拔插一次。
- *===========================================================================*/
 
 #define FAT32_NO_ROOTLIST 1		/* 不要根目录遍历，省 block0 空间 */
 #define UART_NO_RX 1			/* 只发不收 */
@@ -34,7 +17,7 @@ int main(void)
 	uart_puts("\r\n\r\n=== sd-native fat_read: 4-bit SD + FAT32 ===\r\n");
 	uart_puts("引脚 P1: CLK=pin83 CMD=pin82 D0=pin84 D3=pin81 D1=pin85 D2=pin80\r\n");
 
-	/* ---- 卡：SD 原生模式 ---- */
+	/* 卡：SD 原生模式 */
 	if (!sd_init()) {
 		uart_puts("!! SD 原生模式初始化失败（走到第 ");
 		uart_dec(sd_t_step);
@@ -52,7 +35,7 @@ int main(void)
 	uart_puts("  RCA=0x"); uart_hex(sd_t_rca, 4);
 	uart_puts("  总线=4bit\r\n");
 
-	/* ---- 文件系统 ---- */
+	/* 文件系统 */
 	if (!fat32_mount()) {
 		uart_puts("!! FAT32 挂载失败\r\n");
 		for (;;) {

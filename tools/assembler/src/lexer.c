@@ -5,7 +5,7 @@
 #include <stdbool.h>
 #include <ctype.h>
 
-// ========== Lexer 辅助函数 ==========
+// Lexer 辅助函数
 void lexer_init(Lexer *lex, const char *src) {
     lex->src = src;
     lex->pos = 0;
@@ -59,11 +59,6 @@ static bool parse_imm(const char *str, int64_t *out) {
     bool neg = false;
     const char *p = str;
 
-    // 先剥符号再认进制前缀。
-    // 原来直接在 str 上判 "0x"/"0b"/"0o"，于是带负号的十六进制（"-0x800"）
-    // 走到十进制分支、在 'x' 处停下判为非法 —— 也就是说**负十六进制字面量
-    // 一直是坏的**（"-1"、"-2048" 这类十进制负数是好的，所以一直没被发现）。
-    // 新内存图大量依赖 "-0x800" 这种负偏移写法，必须在这里修掉。
     if (*p == '-' || *p == '+') {
         neg = (*p == '-');
         p++;
@@ -143,11 +138,6 @@ static size_t read_word(Lexer *lex, char *buf, size_t bufsize) {
     return i;
 }
 
-// 紧挨着的上一个字符是不是标识符的一部分？
-//
-// 只用来判 `+`/`-`：`addi a0, a0, -4` 里的 `-` 是立即数的符号（前面是空白），
-// 而 `msg+4` 里的 `+` 是 `label + N` 的运算符（前面是标识符字符）。词法器没有
-// 空白感知能力，只能这样就地回看一个字符 —— 够用，也不需要额外状态。
 static bool after_word_char(const Lexer *lex) {
     if (lex->pos == 0) return false;
     unsigned char pc = (unsigned char)lex->src[lex->pos - 1];
@@ -242,10 +232,6 @@ Token lexer_next_token(Lexer *lex) {
             strcpy(tok.lexeme, ".word");
             return tok;
         } else if (strcmp(word, "quad") == 0) {
-            /* `.quad`（8 字节）—— qbe 给 long long 全局量和"文件作用域初始化
-             * 指针"（`char *tbl[] = {..}`）发的就是它。原来这条不认识，落到
-             * 下面那个 IDENT 分支，再被 parser 当"未知 .directive"**静默跳过**
-             * —— 连操作数一起丢，后面的符号顶上来，布局直接错乱。 */
             tok.type = TOK_QUAD;
             strcpy(tok.lexeme, ".quad");
             return tok;
@@ -294,10 +280,6 @@ Token lexer_next_token(Lexer *lex) {
          lex->pos + 1 < lex->length && isdigit((unsigned char)lex->src[lex->pos + 1]))) {
         char word[MAX_LEXEME_LEN];
         size_t wi = 0;
-        // 只保留 '-' 前缀：parse_imm() 自己会处理正负号，而 '+' 写进 word 会让
-        // 它被当成进制前缀的一部分。原来 '+' 走进这个分支后一个字符都没吃、
-        // word 为空 —— 是**死循环级**的坏（返回空 lexeme 的 TOK_ERROR 且不前进）。
-        // 注意只有真的吃了符号才 advance，否则会把数字的首位也跳掉。
         if (c == '-' || c == '+') {
             if (c == '-') word[wi++] = '-';
             lexer_advance(lex);
@@ -373,7 +355,7 @@ Token lexer_next_token(Lexer *lex) {
     return tok;
 }
 
-// ========== 工具函数（公共 API） ==========
+// 工具函数（公共 API）
 const char *token_type_str(TokenType type) {
     switch (type) {
         case TOK_EOF:     return "tok_eof";
@@ -458,7 +440,7 @@ void print_token(FILE *out, const Token *tok) {
     }
 }
 
-// ========== 文件级词法分析 ==========
+// 文件级词法分析
 int lexer_file(const char *input_path, const char *output_path) {
     FILE *in = fopen(input_path, "r");
     if (!in) {
@@ -494,7 +476,7 @@ int lexer_file(const char *input_path, const char *output_path) {
     return (tok.type == TOK_EOF) ? 0 : -1;
 }
 
-// ========== 测试主函数 ==========
+// 测试主函数
 #ifdef test_lexer
 #include <getopt.h>
 

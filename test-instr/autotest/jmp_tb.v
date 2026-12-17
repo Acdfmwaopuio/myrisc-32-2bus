@@ -1,23 +1,3 @@
-//=============================================================================
-// jmp_tb.v -- jal / jalr 单独测试台（配合 jmp.asm）
-//
-// 用法：用同目录 run_jmp.sh（汇编 + 编译 + 从仓库根运行），别单独跑 vvp。
-//
-// 工作方式：
-//   1. 上电前把 jmp.asm 的 hex 预装进 SoC 的 virt_sram（先整块清零）。
-//   2. 释放复位，等 r15 == 0xAA（jmp.asm 末尾写的 marker）。
-//   3. **无论是否等到 marker 都全量采样并打印** —— 这两条指令一旦链接地址或
-//      跳转目标算错，流程会乱跑，此时超时反而正是证据，不能直接放弃。
-//   4. 采样全部来自寄存器堆 soc.cu.rf.u_ram.mem[]（不需要存储器）。
-//
-// 波形：+vcd= 指定路径（run_jmp.sh 传 build/jmp.vcd），只导关键信号。
-//
-// 输出：
-//   每条:  "  PASS  <name>  <tag> got=0x... [exp=0x...]"
-//   汇总:  "JMP SUMMARY: <pass>/9 PASS, <fail> FAIL"
-//   结论:  "JMP RESULT: PASS" 或 "JMP RESULT: FAIL (...)"
-//   run_jmp.sh 以退出码 0/1 反映结论。
-//=============================================================================
 `timescale 1ns/1ps
 
 module jmp_tb;
@@ -26,7 +6,7 @@ module jmp_tb;
    localparam [31:0]  MARK  = 32'h000000AA;
    localparam integer MAXC  = 20000;
 
-   // ---- 地址常量：必须与 jmp.asm 的 .org 布局一致 ----
+   // 地址常量：必须与 jmp.asm 的 .org 布局一致
    localparam [31:0] JAL_LINK_ADDR   = 32'h00000008;  // jal  下一条指令的地址
    localparam [31:0] JALR_LINK_ADDR  = 32'h00000010;  // jalr 下一条指令的地址
 
@@ -58,7 +38,7 @@ module jmp_tb;
       end
    endtask
 
-   // ---- 波形导出（只导关键信号；不含 64KB SRAM / 微码 BRAM）----
+   // 波形导出（只导关键信号；不含 64KB SRAM / 微码 BRAM）
    initial begin
       if (!$value$plusargs("vcd=%s", vcdpath))
         vcdpath = "jmp.vcd";
@@ -89,7 +69,7 @@ module jmp_tb;
          jmp_tb.soc.cu.dtmp1);
    end
 
-   // ---- 预装程序：清零整块 RAM，再读入 hex ----
+   // 预装程序：清零整块 RAM，再读入 hex
    initial begin
       if (!$value$plusargs("hex=%s", hexpath))
         hexpath = "jmp.hex";
@@ -102,7 +82,7 @@ module jmp_tb;
       rst = 0;
    end
 
-   // ---- 主流程 ----
+   // 主流程
    initial begin
       npass = 0;
       nfail = 0;
@@ -143,7 +123,7 @@ module jmp_tb;
       // 收尾标志
       chk("marker",       soc.cu.rf.u_ram.mem[15], MARK,           "r15");
 
-      // ---- 定向诊断：链接地址差 4 是最典型的症状 ----
+      // 定向诊断：链接地址差 4 是最典型的症状
       if (soc.cu.rf.u_ram.mem[5] === (JAL_LINK_ADDR + 4))
         $display("    [诊断] r5 == 期望+4：jal 的返回地址用的是已经 +4 过的 pc，不是 past_pc");
       if (soc.cu.rf.u_ram.mem[9] === (JALR_LINK_ADDR + 4))

@@ -1,34 +1,3 @@
-//=============================================================================
-// jal-tb.v —— jal 返回地址回写的回归测试
-//
-// 为什么要有这个 tb
-// -----------------
-//   仓库里**所有**程序都只用 `jal zero` 当跳转（往 r0 写 0 没有副作用），所以
-//   2F-jal 的写回字丢掉整个 abus_sel 字段这个 bug（微码源里用了不存在的宏
-//   `abus_sel_dtmp`，预处理器不展开也不报错）在现有测试里**结构上就看不见**。
-//   这个 tb 跑一支真的做函数调用的程序，把它堵上。
-//
-// 被测程序
-// --------
-//   tops/dbg/prog/jal_call.s（仿真与板上共用同一份），把三件事写进 RAM：
-//     0x1000 = r1（jal 存下来的返回地址）      期望 0x00000008
-//     0x1004 = 0x11（执行流回到了调用点后面）    期望 0x00000011
-//     0x1008 = 0x22（被调函数执行了）            期望 0x00000022
-//   返回地址坏掉（r1 = 0）时，`jalr zero, r1, 0` 会跳回 0 重启，
-//   于是 **0x1004 永远不会被写** —— 这一笔是二值判据，不依赖时序。
-//
-// 运行（或直接 make jal-tb）
-// -------------------------
-//   tools/assembler/bin/myrisc32-none-abi-as -i tops/dbg/prog/jal_call.s \
-//        -o /tmp/main.hex -f hex
-//   iverilog -D test -I rtl-design -s jal_tb -o /tmp/jal_tb.vvp <srcs> tbs/jal-tb.v
-//   cd <仓库根> && vvp /tmp/jal_tb.vvp
-//
-//   * 程序走 virt_sram 的 /tmp/main.hex 约定，与其它 tb 一致；
-//   * -D test 必须带上：virt_sram 会先把 RAM 清零，否则程序没写过的字是 x，
-//     判据就没意义了；
-//   * vvp 必须从仓库根跑：mcode_ctrl_v2.v 用 ./data/mcode_init.hex 相对路径。
-//=============================================================================
 `timescale 1ns/1ps
 module jal_tb;
 

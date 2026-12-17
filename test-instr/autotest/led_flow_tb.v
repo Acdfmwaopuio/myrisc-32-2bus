@@ -1,27 +1,3 @@
-//=============================================================================
-// led_flow_tb.v -- 端到端：跑整个 SoC + 微码，看 C 版流水灯**真的**在引脚上流动
-//
-//   bash test-instr/autotest/run_led_flow.sh        <- 用这个，别单独跑 vvp
-//
-// 判据（全是"物证"，不信程序自报）
-// -------------------------------
-//   1. ODR[3:0] 的**变化序列**必须是 0xE -> 0xD -> 0xB -> 0x7 -> 0xE ...（首尾相接）
-//      —— 这就是"第 0/1/2/3 颗轮流亮"，因为低电平点亮，0xE 只有 bit0 是 0。
-//   2. ODR[7:4] 必须**恒为 0**（gpio[7:4] 是 LCD_DEN 和 I2S 三根线，流水灯不该搅它们）。
-//   3. 每颗灯的驻留拍数必须**一致**（容差 100 拍）—— 卡的是"节奏是常数、
-//      没有漂移"，不是"逐拍一样"：回卷那一颗要多走两条指令，实测多 29 拍。
-//   4. 全程**一次总线违规都不能有**（写错地址会静默成功，所以必须显式盯 perr）。
-//
-// 为什么用两个 DLY_INNER 跑两遍
-// -----------------------------
-//   驻留 = DLY_OUTER * (A + DLY_INNER * C)，A 是外层固定开销、C 是内层每次的拍数。
-//   单跑一遍只能拿到 (A + DLY_INNER*C)，A 和 C 分不开；跑两遍取**斜率**就得到
-//   C，再代回去得到 A。有了这两个数，板上的 27MHz 时间才是**算出来的**，
-//   而不是"看着差不多"。run_led_flow.sh 负责跑两遍并做这道题。
-//
-// 输出：DWELL_CYCLES=<每颗灯驻留拍数>（脚本按行抓这个）
-//       结论行 LED_FLOW RESULT: PASS/FAIL，退出码 0/1
-//=============================================================================
 `timescale 1ns/1ps
 
 module led_flow_tb;
@@ -40,7 +16,7 @@ module led_flow_tb;
                     .uart1_rx(1'b1),
                     .exti(5'b0), .gpio(gpio));
 
-   //---- 总线违规计数：写错地址是"静默成功"，必须显式盯 ----
+   // 总线违规计数：写错地址是"静默成功"，必须显式盯
    integer nviol = 0;
    reg     perr_d = 1'b0;
    always @(posedge clk) begin
@@ -48,7 +24,7 @@ module led_flow_tb;
       if (soc.nb.perr_set && !perr_d) nviol = nviol + 1;
    end
 
-   //---- 记分 ----
+   // 记分
    integer npass = 0, nfail = 0;
    task chk;
       input string nm;
@@ -62,7 +38,7 @@ module led_flow_tb;
       end
    endtask
 
-   //---- 预装程序（block0 只有 4096 字）----
+   // 预装程序（block0 只有 4096 字）
    reg [8*256-1:0] hexpath;
    integer         k;
 
@@ -75,7 +51,7 @@ module led_flow_tb;
       #100 rst = 1'b0;
    end
 
-   //---- 主流程：在 negedge clk 上采样 ODR，记下每次变化与间隔 ----
+   // 主流程：在 negedge clk 上采样 ODR，记下每次变化与间隔
    integer   cyc, n, tlast, i, badpat, badhi, dw, maxd, mind;
    reg [7:0] cur, last;
    reg [3:0] exp;
@@ -142,11 +118,6 @@ module led_flow_tb;
       chk("ODR[7:4] 全程恒 0", badhi === 0,
           $sformatf("badhi=%0d 末值 odr=%h", badhi, soc.gpio_dev.odr0));
 
-      // 3. 驻留拍数一致（dwell[0] 是复位 0 -> 第一次写，是半截的，跳过）
-      //    容差 100 拍：回卷那一颗要多走 `li a0,1` + `mv a2,a0` 两条指令，
-      //    实测比别的多 ~29 拍。相对 ~23000 拍是 0.13%，眼睛完全看不出来，
-      //    但"必须**完全相等**"就成了错的判据 —— 这里卡的是"节奏是常数、
-      //    没有漂移或随机抖动"，不是"逐拍一样"。
       dw = 0;
       maxd = 0; mind = 999999999;
       if (n === NSEQ) begin

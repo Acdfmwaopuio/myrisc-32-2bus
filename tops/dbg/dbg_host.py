@@ -116,7 +116,7 @@ try:
 except ImportError:
     sys.exit("需要 pyserial：pip install pyserial")
 
-# ---------------------------------------------------------------- 协议常量
+# 协议常量
 OP_PING   = 0x00
 OP_LB     = 0x10
 OP_SB     = 0x20
@@ -124,7 +124,7 @@ OP_HALT   = 0x30
 OP_RESUME = 0x31
 OP_RESET  = 0x32
 OP_BW     = 0x40
-# ---- P3 新增（doc/debug-system-design.md §2.3）----
+# P3 新增（doc/debug-system-design.md §2.3）
 OP_ID     = 0x01
 OP_STAT   = 0x02
 OP_DMCFG  = 0x03
@@ -192,10 +192,6 @@ G_CYCLE, G_MICRO, G_INST = 0, 1, 2
 
 PING_MAGIC = 0x00114514
 
-# 内存窗口上界（不含）。⚠ 这只是**内存**那一块的上界，**不是** DM 能访问的
-# 上界 —— DM 现在内存和 MMIO 一视同仁，能不能访问由北桥的译码表当场决定。
-# 这个常量留着是给"程序镜像必须落在 RAM 里"这类**语义上属于内存**的判断用的。
-# 2026-10-17：data1-4 由 4K 加深到 8K，RAM 变成 0x0000-0xBFFF（48K）。
 RAM_LIMIT = 0x0000C000
 
 # MMIO 窗口起点（含）。落到这里的访问不是"内存"，读写都可能有副作用：
@@ -220,20 +216,10 @@ def frame(op, addr=0, data=0):
     return bytes(b + [sum8(b)])
 
 
-# ------------------------------------------------------------------ BL616 自检
+# BL616 自检
 # 判断"对面是 BL616 控制台"的标志串。
 CONSOLE_MARKS = (b"TangNano20K />", b"command not found", b"shell commands list")
 
-# 从 BL616 控制台切回 UART 透传：敲 `choose uart`。
-#
-# ⚠ **不是** "Ctrl+X Ctrl+C 回车"。板上实测（2026-09-30，Tang Nano 20K）：
-#     * 进控制台：0x18 / 0x03 / 0x0d 要**分三次写、中间留 ~0.15s**；
-#       一次 write 把三个字节连在一起发，进不去。
-#     * 出控制台：真正起作用的是 `choose uart` —— 它把 BL616<->FPGA 的链路模式
-#       设回 uart，提示符随之消失。只发 Ctrl+X Ctrl+C 回车是**出不来**的
-#       （shell 把 ^C 当普通字符回显，然后继续待在控制台）。
-#   这个问题第一次排查时被误导过：当时先发了 `choose uart`、紧接着发
-#   Ctrl+X Ctrl+C，于是误以为后者是钥匙。以本文件的实测结论为准。
 CONSOLE_BACK = b"choose uart\r"
 
 
@@ -260,7 +246,7 @@ def probe_bl616_console(ser, wait=0.6):
     return d if any(m in d for m in CONSOLE_MARKS) else b""
 
 
-# ---------------------------------------------------------------- 主机侧
+# 主机侧
 class Dbg:
     def __init__(self, port, baud, tries, verbose):
         self.baud = baud
@@ -353,7 +339,7 @@ class Dbg:
         self.n_retry += tries - 1
         return None, None, tries
 
-    # ---- 语义化的几个 ----
+    # 语义化的几个
     def ping(self):
         return self.cmd(OP_PING)
 
@@ -402,7 +388,7 @@ class Dbg:
         self.n_retry += tries - 1
         return None, None, tries, status
 
-    # ---- P3：执行控制 / 状态口 / 断点（doc §2.3 / §3.4 / §3.5 / §3.7）----
+    # P3：执行控制 / 状态口 / 断点（doc §2.3 / §3.4 / §3.5 / §3.7）
     def read_frame(self, timeout=None):
         """读一帧（6 字节）-> (status, data)，坏帧/超时返回 (None, None)。
 
@@ -541,7 +527,7 @@ class Dbg:
         return self.regdump(0x00, 0x20)
 
 
-# ---------------------------------------------------------------- hex 解析
+# hex 解析
 def load_hex(path):
     """读汇编器输出的 byte-level hex（带 @addr 与 // 注释），返回 {addr: byte}
 
@@ -667,7 +653,7 @@ def build_program(src, out_hex):
     return assemble(src, out_hex)
 
 
-# ---------------------------------------------------------------- 测试脚手架
+# 测试脚手架
 class T:
     def __init__(self):
         self.n = 0
@@ -694,7 +680,7 @@ def st_name(s):
     return "----" if s is None else "%02x %s" % (s, ST_NAME.get(s, "?"))
 
 
-# ---------------------------------------------------------------- 主流程
+# 主流程
 def main():
     ap = argparse.ArgumentParser(
         description="dbg 主机工具：链路 / 停机 / RAM 自检 + 分时换程序",
@@ -733,7 +719,7 @@ def main():
     d = Dbg(args.port, args.baud, args.tries, args.verbose)
     d.drain(0.3)
 
-    # ---- [1] 链路 ------------------------------------------------------------
+    # [1] 链路
     st, dat, n = d.ping()
     if not t.chk(st == ST_OK and dat == PING_MAGIC,
                  "PING -> data=%08x" % (dat or 0),
@@ -745,7 +731,7 @@ def main():
         print("\n=== FAIL: 链路就不通，后面的不用测了 ===")
         return 1
 
-    # ---- [2] 运行中不许碰总线 -------------------------------------------------
+    # [2] 运行中不许碰总线
     st, _, _ = d.lb(0)
     t.chk(st == ST_NOT_HALT, "运行中 LB -> NOT_HALT（DM 的总线互斥生效）",
           "运行中 LB 竟然回了 %s；应该被 debug_stop 挡住" % st_name(st))
@@ -753,7 +739,7 @@ def main():
     t.chk(st == ST_NOT_HALT, "运行中 SB -> NOT_HALT",
           "运行中 SB 竟然回了 %s" % st_name(st))
 
-    # ---- [3] HALT ------------------------------------------------------------
+    # [3] HALT
     st, _, _ = d.halt()
     t.chk(st == ST_OK, "HALT -> OK（此刻 LED 应该停住不闪了）",
           "HALT 回了 %s" % st_name(st))
@@ -761,15 +747,6 @@ def main():
     t.chk(st == ST_OK, "停机后 LB 可用（说明时钟真的被钳住了）",
           "HALT 之后 LB 还是 %s —— debug_stop 没生效" % st_name(st))
 
-    # ---- [4] RAM 字节读写自检 -------------------------------------------------
-    # 挑一个镜像之外的地址，先把原值存下来，测完还回去。
-    #
-    # ⚠ scratch 必须落在 [0, RAM_LIMIT) 内，而且 scratch+8（本函数用到的最大的
-    #   偏移）也不能越界 —— 也就是 scratch <= 0xBFF7（RAM_LIMIT = 0xC000）。
-    #   历史：原先写的是 0x8000，正好**等于**当时的 RAM_LIMIT（[0x0000, 0x7FFF]），
-    #   被判 BAD_ADDR，和下面"越界 SB -> BAD_ADDR"那条自检互相矛盾，于是挪到
-    #   0x7FF0。2026-10-17 data1-4 加深到 8K 后 0x7FF0 落在 **data2**（0x6000-0x7FFF）
-    #   里，仍然有效；镜像只用到 0x0000 起步的几十字节，不冲突。
     scratch = 0x7FF0
     orig = []
     for a in range(scratch + 3, scratch + 8):
@@ -815,11 +792,6 @@ def main():
         for a, v in orig:                    # 还原
             d.sb(a, v)
 
-    # ---- [5]~[8] 分时换程序：每支都下载一次，各跑 N 秒 -------------------------
-    #   每支的序列：HALT -> BURST_W 流式下载 -> 逐字节回读校验 -> RESET -> 跑 N 秒。
-    #   程序之间还会做一次逐字节 diff 打出来 —— blink_2x.s 与 gpio_blink.s 应该
-    #   只差 2 个字节（偏移 10/30 的延时立即数），这就是"LED 节奏的变化只来自
-    #   那一笔下载"的依据。
     if not args.no_download:
         prev = None
         for i, src in enumerate(progs):
@@ -839,7 +811,7 @@ def main():
             if base != 0:
                 print("    注意：镜像不从 0 开始，而 RESET 之后 CPU 是从 PC=0 取指的")
 
-            # ---- [5] BURST_W ----
+            # [5] BURST_W
             cnt, bsum, n, st = d.burst_w(base, img)
             if not t.chk(st == ST_OK and cnt == len(img) and bsum == (sum(img) & 0xFFFF),
                          "BURST_W 下载 %s：%d 字节，count=%s sum16=%s（重传 %d 次）"
@@ -850,10 +822,6 @@ def main():
                 print("\n=== FAIL：下载没成，下面不用比对了 ===")
                 return 1
 
-            # ---- [6] 逐字节回读比对 ----
-            # ⚠ 这一步是**逐字节**走 lb，一字节一个来回；上万字节的镜像要几十秒，
-            #   是日常迭代里最慢的一段。--no-verify 跳过它（BURST_W 的 count/sum16
-            #   还在，足够挡住绝大多数下载错误）。
             if args.no_verify:
                 print("    [6] --no-verify：跳过逐字节回读（BURST_W 的 count/sum16 仍已校验）")
             else:
@@ -880,7 +848,7 @@ def main():
                              "--" if b is None else "%02x" % b) for o, a, b in dd[:6])))
             prev = img
 
-            # ---- [7] RESET 让它跑起来 ----
+            # [7] RESET 让它跑起来
             st, _, _ = d.reset()
             t.chk(st == ST_OK, "RESET -> OK（CPU 从 PC=0 开始跑 %s）" % name,
                   "RESET 回了 %s" % st_name(st))
@@ -897,12 +865,12 @@ def main():
             print("        >>> 跑 %.1f 秒（这期间主机不碰板子）..." % args.secs)
             time.sleep(args.secs)
 
-            # ---- [8] 跑起来之后又该被挡住（对称于运行中的 [2]）----
+            # [8] 跑起来之后又该被挡住（对称于运行中的 [2]）
             st, _, _ = d.lb(0)
             t.chk(st == ST_NOT_HALT, "跑起来之后 LB 又回 NOT_HALT（时钟真的放开了）",
                   "跑起来之后 LB 还是 %s —— 时钟没放开" % st_name(st))
 
-        # ---- [9] --dark：全 0 判定测试 --------------------------------------
+        # [9] --dark：全 0 判定测试
         if args.dark:
             print("\n=== 判定测试：往 RAM 写全 0，LED 应该停止闪烁 ===")
             d.halt()
@@ -925,7 +893,7 @@ def main():
             d.reset()
             print("        >>> LED 应该又开始闪了")
 
-        # ---- [10] --restore：把基线程序装回去 -------------------------------
+        # [10] --restore：把基线程序装回去
         # 不加这个开关的话，跑完停在最后一支上（默认是慢的那支），
         # 过一会儿再看板子容易以为出问题了。
         if args.restore:
@@ -947,7 +915,7 @@ def main():
         t.chk(st == ST_OK, "RESUME -> OK（把 CPU 放回去继续跑原来的程序）",
               "RESUME 回了 %s" % st_name(st))
 
-    # ---- 汇总 ----------------------------------------------------------------
+    # 汇总
     print()
     if t.bad == 0:
         print("=== PASS：%d 项全过（含重传 %d 次）===" % (t.n, d.n_retry))

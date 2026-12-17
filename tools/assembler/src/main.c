@@ -111,7 +111,7 @@ int main(int argc, char *argv[]) {
         if (!input_path) input_path = argv[i];
     }
 
-    // ======== 反汇编模式 ========
+    // 反汇编模式
     if (mode_disasm) {
         if (!input_path) {
             fprintf(stderr, "错误：-d/--disasm 需要指定输入文件\n");
@@ -148,7 +148,7 @@ int main(int argc, char *argv[]) {
         return 0;
     }
 
-    // ======== 输入文件检查 ========
+    // 输入文件检查
     if (!input_path) {
         fprintf(stderr, "错误：必须指定输入文件（-i 汇编，或 -d 反汇编）\n\n");
         print_usage(argv[0]);

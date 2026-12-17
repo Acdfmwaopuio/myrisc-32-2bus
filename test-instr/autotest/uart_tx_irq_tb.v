@@ -1,30 +1,3 @@
-//=============================================================================
-// uart_tx_irq_tb.v -- irq5（UART TX 水位：复位值 = 排空）的最小 SoC 级验证（配合 uart_tx_irq.asm）
-//
-//   为什么需要这支 tb
-//   ----------------
-//   uart_dev_tb 只验到"STAT[5]/水位语义"；而"tx_empty 水位 -> irq_map[5]
-//   -> intr_ctrl 挂起 -> CPU 进 ISR -> iret"这条链横跨
-//   uart_dev / soc_v2 / intr_ctrl / CPU 四个模块，组件测试碰不到。这里用
-//   **一个存储器预装的程序 + 整颗 SoC**，把这条链端到端跑一遍。
-//
-//   判据（8 项）：
-//     1. isr_addr[5] 配成了 0x100            —— MMIO 写到了正确的向量槽
-//     2. nb_irq_lines[5] 至少出现 1 拍高     —— watermark 电平进到了中断线
-//     3. ic.irqs[5] 被置起过                 —— intr_ctrl 采到了
-//     4. pc 到过 0x100                       —— isr_entry 路由正确
-//     5. **只进过 1 次 ISR**                 —— asm 把它配成上跳沿触发；
-//                                               电平触发时 W1C 后会重入（特性，非 bug）
-//     6. ISR 证据字 0x3F4 == 0xA5            —— ISR 真的执行了
-//     7. 主程序证据字 0x3F0 == 0x5A5A        —— 主程序看到过 STAT[5]=1
-//     8. 结束时 ic.irqs[5] == 0              —— ISR 的 W1C 生效且没有重新触发
-//
-//   用法：bash test-instr/autotest/run_uart_irq.sh（汇编 + 编译 + 根目录运行），
-//         别单独跑 vvp（微码是相对仓库根的 ./data/*.hex）。
-//
-//   输出：每条 "  PASS/FAIL  <name>  <说明>"，最后
-//         "UART_IRQ SUMMARY: <n>/8 PASS, <m> FAIL" + "UART_IRQ RESULT: ..."
-//=============================================================================
 `timescale 1ns/1ps
 
 module uart_tx_irq_tb;
@@ -75,7 +48,7 @@ module uart_tx_irq_tb;
       end
    endfunction
 
-   // ---- 观测：全部在 negedge 采 ----
+   // 观测：全部在 negedge 采
    always @(negedge clk) begin
       if (soc.nb_irq_lines[5]) n_irq5_cyc = n_irq5_cyc + 1;
       if (soc.ic.irqs[5])      n_pending  = n_pending + 1;
@@ -99,7 +72,7 @@ module uart_tx_irq_tb;
       end
    endtask
 
-   // ---- 预装程序 ----
+   // 预装程序
    initial begin
       if (!$value$plusargs("hex=%s", hexpath))
         hexpath = "uart_tx_irq_words.hex";
@@ -113,7 +86,7 @@ module uart_tx_irq_tb;
       rst = 0;
    end
 
-   // ---- 波形（只留关键信号；别把 64KB SRAM/微码 BRAM 导进来）----
+   // 波形（只留关键信号；别把 64KB SRAM/微码 BRAM 导进来）
    initial begin
       $dumpfile(vcdpath);
       $dumpvars(0,
@@ -130,7 +103,7 @@ module uart_tx_irq_tb;
          uart_tx_irq_tb.soc.cu.pc_pointing);
    end
 
-   // ---- 主流程 ----
+   // 主流程
    initial begin
       npass = 0; nfail = 0; cyc = 0;
       n_irq5_cyc = 0; n_pending = 0; n_entry = 0;

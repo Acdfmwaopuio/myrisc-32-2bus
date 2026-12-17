@@ -1,20 +1,3 @@
-//=============================================================================
-// uart_mem_top.v -- UART 控内存 原型 的板级顶层（Tang Nano 20K）
-//
-//   clk       pin 4    27 MHz
-//   rst       pin 88   按键, 按下为高（88 是官方例程验证过的脚; 87 会反复复位）
-//   uart_rx   pin 70   调试器 -> FPGA
-//   uart_tx   pin 69   FPGA -> 调试器
-//   led0_n    pin 15   心跳
-//   led1_n    pin 16   原始 rst 电平（诊断引脚稳定性）
-//   led2_n    pin 17   每收到一个字节翻转一次
-//
-// 顶层只做三件事: 复位去抖/上电复位、例化 uart_mem_core、例化 hsb_ram。
-// 时钟直连 27 MHz（没有 CPU, 不受 fmax≈26.5 MHz 那条限制）。
-//
-// 用法:  cd tops/uart-mem && make sim     (仿真自查, 不需要板子)
-//        cd tops/uart-mem && make bit && make just_run
-//=============================================================================
 `timescale 1ns/1ps
 module uart_mem_top
   #(
@@ -31,9 +14,7 @@ module uart_mem_top
    output led2_n
    );
 
-   //========================================================================
-   // 复位: 引脚去抖 + 上电计数器（与 tops/uart-test/uart_test_top.v 同一套）
-   //========================================================================
+   /* 复位: 引脚去抖 + 上电计数器（与 tops/uart-test/uart_test_top.v 同一套） */
    reg [19:0] db_cnt = 20'd0;
    reg        rst_db = 1'b0;
 
@@ -53,9 +34,7 @@ module uart_mem_top
 
    wire rst_hi = rst_db | (rst_cnt != 8'h00);
 
-   //========================================================================
-   // 调试器本体 + 内存
-   //========================================================================
+   /* 调试器本体 + 内存 */
    wire        mem_valid, mem_we;
    wire [31:0] mem_addr, mem_wdata, mem_rdata;
    wire [3:0]  mem_byte_en;
@@ -82,9 +61,7 @@ module uart_mem_top
       .req_rdata(mem_rdata), .req_ready(mem_ready), .req_done(mem_done)
       );
 
-   //========================================================================
-   // LED（低电平点亮）
-   //========================================================================
+   /* LED（低电平点亮） */
    reg [24:0] hb = 25'd0;
    always@(posedge clk) hb <= rst_hi ? 0 : hb + 25'd1;
 

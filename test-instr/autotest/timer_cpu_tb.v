@@ -1,49 +1,3 @@
-//=============================================================================
-// timer_cpu_tb.v -- 【CPU 级定时器测试】走完整 SoC + 微码，验证定时器的接线
-//                   （配合 timer_cpu.asm；用法见同目录 run_timer_cpu.sh）
-//
-// 和 devices/timers/ 那两个组件 tb 的分工：
-//   * hsbus_timer-tb.v / hsbus_timer_pair-tb.v：钉死**定时器自己的语义**
-//     （周期、单次、W1C、计数器模式……），不跑 CPU、不碰北桥。
-//   * 本 tb：钉死**接线**。定时器的语义在这里一律用最简单的"单次+IE"，
-//     要证明的是这条链子整条通：
-//        通道 0/1 的 MMIO（0xFFFF_EC00 / +0x10）
-//          -> 北桥 d10（MMIO 槽 27）
-//            -> irq0/irq1
-//              -> intr_ctrl 的中断 0/1
-//                -> CPU 进入 + iret 返回
-//
-// ⚠ 本 tb **不驱动 exti**（恒 0），所以中断只可能来自定时器。这条很重要：
-//   irq0/irq1 在 soc_v2.v 里是 `exti[0]|timer_irq0` 那样**或**上去的，
-//   不驱动 exti 还能收到中断，才说明定时器那一侧真的接上了。
-//
-// 判据（12 项）
-//   ── 中断阶段：两个通道的 MMIO 与 irq 接线 ──
-//   1 reg-load0   ch0 LOAD 读回 20：说明 0xFFFF_EC04 落到了 ch0
-//   2 reg-load1   ch1 LOAD 读回 120：说明 0xFFFF_EC14 落到了 ch1（通道选择位对）
-//   3 ch0-isr     mem[0x300] == 0xAA：通道 0 的中断进到了 CPU
-//   4 ch1-isr     mem[0x304] == 0xBB：通道 1 的中断进到了 CPU
-//   5 irq0-line   nb_irq_lines[0] 曾经拉高过（定时器 -> 机器的 irq0）
-//   6 irq1-line   nb_irq_lines[1] 曾经拉高过（定时器 -> 机器的 irq1）
-//   7 ch0-onestop 单次到期后 EN 自动清零、且 ISR 的 W1C 生效（flag=0）
-//   8 done        r15 == 0x5A：两个中断都进入并 iret 成功
-//   ── 计数阶段：gpio[0] -> IDR -> 反相 -> 定时器（只有整机级能测到它）──
-//   9 cnt-src     通道 0 的 CTRL.SRC==1：确实被切成了计数器模式
-//  10 cnt-hold    **按住不放期间计数不增加**：证明 EDGE=1 数的是"松开"那一下
-//  11 cnt-final   松开那一刻计入第 6 个：数的边沿确实落在"释放"上
-//  12 cnt-prog    程序自己读回的 COUNT 与 tb 的观测一致（0xFFFFFFF9）
-//
-// tb 对 gpio 的建模（关键）：这里那个 `pullup` 代表**板外**必须提供的高电平
-//   （两份 .cst 都刻意不使能内部上拉 —— 理由见那里的注释；要用计数器就得自己
-//   上拉）。不给它，软件把 ODR 写 1 释放引脚之后引脚悬空、IDR 读到 z，
-//   计数器既数不清也没法判断极性。外部事件 = "拉低 8 拍 + 释放 8 拍"。
-//
-// 输出：
-//   每条: "  PASS/FAIL  <name>  <说明>"
-//   汇总: "TIMER_CPU SUMMARY: <pass>/12 PASS, <fail> FAIL"
-//   结论: "TIMER_CPU RESULT: PASS" / "TIMER_CPU RESULT: FAIL (...)"
-//   run_timer_cpu.sh 以退出码 0/1 反映结论。
-//=============================================================================
 `timescale 1ns/1ps
 
 module timer_cpu_tb;
@@ -70,11 +24,6 @@ module timer_cpu_tb;
    // exti **故意恒 0**：本 tb 里唯一的中断源必须是定时器
    reg [4:0] exti = 5'b00000;
 
-   // ---- gpio 的板级模型 ----
-   // "板外上拉"（代表外部上拉电阻）+ 一个"外部驱动"：drv_lo=1 时把 gpio[0]
-   // 强拉低（= 事件按下），否则放手（z）让上拉把它拉回高（= 空闲）。
-   // gpio_reg 自己那个三态门
-   // （ODR=0 时强拉低）也挂在同一根线上，正好一起验证"先释放再使能"的顺序。
    wire [7:0] gpio;
    reg        drv_lo = 1'b0;
    pullup (gpio[0]);
@@ -124,18 +73,13 @@ module timer_cpu_tb;
       end
    endtask
 
-   // ---- 观察：中断线真的被定时器拉高过吗；tick 有没有活 ----
+   // 观察：中断线真的被定时器拉高过吗；tick 有没有活
    always @(posedge clk) begin
       if (soc.nb_irq_lines[0] === 1'b1) seen_irq0 <= 1'b1;
       if (soc.nb_irq_lines[1] === 1'b1) seen_irq1 <= 1'b1;
       if (soc.timer_tick0      === 1'b1) seen_tick0 <= 1'b1;
    end
 
-   // ---- 阶段 1 的"单次自动停 + W1C"证据，必须**当场 latch** ----
-   // 因为阶段 2 会把通道 0 重新使能成计数器（EN 又变 1），到测试末尾再去读
-   // 就看不到阶段 1 的状态了。所以在跑的时候就盯住：
-   //   seen_onestop     : 还处于定时器模式(SRC=0) 且 flag=1 且 EN 已被硬件自动清 0
-   //   seen_flag_clear  : 之后（同一个模式里）flag 又变回 0 = ISR 的写 1 清生效
    reg seen_onestop = 0, seen_flag_clear = 0;
    always @(posedge clk) begin
       if ((soc.tp.u_ch0.ctrl[3] === 1'b0) &&
@@ -163,7 +107,7 @@ module timer_cpu_tb;
       end
    endtask
 
-   // ---- 波形：只导关键信号（定时器 + 中断通路），不导 64KB SRAM/微码 BRAM ----
+   // 波形：只导关键信号（定时器 + 中断通路），不导 64KB SRAM/微码 BRAM
    initial begin
       if (!$value$plusargs("vcd=%s", vcdpath))
         vcdpath = "timer_cpu.vcd";
@@ -195,7 +139,7 @@ module timer_cpu_tb;
          timer_cpu_tb.soc.tp.u_ch0.cnt_sync);
    end
 
-   // ---- 预装程序：清零整块 RAM，再读入 hex ----
+   // 预装程序：清零整块 RAM，再读入 hex
    initial begin
       if (!$value$plusargs("hex=%s", hexpath))
         hexpath = "timer_cpu.hex";
@@ -207,7 +151,7 @@ module timer_cpu_tb;
       rst = 0;
    end
 
-   // ---- 主流程 ----
+   // 主流程
    initial begin
       string note;
       npass = 0; nfail = 0; cyc = 0;
@@ -226,14 +170,6 @@ module timer_cpu_tb;
       end
       saw_ready = (memw(RDY[15:0]) === 32'h000000E1);
 
-      // ═══ 阶段 B：外部事件 —— gpio[0] 上发 NPULSE 个"拉低+释放" ═══
-      // 极性判据全在这里：
-      //   * 每发一个**完整**事件，计数器应当 **+1**（无论 EDGE 配哪条沿）；
-      //   * 然后**按住不放**再观察：本用例配的是 EDGE=1（数 ~idr 的下跳沿，
-      //     也就是引脚的"松开"），所以按住期间计数必须**不动**；
-      //   * 松开那一刻才 +1。
-      // 这三步合起来才能把"反相 + 数哪条沿"钉死 —— 只数完整脉冲的话，
-      // EDGE=0 和 EDGE=1 的结果是一样的，测了等于没测。
       cnt_hold  = 32'hDEAD_BEEF;		// 没跑到就保持哨兵值
       cnt_final = 32'hDEAD_BEEF;
       if (saw_ready) begin

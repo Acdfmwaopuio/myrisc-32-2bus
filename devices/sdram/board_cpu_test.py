@@ -70,7 +70,7 @@ def main():
         print("用户串口：%s" % uart.port)
 
     try:
-        # ---- 编译（cproc -> qbe -> 汇编器）并确认没有乘除法 ----------------
+        # 编译（cproc -> qbe -> 汇编器）并确认没有乘除法
         print("\n[1] 编译")
         hexp = H.build_program(SRC, WORK + ".hex")
         asm = hexp + ".asm"
@@ -84,7 +84,7 @@ def main():
         lo, img = H.image_bytes(mem)
         print("      镜像 %d 字节 @%08x" % (len(img), lo))
 
-        # ---- 哨兵 + 下载 ---------------------------------------------------
+        # 哨兵 + 下载
         print("\n[2] 下载")
         st, _, _ = d.halt()
         chk(st == H.ST_OK, "HALT -> %s" % H.st_name(st))
@@ -95,7 +95,7 @@ def main():
             "BURST_W 下载 count=%s sum16=%s status=%s 重传=%d"
             % (cnt, sum16, H.st_name(st), tries - 1))
 
-        # ---- 跑，同时收用户串口的字符串 ------------------------------------
+        # 跑，同时收用户串口的字符串
         print("\n[3] 跑 + 收用户串口")
         d.reset()
         text = b""
@@ -113,7 +113,7 @@ def main():
         elif uart is not None:
             print("      串口 | （没收到东西 —— 波特率/接线？判定仍看结果块）")
 
-        # ---- 读回结果块判定 -------------------------------------------------
+        # 读回结果块判定
         print("\n[4] 结果块 @%08x" % RES_ADDR)
         res = [B.rd32(d, RES_ADDR + 4 * k) for k in range(10)]
         for k, nm in enumerate(NAMES):

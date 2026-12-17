@@ -1,24 +1,4 @@
 #!/usr/bin/env bash
-#=============================================================================
-# run_led_flow.sh -- 端到端：C 写的流水灯，从 cproc 一路跑到 GPIO 引脚
-#
-#   bash test-instr/autotest/run_led_flow.sh
-#
-# 它验的是整条链：C 工具链（cproc → qbe → 汇编器）→ 微码 CPU → 北桥
-#                → gpio_reg.odr → led[3:0]，并**顺带把延时环的拍数标定出来**。
-#
-# 为什么要跑两遍（DLY_INNER = 200 / 400）
-# --------------------------------------
-#   驻留 = DLY_OUTER * (A + DLY_INNER * C)
-#         A = 外层每趟的固定开销，C = 内层每迭代的拍数
-#   单跑一遍只能拿到 (A + DLY_INNER*C)，两遍取**斜率**才能把 C 和 A 分开。
-#   分开之后，"板上 27MHz 下一颗灯亮多久"才是算出来的：
-#       t = DLY_OUTER * (A + DLY_INNER * C) / 27e6
-#   这正是 led_flow.s 头部那个"仿真实测 19.86 拍/次"的同一个做法 ——
-#   微码取指公操作开销很大（约 10 拍/指令），按 IPC 粗估会差好几倍。
-#
-# 退出码：0 = LED_FLOW RESULT: PASS（两遍都过）；1 = 编译/汇编/仿真失败或有 FAIL
-#=============================================================================
 set -u
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -43,7 +23,7 @@ make -s -C "$CC_DIR/qbe-1.2" >/dev/null || {
 make -s -C "$ROOT/tools/assembler" >/dev/null || {
   echo "!! 汇编器构建失败，先跑 make -C tools/assembler 看错误" >&2; exit 1; }
 
-# ---- 编译仿真（一次就够，两次跑只是换镜像）----
+# 编译仿真（一次就够，两次跑只是换镜像）
 echo "== [1/4] 编译仿真 =="
 . "$DIR/rtl_srcs.sh"          # RTL 源文件清单（唯一一份，见该文件头）
 if ! TMPDIR="$BUILD" iverilog -g2012 -D test -D sim ${EXTRA_DEFS:-} -I "$RTL_DIR" \
@@ -52,7 +32,7 @@ if ! TMPDIR="$BUILD" iverilog -g2012 -D test -D sim ${EXTRA_DEFS:-} -I "$RTL_DIR
     echo "LED_FLOW RESULT: FAIL (compile error)"; exit 1
 fi
 
-# ---- 跑一遍：DLY_INNER 由参数给定，**只在 stdout 上回一个驻留拍数** ----
+# 跑一遍：DLY_INNER 由参数给定，**只在 stdout 上回一个驻留拍数**
 #      （工具链与仿真的输出全走 stderr，否则会被 $() 一起抓走）
 run_once () {
     local inner="$1"
