@@ -1,9 +1,0 @@
-	.org 0
-	li r1, 0x1919
-	sw r1, 0x34(zero)
-	lw r2, 0x34(zero)
-	sb r1, 0x34(zero)
-	//0x10
-	lbu r3, 0x34(zero)
-	.org 0x34
-	.word 0x114514
